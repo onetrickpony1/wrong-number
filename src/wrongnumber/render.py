@@ -6,7 +6,7 @@ import json
 import re
 from typing import Any
 
-MAX_MESSAGE = 16000  # characters; well under Matrix's 64 KiB event limit
+MAX_MESSAGE = 8000  # characters; the transport splits again by encoded size
 
 
 def split_message(text: str, limit: int = MAX_MESSAGE) -> list[str]:
@@ -31,10 +31,21 @@ def split_message(text: str, limit: int = MAX_MESSAGE) -> list[str]:
     return parts
 
 
-def _short(value: Any, limit: int) -> str:
+def _short(value: Any, limit: int, note: bool = False) -> str:
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
     text = text.strip()
-    return text if len(text) <= limit else text[: limit - 1] + "…"
+    if len(text) <= limit:
+        return text
+    if note:
+        return text[:limit] + f"\n[{len(text) - limit} more characters not shown]"
+    return text[: limit - 1] + "…"
+
+
+def code_block(text: str) -> str:
+    """A fenced block that the text inside can't break out of."""
+    longest = max((len(m) for m in re.findall(r"`+", text)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return f"{fence}\n{text}\n{fence}"
 
 
 def tool_summary(name: str, tool_input: dict[str, Any], limit: int = 200) -> str:
@@ -49,26 +60,26 @@ def tool_summary(name: str, tool_input: dict[str, Any], limit: int = 200) -> str
 
 def permission_prompt(name: str, tool_input: dict[str, Any]) -> str:
     if name == "Bash":
-        detail = f"```\n{_short(tool_input.get('command', ''), 3000)}\n```"
+        detail = code_block(_short(tool_input.get("command", ""), 3000, note=True))
         why = tool_input.get("description")
         head = f"**Allow Bash?** {why}" if why else "**Allow Bash?**"
     elif name in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
         head = f"**Allow {name}?** `{tool_input.get('file_path') or tool_input.get('notebook_path', '')}`"
         body = tool_input.get("new_string") or tool_input.get("content") or ""
-        detail = f"```\n{_short(body, 1500)}\n```" if body else ""
+        detail = code_block(_short(body, 1500, note=True)) if body else ""
     elif name == "ExitPlanMode":
         head = "**Ready to start on this plan?**"
-        detail = _short(tool_input.get("plan", ""), 6000)
+        detail = _short(tool_input.get("plan", ""), 6000, note=True)
     else:
         head = f"**Allow {name}?**"
-        detail = f"```\n{_short(tool_input, 1500)}\n```" if tool_input else ""
+        detail = code_block(_short(tool_input, 1500, note=True)) if tool_input else ""
     tail = "Reply **yes**, **no**, or **always** (yes to everything in this chat from now on). Anything else is sent to Claude as the reason for no."
     return "\n\n".join(p for p in (head, detail, tail) if p)
 
 
 YES = {"y", "yes", "ok", "okay", "allow", "sure", "go", "yep", "yeah", "approve", "👍"}
 NO = {"n", "no", "deny", "nope", "stop", "cancel", "👎"}
-ALWAYS = {"always", "a", "yes always", "allow all", "yes all"}
+ALWAYS = {"always", "yes always", "allow all", "yes all"}
 
 
 def parse_permission_reply(text: str) -> tuple[str, str]:
@@ -120,4 +131,19 @@ def to_html(markdown_text: str) -> str:
         from html import escape
 
         return "<p>" + escape(markdown_text).replace("\n", "<br>") + "</p>"
-    return markdown.markdown(markdown_text, extensions=["fenced_code", "tables", "sane_lists", "nl2br"])
+    md = markdown.Markdown(extensions=["fenced_code", "tables", "sane_lists", "nl2br"])
+    # Show raw HTML as text, so tool input can't restyle or hide parts of a prompt.
+    md.preprocessors.deregister("html_block")
+    md.inlinePatterns.deregister("html")
+    return md.convert(markdown_text)
+
+
+def strip_reply_fallback(body: str) -> str:
+    """Drop the quoted ``> <@user> ...`` lines some apps put before a reply."""
+    lines = body.split("\n")
+    i = 0
+    while i < len(lines) and lines[i].startswith(">"):
+        i += 1
+    if i and i < len(lines) and not lines[i].strip():
+        i += 1
+    return "\n".join(lines[i:]) if i else body

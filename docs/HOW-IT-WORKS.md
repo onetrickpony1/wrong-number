@@ -24,7 +24,12 @@ wrongnumber starts Claude with `--permission-prompt-tool stdio`, so anything Cla
 terminal comes to wrongnumber as a `can_use_tool` request. wrongnumber sends the question to the chat and waits for
 your reply. Your permission rules in Claude Code's settings still decide what needs asking in the first place.
 
-`always` answers yes to every later request in that chat until it is restarted or goes to sleep.
+`always` answers yes to every later request in that chat until it is restarted or goes to sleep. It never
+approves a plan (ExitPlanMode): that is always asked.
+
+While a question is waiting, `!stop` answers it with no and interrupts Claude, and the other `!` commands still
+work. If Claude withdraws a question, your next message goes to Claude as normal. Replies to a question that quote
+it (a "reply" in your app) are read without the quote.
 
 Questions from Claude's AskUserQuestion tool go through the same route and come back as its answers.
 
@@ -32,7 +37,22 @@ Questions from Claude's AskUserQuestion tool go through the same route and come 
 
 A chat that has been quiet for `idle_minutes` has its `claude` process stopped. The session is on disk, so your
 next message starts it again with `--resume` and the conversation carries on. Each running session uses a few
-hundred megabytes of memory, which is why `max_running` exists.
+hundred megabytes of memory, which is why `max_running` exists. Stopping a process also stops Claude's own
+background tasks, so Claude is told to start long watchers as detached processes.
+
+## Reliability
+
+- Each Matrix event is handled in its own task. A failure is logged and never stops the bridge, and each room's
+  messages are still handled in order.
+- Long messages are split to stay under Matrix's event size limit. If a question can't be delivered, the request
+  is answered no, so Claude never waits on a prompt you can't see.
+- If the server stops accepting the bot's sign-in, `wrongnumber run` exits and asks you to run `setup` again.
+- A second `wrongnumber run` on the same computer refuses to start.
+
+## Encryption
+
+wrongnumber doesn't read end-to-end encrypted messages. Chats it opens are unencrypted. If you invite it to an
+encrypted room, or turn encryption on in a chat, it says why and leaves.
 
 ## Notifications
 

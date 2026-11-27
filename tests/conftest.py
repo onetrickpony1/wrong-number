@@ -20,6 +20,7 @@ class FakeTransport:
     async def send(self, room_id, text, *, notice=False):
         self.sent.append((room_id, text, notice))
         self.event.set()
+        return True
 
     async def typing(self, room_id, on):
         self.typing_log.append((room_id, on))

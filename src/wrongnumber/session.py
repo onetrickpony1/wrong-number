@@ -12,10 +12,12 @@ import json
 import logging
 import os
 import shutil
+import subprocess
 import sys
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 log = logging.getLogger(__name__)
@@ -26,7 +28,11 @@ SYSTEM_NOTE = (
     "This session runs on the user's computer with the same tools as a terminal session. "
     "To message the user later, for example when a background job or a pull request is ready, "
     'run `wrongnumber notify "text"` in a shell: it posts into this chat. '
-    'Add --wake to also hand the text to you as a new message, so you can act on it.'
+    "Add --wake to also hand the text to you as a new message, so you can act on it. "
+    "This chat's process is stopped when the chat is quiet for a while, which also stops "
+    "your background tasks. So start any watcher that must outlast that as a detached "
+    "process (on Linux or macOS: nohup setsid sh -c '...' >/dev/null 2>&1 &), and have it "
+    "call wrongnumber notify --wake when it is done."
 )
 
 
@@ -47,15 +53,34 @@ class Handlers:
     busy: Callable[[bool], Awaitable[None]]
     session_id: Callable[[str], Awaitable[None]]
     ended: Callable[[int | None, str], Awaitable[None]]
-    error: Callable[[str], Awaitable[None]] = field(default=None)  # type: ignore[assignment]
+    error: Callable[[str], Awaitable[None]] | None = None
+
+
+def _windows_npm_shim(found: str) -> list[str] | None:
+    """For an npm ``claude.cmd``, the node command it wraps, so cmd.exe never parses our arguments."""
+    folder = Path(found).parent
+    script = folder / "node_modules" / "@anthropic-ai" / "claude-code" / "cli.js"
+    node = folder / "node.exe"
+    if not node.exists():
+        node_found = shutil.which("node")
+        node = Path(node_found) if node_found else node
+    if script.exists() and node.exists():
+        return [str(node), str(script)]
+    return None
 
 
 def resolve_command(command: str) -> list[str]:
     """Turn the configured command into an argv prefix that runs on this OS."""
     found = shutil.which(command) or command
     if sys.platform == "win32" and found.lower().endswith((".cmd", ".bat")):
+        shim = _windows_npm_shim(found)
+        if shim:
+            return shim
         return ["cmd", "/c", found]
     return [found]
+
+
+_CMD_UNSAFE = set('&|<>^%!"()')
 
 
 def build_argv(
@@ -68,16 +93,22 @@ def build_argv(
     model: str = "",
     extra_args: list[str] | None = None,
 ) -> list[str]:
-    argv = resolve_command(command) + [
+    prefix = resolve_command(command)
+    via_cmd = prefix[0] == "cmd"
+    argv = prefix + [
         "-p",
         "--input-format", "stream-json",
         "--output-format", "stream-json",
         "--verbose",
         "--permission-prompt-tool", "stdio",
-        "--append-system-prompt", SYSTEM_NOTE,
     ]
+    if not via_cmd:
+        # cmd.exe would read the quotes and symbols in the note as its own syntax
+        argv += ["--append-system-prompt", SYSTEM_NOTE]
     argv += ["--resume", session_id] if resume else ["--session-id", session_id]
     if name:
+        if via_cmd:
+            name = "".join(ch for ch in name if ch not in _CMD_UNSAFE)
         argv += ["--name", name]
     if permission_mode and permission_mode != "default":
         argv += ["--permission-mode", permission_mode]
@@ -117,16 +148,17 @@ class ClaudeSession:
         self.env = env or {}
         self.proc: asyncio.subprocess.Process | None = None
         self.busy = False
+        self.stopping = False
         self.last_active = time.monotonic()
-        self._pending_turns = 0
         self._reader: asyncio.Task | None = None
         self._stderr_tail: list[str] = []
         self._write_lock = asyncio.Lock()
         self._tasks: set[asyncio.Task] = set()
+        self._asks: dict[str, asyncio.Task] = {}
 
     @property
     def running(self) -> bool:
-        return self.proc is not None and self.proc.returncode is None
+        return self.proc is not None and self.proc.returncode is None and not self.stopping
 
     async def start(self) -> None:
         argv = build_argv(
@@ -156,13 +188,12 @@ class ClaudeSession:
         self._spawn(self._read_stderr())
 
     async def send(self, text: str) -> None:
-        if not self.running:
+        if self.proc is None:
             await self.start()
-        self._pending_turns += 1
+        if not self.running:
+            raise BrokenPipeError("the Claude process has stopped")
         self.last_active = time.monotonic()
-        if not self.busy:
-            self.busy = True
-            await self.h.busy(True)
+        await self._set_busy(True)
         await self._write(user_message(text))
 
     async def interrupt(self) -> None:
@@ -174,6 +205,9 @@ class ClaudeSession:
             })
 
     async def stop(self, timeout: float = 10) -> None:
+        self.stopping = True
+        for task in list(self._asks.values()):
+            task.cancel()
         proc = self.proc
         if proc is None or proc.returncode is not None:
             return
@@ -182,11 +216,7 @@ class ClaudeSession:
                 proc.stdin.close()
             await asyncio.wait_for(proc.wait(), timeout)
         except (asyncio.TimeoutError, ProcessLookupError):
-            proc.terminate()
-            try:
-                await asyncio.wait_for(proc.wait(), 5)
-            except asyncio.TimeoutError:
-                proc.kill()
+            self._kill(proc)
         except (BrokenPipeError, ConnectionResetError):
             pass
         if self._reader:
@@ -194,13 +224,30 @@ class ClaudeSession:
 
     # internals
 
-    def _spawn(self, coro) -> None:
+    def _kill(self, proc: asyncio.subprocess.Process) -> None:
+        try:
+            if sys.platform == "win32":
+                # terminate() would stop only the wrapper, not node under it
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+            else:
+                proc.kill()
+        except (ProcessLookupError, OSError):
+            pass
+
+    def _spawn(self, coro) -> asyncio.Task:
         task = asyncio.create_task(coro)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+        return task
+
+    async def _set_busy(self, on: bool) -> None:
+        if self.busy != on:
+            self.busy = on
+            await self.h.busy(on)
 
     async def _write(self, obj: dict[str, Any]) -> None:
-        assert self.proc and self.proc.stdin
+        if self.proc is None or self.proc.stdin is None or self.proc.returncode is not None:
+            raise BrokenPipeError("the Claude process has stopped")
         async with self._write_lock:
             self.proc.stdin.write((json.dumps(obj) + "\n").encode())
             await self.proc.stdin.drain()
@@ -231,11 +278,13 @@ class ClaudeSession:
                     log.exception("handling event failed")
         finally:
             code = await self.proc.wait()
-            if self.busy:
-                self.busy = False
-                self._pending_turns = 0
-                await self.h.busy(False)
-            await self.h.ended(code, "\n".join(self._stderr_tail[-5:]))
+            for task in list(self._asks.values()):
+                task.cancel()
+            try:
+                await self._set_busy(False)
+                await self.h.ended(code, "\n".join(self._stderr_tail[-5:]))
+            except Exception:
+                log.exception("ended handler failed")
 
     async def _handle(self, event: dict[str, Any]) -> None:
         kind = event.get("type")
@@ -245,6 +294,8 @@ class ClaudeSession:
                 self.session_id = sid
             await self.h.session_id(self.session_id)
         elif kind == "assistant" and not event.get("parent_tool_use_id"):
+            self.last_active = time.monotonic()
+            await self._set_busy(True)
             for block in event.get("message", {}).get("content", []):
                 if block.get("type") == "text" and block.get("text", "").strip():
                     await self.h.text(block["text"])
@@ -252,31 +303,41 @@ class ClaudeSession:
                     await self.h.tool(block.get("name", "?"), block.get("input") or {})
         elif kind == "control_request":
             request = event.get("request", {})
+            rid = event.get("request_id", "")
             if request.get("subtype") == "can_use_tool":
                 # Answer in the background so other events keep flowing.
-                self._spawn(self._answer_permission(event["request_id"], request))
+                task = self._spawn(self._answer_permission(rid, request))
+                self._asks[rid] = task
+                task.add_done_callback(lambda _t, rid=rid: self._asks.pop(rid, None))
             else:
-                await self._reply_control(event["request_id"], {"subtype": "error", "error": "unsupported"})
+                await self._reply_control(rid, {"subtype": "error", "error": "unsupported"})
+        elif kind == "control_cancel_request":
+            task = self._asks.pop(event.get("request_id", ""), None)
+            if task:
+                task.cancel()
         elif kind == "result":
             self.last_active = time.monotonic()
             if event.get("is_error") and self.h.error:
                 detail = event.get("result") or event.get("subtype") or "error"
                 await self.h.error(str(detail))
-            self._pending_turns = max(0, self._pending_turns - 1)
-            if self._pending_turns == 0 and self.busy:
-                self.busy = False
-                await self.h.busy(False)
+            await self._set_busy(False)
 
     async def _answer_permission(self, request_id: str, request: dict[str, Any]) -> None:
         tool = request.get("tool_name", "?")
         tool_input = request.get("input") or {}
-        try:
-            decision = await self.h.permission(tool, tool_input, request)
-        except asyncio.CancelledError:
-            decision = Decision(False, "The chat was closed.")
-        except Exception as exc:
-            log.exception("permission handler failed")
-            decision = Decision(False, f"wrongnumber could not ask the user: {exc}")
+        if self.stopping:
+            decision = Decision(False, "The chat is stopping.")
+        else:
+            try:
+                decision = await self.h.permission(tool, tool_input, request)
+            except asyncio.CancelledError:
+                if self.stopping or self.proc is None or self.proc.returncode is not None:
+                    decision = Decision(False, "The chat was stopped.")
+                else:
+                    return  # the CLI withdrew the request; it expects no answer
+            except Exception as exc:
+                log.exception("permission handler failed")
+                decision = Decision(False, f"wrongnumber could not ask the user: {exc}")
         if decision.allow:
             body = {"behavior": "allow", "updatedInput": decision.updated_input or tool_input}
         else:
@@ -284,7 +345,8 @@ class ClaudeSession:
         await self._reply_control(request_id, {"subtype": "success", "response": body})
 
     async def _reply_control(self, request_id: str, response: dict[str, Any]) -> None:
-        if not self.running:
-            return
         response = dict(response, request_id=request_id)
-        await self._write({"type": "control_response", "response": response})
+        try:
+            await self._write({"type": "control_response", "response": response})
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            log.debug("could not answer %s: process gone", request_id)

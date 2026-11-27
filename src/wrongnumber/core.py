@@ -30,18 +30,20 @@ LOBBY_HELP = """**wrongnumber lobby.** Each chat with me is its own Claude sessi
 - `close NAME` ends a chat. Its session stays on disk, so `claude --resume` still finds it.
 - `help` shows this.
 
-You can also start a direct chat with me from your app: it becomes a new session."""
+You can also invite me to a new unencrypted room from your app: it becomes a new session."""
 
 CHAT_HELP = """**Chat commands.**
-- `!stop` interrupts what Claude is doing.
+- `!stop` interrupts what Claude is doing, and answers no to a waiting question.
 - `!restart` restarts Claude in this chat. The conversation carries on.
 - `!status` shows the folder, session ID and state.
 - `!close` ends this chat.
 Anything else goes to Claude."""
 
+CHAT_COMMANDS = {"stop", "restart", "status", "close", "help"}
+
 
 class Transport(Protocol):
-    async def send(self, room_id: str, text: str, *, notice: bool = False) -> None: ...
+    async def send(self, room_id: str, text: str, *, notice: bool = False) -> bool: ...
     async def typing(self, room_id: str, on: bool) -> None: ...
     async def create_room(self, name: str, topic: str = "") -> str: ...
     async def leave(self, room_id: str) -> None: ...
@@ -50,7 +52,7 @@ class Transport(Protocol):
 def find_session_cwd(session_id: str, projects: Path | None = None) -> str | None:
     """Find the folder a saved Claude session ran in, from its transcript."""
     projects = projects or Path.home() / ".claude" / "projects"
-    if not projects.is_dir():
+    if not projects.is_dir() or not session_id or "/" in session_id or "\\" in session_id:
         return None
     for path in projects.glob(f"*/{session_id}.jsonl"):
         try:
@@ -58,7 +60,7 @@ def find_session_cwd(session_id: str, projects: Path | None = None) -> str | Non
                 for _, line in zip(range(50), fh):
                     try:
                         cwd = json.loads(line).get("cwd")
-                    except json.JSONDecodeError:
+                    except (json.JSONDecodeError, AttributeError):
                         continue
                     if cwd:
                         return cwd
@@ -75,9 +77,13 @@ class Live:
     session: ClaudeSession | None = None
     reply: asyncio.Future | None = None
     ask_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    life_lock: asyncio.Lock = field(default_factory=asyncio.Lock)  # starting and stopping
     always: bool = False
-    stopping: bool = False
     typing_task: asyncio.Task | None = None
+
+    @property
+    def waiting(self) -> bool:
+        return self.reply is not None and not self.reply.done()
 
 
 SessionFactory = Callable[..., ClaudeSession]
@@ -97,6 +103,7 @@ class Bridge:
         self.session_factory = session_factory
         self.live: dict[str, Live] = {}
         self._tasks: set[asyncio.Task] = set()
+        self._inbox: dict[str, asyncio.Lock] = {}
 
     # entry points called by the transport
 
@@ -106,20 +113,23 @@ class Bridge:
         text = text.strip()
         if not text:
             return
-        if room_id == self.state.lobby:
-            await self._lobby(text)
-            return
-        chat = self.state.chats.get(room_id)
-        if chat is None or chat.closed:
-            return
-        live = self._live(chat)
-        if live.reply is not None and not live.reply.done():
-            live.reply.set_result(text)
-            return
-        if text.startswith("!"):
-            await self._chat_command(live, text)
-            return
-        await self._to_claude(live, text)
+        # One message at a time per room, in order, without holding up other rooms.
+        async with self._inbox.setdefault(room_id, asyncio.Lock()):
+            if room_id == self.state.lobby:
+                await self._lobby(text)
+                return
+            chat = self.state.chats.get(room_id)
+            if chat is None or chat.closed:
+                return
+            live = self._live(chat)
+            word = text[1:].split()[0].casefold() if text.startswith("!") and len(text) > 1 else ""
+            if word in CHAT_COMMANDS:
+                await self._chat_command(live, word)
+                return
+            if live.waiting:
+                live.reply.set_result(text)
+                return
+            await self._to_claude(live, text)
 
     async def on_invite(self, room_id: str, sender: str, room_name: str) -> bool:
         """The owner invited the bot to a new room. Returns True to join it."""
@@ -127,7 +137,7 @@ class Bridge:
             return False
         if room_id == self.state.lobby or room_id in self.state.chats:
             chat = self.state.chats.get(room_id)
-            if chat:
+            if chat and chat.closed:
                 chat.closed = False
                 self.state.save()
             return True
@@ -141,6 +151,19 @@ class Bridge:
         chat = self.state.chats.get(room_id)
         if chat and not chat.closed and chat.room_id not in self.live:
             await self._greet(room_id)
+
+    async def on_encrypted(self, room_id: str) -> None:
+        """The room is end-to-end encrypted, which this bridge can't read."""
+        chat = self.state.chats.get(room_id)
+        if chat is None or chat.closed:
+            return
+        await self.t.send(
+            room_id,
+            "This chat is end-to-end encrypted, and wrongnumber can't read encrypted messages, so I'm leaving it. "
+            "Open new chats from the lobby with `new NAME` instead.",
+            notice=True,
+        )
+        await self._close(chat, leave=True, tell_lobby=True)
 
     async def on_owner_left(self, room_id: str) -> None:
         chat = self.state.chats.get(room_id)
@@ -159,7 +182,8 @@ class Bridge:
         if target and chat is None:
             raise LookupError(f"no open chat called {target!r}")
         room = chat.room_id if chat else self.state.lobby
-        await self.t.send(room, text)
+        if not await self.t.send(room, text):
+            raise RuntimeError("the chat server didn't take the message")
         if wake and chat:
             await self._to_claude(self._live(chat), f"[notification] {text}")
         return room
@@ -172,7 +196,7 @@ class Bridge:
         now = time.monotonic()
         for live in list(self.live.values()):
             s = live.session
-            if s and s.running and not s.busy and live.reply is None and now - s.last_active > limit:
+            if s and s.running and not s.busy and not live.waiting and now - s.last_active > limit:
                 log.info("stopping idle chat %s", live.chat.name)
                 await self._stop_session(live)
 
@@ -221,7 +245,12 @@ class Bridge:
         if self.state.find(name):
             await self.t.send(self.state.lobby, f"There is already a chat called **{name}**.", notice=True)
             return
-        room = await self.t.create_room(name, topic=f"Claude in {folder}")
+        try:
+            room = await self.t.create_room(name, topic=f"Claude in {folder}")
+        except Exception as exc:
+            log.exception("creating a room failed")
+            await self.t.send(self.state.lobby, f"I couldn't open the chat: {exc}", notice=True)
+            return
         self.state.chats[room] = Chat(room_id=room, name=name, cwd=folder, session_id=session_id)
         self.state.save()
         await self._greet(room)
@@ -238,18 +267,19 @@ class Bridge:
             return "No open chats. Send `new NAME` to open one."
         lines = ["**Open chats**"]
         for chat in chats:
-            live = self.live.get(chat.room_id)
-            s = live.session if live else None
-            if live and live.reply is not None and not live.reply.done():
-                status = "waiting for your answer"
-            elif s and s.busy:
-                status = "working"
-            elif s and s.running:
-                status = "idle"
-            else:
-                status = "asleep"
-            lines.append(f"- **{chat.name}**: {status}, `{chat.cwd}`")
+            lines.append(f"- **{chat.name}**: {self._status(self.live.get(chat.room_id))}, `{chat.cwd}`")
         return "\n".join(lines)
+
+    @staticmethod
+    def _status(live: Live | None) -> str:
+        s = live.session if live else None
+        if live and live.waiting:
+            return "waiting for your answer"
+        if s and s.running and s.busy:
+            return "working"
+        if s and s.running:
+            return "idle"
+        return "asleep"
 
     def _next_name(self) -> str:
         n = len(self.state.chats) + 1
@@ -265,52 +295,61 @@ class Bridge:
             live = self.live[chat.room_id] = Live(chat)
         return live
 
-    async def _chat_command(self, live: Live, text: str) -> None:
-        cmd = text[1:].split()[0].casefold() if len(text) > 1 else ""
+    async def _chat_command(self, live: Live, cmd: str) -> None:
         room = live.chat.room_id
         if cmd == "stop":
-            if live.session and live.session.busy:
+            answered = live.waiting
+            if answered:
+                live.reply.set_result("no")
+            if live.session and live.session.running and live.session.busy:
                 await live.session.interrupt()
                 await self.t.send(room, "Stopping.", notice=True)
-            else:
+            elif not answered:
                 await self.t.send(room, "Nothing is running.", notice=True)
         elif cmd == "restart":
             await self._stop_session(live)
             await self.t.send(room, "Restarted. Your next message carries on the conversation.", notice=True)
         elif cmd == "status":
             s = live.session
-            state = "working" if s and s.busy else "idle" if s and s.running else "asleep"
             sid = (s.session_id if s else live.chat.session_id) or "not started yet"
-            await self.t.send(room, f"`{live.chat.cwd}`, session `{sid}`, {state}.", notice=True)
+            await self.t.send(room, f"`{live.chat.cwd}`, session `{sid}`, {self._status(live)}.", notice=True)
         elif cmd == "close":
             await self._close(live.chat, leave=True, tell_lobby=True)
-        elif cmd == "help":
-            await self.t.send(room, CHAT_HELP, notice=True)
         else:
-            await self._to_claude(live, text)
+            await self.t.send(room, CHAT_HELP, notice=True)
 
     async def _to_claude(self, live: Live, text: str) -> None:
-        if live.session is None or not live.session.running:
-            await self._make_room_for_one()
-            live.session = self._new_session(live)
-        live.stopping = False
-        try:
-            await live.session.send(text)
-        except (OSError, FileNotFoundError) as exc:
-            await self.t.send(live.chat.room_id, f"Couldn't start Claude: {exc}", notice=True)
+        if live.chat.closed:
+            return
+        async with live.life_lock:
+            try:
+                if live.session is None or not live.session.running:
+                    await self._make_room_for_one(live)
+                    live.session = self._new_session(live)
+                await live.session.send(text)
+            except OSError as exc:  # includes BrokenPipeError and a missing command
+                log.exception("sending to claude failed")
+                live.session = None
+                await self.t.send(live.chat.room_id, f"Couldn't reach Claude: {exc}. Send your message again to retry.", notice=True)
 
-    async def _make_room_for_one(self) -> None:
-        running = [l for l in self.live.values() if l.session and l.session.running]
+    async def _make_room_for_one(self, starting: Live) -> None:
+        running = [l for l in self.live.values() if l is not starting and l.session and l.session.running]
         if len(running) < max(1, self.cfg.max_running):
             return
-        idle = [l for l in running if not l.session.busy and l.reply is None]
+        idle = [l for l in running if not l.session.busy and not l.waiting]
         if idle:
             oldest = min(idle, key=lambda l: l.session.last_active)
             log.info("max_running reached, putting %s to sleep", oldest.chat.name)
             await self._stop_session(oldest)
+        else:
+            log.info("max_running reached but every chat is busy; starting one more")
 
     def _new_session(self, live: Live) -> ClaudeSession:
         room = live.chat.room_id
+        me: list[ClaudeSession] = []
+
+        def current() -> bool:
+            return bool(me) and live.session is me[0]
 
         async def text(t: str) -> None:
             for part in render.split_message(t):
@@ -321,10 +360,13 @@ class Bridge:
                 await self.t.send(room, "→ " + render.tool_summary(name, tool_input), notice=True)
 
         async def permission(name: str, tool_input: dict[str, Any], _req: dict[str, Any]) -> Decision:
+            if not current():
+                return Decision(False, "The chat was stopped.")
             return await self._ask_permission(live, name, tool_input)
 
         async def busy(on: bool) -> None:
-            await self._set_typing(live, on)
+            if current() or not on:
+                await self._set_typing(live, on)
 
         async def session_id(sid: str) -> None:
             if live.chat.session_id != sid:
@@ -332,12 +374,17 @@ class Bridge:
                 self.state.save()
 
         async def ended(code: int | None, stderr: str) -> None:
-            if live.reply is not None and not live.reply.done():
+            if not current():
+                return  # stopped on purpose
+            live.session = None
+            live.always = False
+            if live.waiting:
                 live.reply.cancel()
-            if not live.stopping and not live.chat.closed:
+            await self._set_typing(live, False)
+            if not live.chat.closed:
                 msg = f"Claude stopped (exit code {code}). Your next message starts it again."
                 if stderr:
-                    msg += f"\n```\n{stderr[-1500:]}\n```"
+                    msg += "\n\n" + render.code_block(stderr[-1500:])
                 await self.t.send(room, msg, notice=True)
 
         async def error(detail: str) -> None:
@@ -345,7 +392,7 @@ class Bridge:
 
         handlers = Handlers(text=text, tool=tool, permission=permission, busy=busy,
                             session_id=session_id, ended=ended, error=error)
-        return self.session_factory(
+        session = self.session_factory(
             handlers,
             cwd=live.chat.cwd,
             command=self.cfg.claude_command,
@@ -356,17 +403,20 @@ class Bridge:
             extra_args=self.cfg.extra_args,
             env={"WRONGNUMBER_CHAT": room},
         )
+        me.append(session)
+        return session
 
     async def _ask(self, live: Live, prompt: str) -> str:
         loop = asyncio.get_running_loop()
         live.reply = loop.create_future()
         await self._set_typing(live, False)
-        await self.t.send(live.chat.room_id, prompt)
         try:
+            if not await self.t.send(live.chat.room_id, prompt):
+                raise RuntimeError("the question couldn't be sent to the chat")
             return await live.reply
         finally:
             live.reply = None
-            if live.session and live.session.busy:
+            if live.session and live.session.running and live.session.busy:
                 await self._set_typing(live, True)
 
     async def _ask_permission(self, live: Live, name: str, tool_input: dict[str, Any]) -> Decision:
@@ -378,7 +428,7 @@ class Bridge:
                     reply = await self._ask(live, render.question_prompt(q, i, len(questions)))
                     answers[q.get("question", str(i))] = render.parse_question_reply(q, reply)
                 return Decision(True, updated_input={**tool_input, "answers": answers})
-            if live.always:
+            if live.always and name != "ExitPlanMode":
                 return Decision(True)
             verdict, reason = render.parse_permission_reply(
                 await self._ask(live, render.permission_prompt(name, tool_input))
@@ -397,20 +447,32 @@ class Bridge:
         if on:
             async def keep() -> None:
                 while True:
-                    await self.t.typing(room, True)
+                    try:
+                        await self.t.typing(room, True)
+                    except Exception:
+                        log.debug("typing notice failed", exc_info=True)
                     await asyncio.sleep(20)
             live.typing_task = asyncio.create_task(keep())
         else:
-            await self.t.typing(room, False)
+            try:
+                await self.t.typing(room, False)
+            except Exception:
+                log.debug("typing notice failed", exc_info=True)
 
     async def _stop_session(self, live: Live) -> None:
-        live.stopping = True
-        if live.reply is not None and not live.reply.done():
+        # Detach first, so a message that arrives meanwhile starts a fresh process
+        # (with --resume) instead of writing into the one that is closing.
+        session, live.session = live.session, None
+        live.always = False
+        if live.waiting:
             live.reply.cancel()
-        if live.session:
-            await live.session.stop()
-            live.session = None
         await self._set_typing(live, False)
+        if session:
+            async with live.life_lock:
+                try:
+                    await session.stop()
+                except Exception:
+                    log.exception("stopping %s failed", live.chat.name)
 
     async def _close(self, chat: Chat, *, leave: bool, tell_lobby: bool) -> None:
         chat.closed = True

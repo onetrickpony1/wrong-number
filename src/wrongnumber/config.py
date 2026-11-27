@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
@@ -89,12 +90,22 @@ def save_config(cfg: Config, path: Path | None = None) -> Path:
 
 def _write_private(path: Path, text: str) -> None:
     tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
     try:
-        os.chmod(tmp, 0o600)
-    except OSError:
+        tmp.unlink()
+    except FileNotFoundError:
         pass
-    os.replace(tmp, path)
+    # Created owner-only from the start, so the tokens are never readable by others.
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    for attempt in range(5):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:  # Windows: another program has the file open
+            if attempt == 4:
+                raise
+            time.sleep(0.2)
 
 
 @dataclass
@@ -148,8 +159,9 @@ class State:
         return [c for c in self.chats.values() if not c.closed]
 
     def find(self, name_or_id: str) -> Chat | None:
-        if name_or_id in self.chats:
-            return self.chats[name_or_id]
+        chat = self.chats.get(name_or_id)
+        if chat is not None:
+            return None if chat.closed else chat
         wanted = name_or_id.strip().casefold()
         for chat in self.open_chats():
             if chat.name.casefold() == wanted:

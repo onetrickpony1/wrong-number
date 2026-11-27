@@ -18,7 +18,7 @@ Claude:             Fixed: the handler was attached twice. Tests pass. Want me t
 ## Features
 
 - **One chat per session.** Each session shows up as its own conversation in your chat list. Open new ones from
-  the lobby (`new NAME in FOLDER`), or start a direct chat with the bot from your app.
+  the lobby (`new NAME in FOLDER`), or invite the bot to a new unencrypted room from your app.
 - **Full Claude Code.** Every chat runs the real `claude` command on your computer, so it loads your CLAUDE.md
   files, memory, MCP servers, skills and permission rules, exactly as a terminal session does.
 - **Permission prompts in the chat.** Reply `yes`, `no` or `always`. Any other reply is a no, and Claude gets your
@@ -28,7 +28,7 @@ Claude:             Fixed: the handler was attached twice. Tests pass. Want me t
 - **Carry on anywhere.** Sessions are saved as usual: `claude --resume` opens a chat's session in a terminal, and
   `resume SESSION-ID` in the lobby opens a terminal session as a chat.
 - **Light on memory.** Quiet chats are put to sleep after 30 minutes and wake up on your next message, with the
-  conversation intact. At most four run at once by default.
+  conversation intact. Past four running chats, the quietest idle one is put to sleep. A busy chat is never stopped.
 - **Only you.** The bot obeys one Matrix account, yours, and ignores everyone else.
 
 ## Install
@@ -80,14 +80,15 @@ gh pr checks 12 --watch && wrongnumber notify --wake "PR #12 checks passed"
 ```
 
 Inside a chat, Claude already knows about `wrongnumber notify`: ask it to "tell me when the PR is ready" and it
-can start a background watcher that messages you.
+starts a detached watcher that messages you, even if the chat has gone to sleep by then.
 
 ## Notes
 
 - **Anyone who controls your Matrix account controls your computer.** Use a strong password, and prefer a private
   server you run yourself.
-- Messages are not end-to-end encrypted. On a server that runs on your own computer and is reachable only over
-  Tailscale, they never leave your devices.
+- wrongnumber doesn't support end-to-end encryption. Chats it opens are unencrypted, and it leaves encrypted rooms
+  with a message saying why. On a server that runs on your own computer and is reachable only over Tailscale,
+  messages never leave your devices.
 - Linux and Windows are supported. macOS should work but is untested.
 - More detail: [docs/SETUP.md](docs/SETUP.md), [docs/CONFIGURATION.md](docs/CONFIGURATION.md),
   [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).

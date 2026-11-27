@@ -20,7 +20,7 @@ restart wrongnumber.
 | `claude_command` | `claude` | the Claude Code command, or its full path |
 | `extra_args` | `[]` | more arguments for every `claude` run, such as `["--add-dir", "/data"]` |
 | `idle_minutes` | `30` | quiet chats are stopped after this long. `0` keeps them running |
-| `max_running` | `4` | most sessions running at once. Past this, the quietest is put to sleep |
+| `max_running` | `4` | sessions running at once before the quietest idle one is put to sleep. Busy chats are never stopped, so more can run while all are busy |
 | `show_tools` | `true` | send a short line for each tool Claude uses |
 
 Your normal Claude Code settings still apply on top: permission rules in `~/.claude/settings.json` decide what is

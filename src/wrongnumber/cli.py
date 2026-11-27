@@ -86,10 +86,27 @@ def cmd_run(args: argparse.Namespace) -> int:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     logging.getLogger("nio").setLevel(logging.WARNING)
+    from .control import list_chats
+
+    state = State()
+    try:
+        list_chats(state)
+    except (ConnectionError, RuntimeError):
+        pass
+    else:
+        print("wrongnumber is already running on this computer.", file=sys.stderr)
+        return 1
     try:
         asyncio.run(_run(cfg))
     except KeyboardInterrupt:
         pass
+    except Exception as exc:
+        from .matrix import SignedOut
+
+        if isinstance(exc, SignedOut):
+            print(f"wrongnumber: {exc}", file=sys.stderr)
+            return 1
+        raise
     return 0
 
 
@@ -113,7 +130,10 @@ async def _run(cfg: Config) -> None:
     async def reaper() -> None:
         while True:
             await asyncio.sleep(60)
-            await bridge.reap_idle()
+            try:
+                await bridge.reap_idle()
+            except Exception:
+                logging.exception("idle check failed")
 
     tasks = [asyncio.create_task(transport.run(bridge)), asyncio.create_task(reaper())]
     waiter = asyncio.create_task(stop.wait())

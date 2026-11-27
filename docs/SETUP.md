@@ -95,6 +95,9 @@ wrongnumber run
 
 Send `help` in the lobby, then `new test`, and say hello in the new chat.
 
+Open new chats with `new NAME` in the lobby. Element turns on encryption for direct chats you start from the app,
+and wrongnumber can't read encrypted rooms, so it leaves them with a message saying so.
+
 ### Run it in the background (Linux)
 
 Save as `~/.config/systemd/user/wrongnumber.service`:

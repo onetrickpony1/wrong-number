@@ -3,6 +3,8 @@
 Each user message is answered according to its text:
 - "ask NAME": asks permission for Bash, then reports the answer
 - "question": asks an AskUserQuestion question
+- "cancelme": asks permission, then withdraws the request
+- "big": a very long reply
 - "crash": exits with code 3
 - anything else: echoes it back
 """
@@ -55,6 +57,15 @@ for line in sys.stdin:
         q = {"question": "Which colour?", "options": [{"label": "Red"}, {"label": "Blue"}]}
         r = control({"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": {"questions": [q]}})
         text("answer:" + r["updatedInput"]["answers"]["Which colour?"])
+    elif body == "cancelme":
+        rid = str(uuid.uuid4())
+        out({"type": "control_request", "request_id": rid, "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "sleep 1"}}})
+        import time
+        time.sleep(0.5)
+        out({"type": "control_cancel_request", "request_id": rid})
+        text("cancelled")
+    elif body == "big":
+        text("ħ" * 30000)
     elif body == "crash":
         sys.exit(3)
     else:
