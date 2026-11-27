@@ -1,0 +1,30 @@
+# Configuration
+
+Settings are in `config.toml` in agentroom's config folder:
+
+- Linux and macOS: `~/.config/agentroom/`
+- Windows: `%APPDATA%\agentroom\`
+
+Set `AGENTROOM_HOME` to use another folder. `agentroom setup` writes the file. Edit it by hand for the rest, then
+restart agentroom.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `homeserver` | | Matrix server address |
+| `user_id` | | the bot's Matrix ID |
+| `access_token`, `device_id` | | the bot's sign-in, written by setup. Keep these secret |
+| `owner` | | your Matrix ID. Only messages from it are obeyed |
+| `default_cwd` | your home folder | folder new chats start in |
+| `permission_mode` | `default` | Claude Code permission mode for every chat: `default`, `acceptEdits`, `auto`, `plan`, `dontAsk` or `bypassPermissions` |
+| `model` | Claude Code's own default | model for new sessions, such as `opus` or `sonnet` |
+| `claude_command` | `claude` | the Claude Code command, or its full path |
+| `extra_args` | `[]` | more arguments for every `claude` run, such as `["--add-dir", "/data"]` |
+| `idle_minutes` | `30` | quiet chats are stopped after this long. `0` keeps them running |
+| `max_running` | `4` | most sessions running at once. Past this, the quietest is put to sleep |
+| `show_tools` | `true` | send a short line for each tool Claude uses |
+
+Your normal Claude Code settings still apply on top: permission rules in `~/.claude/settings.json` decide what is
+allowed without asking, exactly as in a terminal.
+
+`state.json` in the same folder holds the chats, their session IDs and the local control port. You don't need to
+edit it.

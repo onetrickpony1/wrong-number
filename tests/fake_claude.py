@@ -1,0 +1,62 @@
+"""A stand-in for the claude CLI that speaks its stream-json protocol.
+
+Each user message is answered according to its text:
+- "ask NAME": asks permission for Bash, then reports the answer
+- "question": asks an AskUserQuestion question
+- "crash": exits with code 3
+- anything else: echoes it back
+"""
+import json
+import sys
+import uuid
+
+argv = sys.argv[1:]
+sid = argv[argv.index("--session-id") + 1] if "--session-id" in argv else argv[argv.index("--resume") + 1]
+resumed = "--resume" in argv
+
+
+def out(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+
+def text(t):
+    out({"type": "assistant", "parent_tool_use_id": None, "message": {"content": [{"type": "text", "text": t}]}})
+
+
+def result():
+    out({"type": "result", "subtype": "success", "is_error": False, "session_id": sid})
+
+
+def control(request):
+    rid = str(uuid.uuid4())
+    out({"type": "control_request", "request_id": rid, "request": request})
+    while True:
+        msg = json.loads(sys.stdin.readline())
+        if msg.get("type") == "control_response" and msg["response"]["request_id"] == rid:
+            return msg["response"]["response"]
+
+
+out({"type": "system", "subtype": "init", "session_id": sid})
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg.get("type") == "control_request":
+        if msg["request"]["subtype"] == "interrupt":
+            out({"type": "control_response", "response": {"subtype": "success", "request_id": msg["request_id"]}})
+        continue
+    if msg.get("type") != "user":
+        continue
+    body = msg["message"]["content"]
+    if body.startswith("ask"):
+        out({"type": "assistant", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": "rm x"}}]}})
+        r = control({"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "rm x"}})
+        text(f"{r['behavior']}:{r.get('message', '')}")
+    elif body == "question":
+        q = {"question": "Which colour?", "options": [{"label": "Red"}, {"label": "Blue"}]}
+        r = control({"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": {"questions": [q]}})
+        text("answer:" + r["updatedInput"]["answers"]["Which colour?"])
+    elif body == "crash":
+        sys.exit(3)
+    else:
+        text(("resumed " if resumed else "") + "echo:" + body)
+    result()

@@ -1,0 +1,95 @@
+import asyncio
+import sys
+from pathlib import Path
+
+import pytest
+
+from agentroom.config import Config, State
+
+FAKE = Path(__file__).with_name("fake_claude.py")
+
+
+class FakeTransport:
+    def __init__(self):
+        self.sent: list[tuple[str, str, bool]] = []
+        self.rooms = 0
+        self.left: list[str] = []
+        self.typing_log: list[tuple[str, bool]] = []
+        self.event = asyncio.Event()
+
+    async def send(self, room_id, text, *, notice=False):
+        self.sent.append((room_id, text, notice))
+        self.event.set()
+
+    async def typing(self, room_id, on):
+        self.typing_log.append((room_id, on))
+
+    async def create_room(self, name, topic=""):
+        self.rooms += 1
+        return f"!room{self.rooms}:test"
+
+    async def leave(self, room_id):
+        self.left.append(room_id)
+
+    def texts(self, room=None):
+        return [t for r, t, _ in self.sent if room is None or r == room]
+
+    async def wait_for(self, predicate, timeout=10):
+        async def loop():
+            while not predicate():
+                self.event.clear()
+                await self.event.wait()
+        await asyncio.wait_for(loop(), timeout)
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENTROOM_HOME", str(tmp_path / "cfg"))
+    return tmp_path
+
+
+@pytest.fixture
+def cfg(tmp_path):
+    return Config(
+        homeserver="http://localhost",
+        user_id="@bot:test",
+        access_token="x",
+        owner="@me:test",
+        default_cwd=str(tmp_path),
+        claude_command=sys.executable,
+        extra_args=[],
+        idle_minutes=30,
+        max_running=4,
+    )
+
+
+@pytest.fixture
+def make_bridge(cfg, tmp_path):
+    from agentroom import session
+    from agentroom.core import Bridge
+
+    def factory(handlers, **kw):
+        s = session.ClaudeSession(handlers, **kw)
+        return s
+
+    def make():
+        state = State(tmp_path / "state.json")
+        state.lobby = "!lobby:test"
+        t = FakeTransport()
+        b = Bridge(cfg, state, t, session_factory=factory)
+        return b, t, state
+
+    return make
+
+
+@pytest.fixture(autouse=True)
+def fake_claude(monkeypatch):
+    """Make build_argv run the fake script with the configured Python."""
+    from agentroom import session
+
+    real = session.build_argv
+
+    def argv(command, **kw):
+        return [sys.executable, str(FAKE)] + real(command, **kw)[1:]
+
+    monkeypatch.setattr(session, "build_argv", argv)

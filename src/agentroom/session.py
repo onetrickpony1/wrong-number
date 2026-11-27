@@ -1,0 +1,290 @@
+"""One running ``claude`` process, driven over its stream-json interface.
+
+The process stays alive between messages, so a chat behaves like a terminal
+session. Permission prompts come back as ``can_use_tool`` control requests,
+which the owner of the session (the bridge) answers.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import shutil
+import sys
+import time
+import uuid
+from dataclasses import dataclass, field
+from typing import Any, Awaitable, Callable
+
+log = logging.getLogger(__name__)
+
+SYSTEM_NOTE = (
+    "You are being used through agentroom, a chat bridge: the user reads your replies "
+    "in a chat app, often on a phone, so keep replies short and readable there. "
+    "This session runs on the user's computer with the same tools as a terminal session. "
+    "To message the user later, for example when a background job or a pull request is ready, "
+    'run `agentroom notify "text"` in a shell: it posts into this chat. '
+    'Add --wake to also hand the text to you as a new message, so you can act on it.'
+)
+
+
+@dataclass
+class Decision:
+    allow: bool
+    message: str = ""
+    updated_input: dict[str, Any] | None = None
+
+
+@dataclass
+class Handlers:
+    """Callbacks the session reports to. All are coroutines."""
+
+    text: Callable[[str], Awaitable[None]]
+    tool: Callable[[str, dict[str, Any]], Awaitable[None]]
+    permission: Callable[[str, dict[str, Any], dict[str, Any]], Awaitable[Decision]]
+    busy: Callable[[bool], Awaitable[None]]
+    session_id: Callable[[str], Awaitable[None]]
+    ended: Callable[[int | None, str], Awaitable[None]]
+    error: Callable[[str], Awaitable[None]] = field(default=None)  # type: ignore[assignment]
+
+
+def resolve_command(command: str) -> list[str]:
+    """Turn the configured command into an argv prefix that runs on this OS."""
+    found = shutil.which(command) or command
+    if sys.platform == "win32" and found.lower().endswith((".cmd", ".bat")):
+        return ["cmd", "/c", found]
+    return [found]
+
+
+def build_argv(
+    command: str,
+    *,
+    session_id: str,
+    resume: bool,
+    name: str = "",
+    permission_mode: str = "default",
+    model: str = "",
+    extra_args: list[str] | None = None,
+) -> list[str]:
+    argv = resolve_command(command) + [
+        "-p",
+        "--input-format", "stream-json",
+        "--output-format", "stream-json",
+        "--verbose",
+        "--permission-prompt-tool", "stdio",
+        "--append-system-prompt", SYSTEM_NOTE,
+    ]
+    argv += ["--resume", session_id] if resume else ["--session-id", session_id]
+    if name:
+        argv += ["--name", name]
+    if permission_mode and permission_mode != "default":
+        argv += ["--permission-mode", permission_mode]
+    if model:
+        argv += ["--model", model]
+    argv += list(extra_args or [])
+    return argv
+
+
+def user_message(text: str) -> dict[str, Any]:
+    return {"type": "user", "message": {"role": "user", "content": text}}
+
+
+class ClaudeSession:
+    def __init__(
+        self,
+        handlers: Handlers,
+        *,
+        cwd: str,
+        command: str = "claude",
+        session_id: str = "",
+        name: str = "",
+        permission_mode: str = "default",
+        model: str = "",
+        extra_args: list[str] | None = None,
+        env: dict[str, str] | None = None,
+    ):
+        self.h = handlers
+        self.cwd = cwd
+        self.command = command
+        self.resume = bool(session_id)
+        self.session_id = session_id or str(uuid.uuid4())
+        self.name = name
+        self.permission_mode = permission_mode
+        self.model = model
+        self.extra_args = extra_args or []
+        self.env = env or {}
+        self.proc: asyncio.subprocess.Process | None = None
+        self.busy = False
+        self.last_active = time.monotonic()
+        self._pending_turns = 0
+        self._reader: asyncio.Task | None = None
+        self._stderr_tail: list[str] = []
+        self._write_lock = asyncio.Lock()
+        self._tasks: set[asyncio.Task] = set()
+
+    @property
+    def running(self) -> bool:
+        return self.proc is not None and self.proc.returncode is None
+
+    async def start(self) -> None:
+        argv = build_argv(
+            self.command,
+            session_id=self.session_id,
+            resume=self.resume,
+            name=self.name,
+            permission_mode=self.permission_mode,
+            model=self.model,
+            extra_args=self.extra_args,
+        )
+        env = dict(os.environ)
+        env.update(self.env)
+        log.info("starting claude in %s (session %s, resume=%s)", self.cwd, self.session_id, self.resume)
+        self.proc = await asyncio.create_subprocess_exec(
+            *argv,
+            cwd=self.cwd,
+            env=env,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            limit=64 * 1024 * 1024,
+        )
+        # Later starts of this process continue the same conversation.
+        self.resume = True
+        self._reader = asyncio.create_task(self._read_stdout())
+        self._spawn(self._read_stderr())
+
+    async def send(self, text: str) -> None:
+        if not self.running:
+            await self.start()
+        self._pending_turns += 1
+        self.last_active = time.monotonic()
+        if not self.busy:
+            self.busy = True
+            await self.h.busy(True)
+        await self._write(user_message(text))
+
+    async def interrupt(self) -> None:
+        if self.running:
+            await self._write({
+                "type": "control_request",
+                "request_id": str(uuid.uuid4()),
+                "request": {"subtype": "interrupt"},
+            })
+
+    async def stop(self, timeout: float = 10) -> None:
+        proc = self.proc
+        if proc is None or proc.returncode is not None:
+            return
+        try:
+            if proc.stdin:
+                proc.stdin.close()
+            await asyncio.wait_for(proc.wait(), timeout)
+        except (asyncio.TimeoutError, ProcessLookupError):
+            proc.terminate()
+            try:
+                await asyncio.wait_for(proc.wait(), 5)
+            except asyncio.TimeoutError:
+                proc.kill()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        if self._reader:
+            await asyncio.gather(self._reader, return_exceptions=True)
+
+    # internals
+
+    def _spawn(self, coro) -> None:
+        task = asyncio.create_task(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _write(self, obj: dict[str, Any]) -> None:
+        assert self.proc and self.proc.stdin
+        async with self._write_lock:
+            self.proc.stdin.write((json.dumps(obj) + "\n").encode())
+            await self.proc.stdin.drain()
+
+    async def _read_stderr(self) -> None:
+        assert self.proc and self.proc.stderr
+        async for raw in self.proc.stderr:
+            line = raw.decode(errors="replace").rstrip()
+            if line:
+                log.debug("claude stderr: %s", line)
+                self._stderr_tail = (self._stderr_tail + [line])[-20:]
+
+    async def _read_stdout(self) -> None:
+        assert self.proc and self.proc.stdout
+        try:
+            async for raw in self.proc.stdout:
+                line = raw.decode(errors="replace").strip()
+                if not line:
+                    continue
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    log.debug("not json: %s", line[:200])
+                    continue
+                try:
+                    await self._handle(event)
+                except Exception:  # keep reading whatever one event did
+                    log.exception("handling event failed")
+        finally:
+            code = await self.proc.wait()
+            if self.busy:
+                self.busy = False
+                self._pending_turns = 0
+                await self.h.busy(False)
+            await self.h.ended(code, "\n".join(self._stderr_tail[-5:]))
+
+    async def _handle(self, event: dict[str, Any]) -> None:
+        kind = event.get("type")
+        if kind == "system" and event.get("subtype") == "init":
+            sid = event.get("session_id")
+            if sid and sid != self.session_id:
+                self.session_id = sid
+            await self.h.session_id(self.session_id)
+        elif kind == "assistant" and not event.get("parent_tool_use_id"):
+            for block in event.get("message", {}).get("content", []):
+                if block.get("type") == "text" and block.get("text", "").strip():
+                    await self.h.text(block["text"])
+                elif block.get("type") == "tool_use":
+                    await self.h.tool(block.get("name", "?"), block.get("input") or {})
+        elif kind == "control_request":
+            request = event.get("request", {})
+            if request.get("subtype") == "can_use_tool":
+                # Answer in the background so other events keep flowing.
+                self._spawn(self._answer_permission(event["request_id"], request))
+            else:
+                await self._reply_control(event["request_id"], {"subtype": "error", "error": "unsupported"})
+        elif kind == "result":
+            self.last_active = time.monotonic()
+            if event.get("is_error") and self.h.error:
+                detail = event.get("result") or event.get("subtype") or "error"
+                await self.h.error(str(detail))
+            self._pending_turns = max(0, self._pending_turns - 1)
+            if self._pending_turns == 0 and self.busy:
+                self.busy = False
+                await self.h.busy(False)
+
+    async def _answer_permission(self, request_id: str, request: dict[str, Any]) -> None:
+        tool = request.get("tool_name", "?")
+        tool_input = request.get("input") or {}
+        try:
+            decision = await self.h.permission(tool, tool_input, request)
+        except asyncio.CancelledError:
+            decision = Decision(False, "The chat was closed.")
+        except Exception as exc:
+            log.exception("permission handler failed")
+            decision = Decision(False, f"agentroom could not ask the user: {exc}")
+        if decision.allow:
+            body = {"behavior": "allow", "updatedInput": decision.updated_input or tool_input}
+        else:
+            body = {"behavior": "deny", "message": decision.message or "The user said no."}
+        await self._reply_control(request_id, {"subtype": "success", "response": body})
+
+    async def _reply_control(self, request_id: str, response: dict[str, Any]) -> None:
+        if not self.running:
+            return
+        response = dict(response, request_id=request_id)
+        await self._write({"type": "control_response", "response": response})

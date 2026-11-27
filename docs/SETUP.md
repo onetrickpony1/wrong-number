@@ -1,0 +1,133 @@
+# Setting up agentroom
+
+agentroom needs three things:
+
+1. a Matrix server with two accounts: yours and the bot's
+2. a Matrix app on your phone (Element works well)
+3. `agentroom run` running on the computer where Claude Code is installed
+
+Any Matrix server works. The steps below run a small private one on the same computer, reachable only from your
+own devices over Tailscale. Nothing goes through anyone else's server.
+
+## 1. A private Matrix server (Linux)
+
+[continuwuity](https://continuwuity.org) is a light Matrix server in a single file.
+
+Download the `conduwuit-linux-static-amd64` file from its
+[releases page](https://forgejo.ellis.link/continuwuation/continuwuity/releases) into
+`~/.local/share/continuwuity/`, make it executable, and save this as `~/.config/continuwuity/continuwuity.toml`.
+Replace the server name with your computer's Tailscale name (`tailscale status --self` shows it), and pick a
+long random registration token:
+
+```toml
+[global]
+server_name = "your-pc.your-tailnet.ts.net"
+database_path = "/home/YOU/.local/share/continuwuity/data"
+address = ["127.0.0.1"]
+port = 6167
+allow_federation = false
+allow_registration = true
+registration_token = "CHANGE-ME-long-random-text"
+```
+
+Run it as a user service. Save as `~/.config/systemd/user/continuwuity.service`:
+
+```ini
+[Unit]
+Description=continuwuity Matrix server
+
+[Service]
+Environment=CONDUWUIT_CONFIG=%h/.config/continuwuity/continuwuity.toml
+ExecStart=%h/.local/share/continuwuity/conduwuit
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+```
+systemctl --user daemon-reload
+systemctl --user enable --now continuwuity
+loginctl enable-linger "$USER"      # keeps it running when you are logged out
+```
+
+Make it reachable from your tailnet, with HTTPS (phones need it):
+
+```
+tailscale serve --bg --https=8448 http://127.0.0.1:6167
+```
+
+The server address for apps is now `https://your-pc.your-tailnet.ts.net:8448`. Only devices on your tailnet can
+reach it.
+
+## 2. The two accounts
+
+In Element on your phone, choose "Sign up", edit the server to `https://your-pc.your-tailnet.ts.net:8448`, and
+register your own account with the registration token. The first account on a continuwuity server is its admin.
+
+Create the bot account the same way (for example in a private browser window), or send this in the server's admin
+room, which continuwuity opens for you:
+
+```
+!admin users create-user claude A-LONG-PASSWORD
+```
+
+Then turn registration off: set `allow_registration = false` in the config and run
+`systemctl --user restart continuwuity`.
+
+## 3. agentroom
+
+Install it (see the README), then:
+
+```
+agentroom setup
+```
+
+It asks for the server address, the bot's ID (`@claude:your-pc.your-tailnet.ts.net`), your ID, the folder new
+chats start in, and the bot's password. The password is used once to sign in and is not stored. Accept the lobby
+invite in Element.
+
+Try it in the foreground first:
+
+```
+agentroom run
+```
+
+Send `help` in the lobby, then `new test`, and say hello in the new chat.
+
+### Run it in the background (Linux)
+
+Save as `~/.config/systemd/user/agentroom.service`:
+
+```ini
+[Unit]
+Description=agentroom
+After=network-online.target continuwuity.service
+
+[Service]
+ExecStart=%h/.local/bin/agentroom run
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
+```
+
+```
+systemctl --user daemon-reload
+systemctl --user enable --now agentroom
+journalctl --user -u agentroom -f      # the log
+```
+
+If `claude` isn't found from the service, set `claude_command` to its full path (`command -v claude`) in the
+config file.
+
+### Run it in the background (Windows)
+
+Use Task Scheduler: a task that runs `agentroom run` "At log on", with "Restart if the task fails" turned on.
+
+## Phone notifications
+
+Element notifies you for each new message in a chat. To be told only about answers and questions, set a chat's
+notifications to "Mentions and keywords" and add a keyword, or turn off `show_tools` (see
+[CONFIGURATION.md](CONFIGURATION.md)) so the tool lines are not sent at all.

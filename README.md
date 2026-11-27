@@ -1,0 +1,97 @@
+# agentroom
+
+Talk to Claude Code sessions on your own computer from a Matrix chat app, such as Element on your phone. Each
+chat is its own Claude Code session with the same tools, settings and folders as one started in a terminal.
+Permission prompts and questions arrive in the chat, and scripts can message you when something is ready.
+
+```
+You (lobby):        new site fixes in ~/Apps/site
+agentroom:          Opened site fixes. Look for it in your chat list.
+
+You (site fixes):   The contact form sends twice. Find out why and fix it.
+agentroom:          → Bash: grep -rn "submit" src/
+agentroom:          Allow Edit? src/form.js  ...  Reply yes, no, or always.
+You:                yes
+Claude:             Fixed: the handler was attached twice. Tests pass. Want me to open a PR?
+```
+
+## Features
+
+- **One chat per session.** Each session shows up as its own conversation in your chat list. Open new ones from
+  the lobby (`new NAME in FOLDER`), or start a direct chat with the bot from your app.
+- **Full Claude Code.** Every chat runs the real `claude` command on your computer, so it loads your CLAUDE.md
+  files, memory, MCP servers, skills and permission rules, exactly as a terminal session does.
+- **Permission prompts in the chat.** Reply `yes`, `no` or `always`. Any other reply is a no, and Claude gets your
+  words as the reason. Claude's multiple-choice questions arrive as numbered lists.
+- **Messages at set points.** `agentroom notify "PR #12 is ready"` posts into a chat from any script, cron job or
+  Claude itself. `--wake` also hands the message to Claude, so it can act on it.
+- **Carry on anywhere.** Sessions are saved as usual: `claude --resume` opens a chat's session in a terminal, and
+  `resume SESSION-ID` in the lobby opens a terminal session as a chat.
+- **Light on memory.** Quiet chats are put to sleep after 30 minutes and wake up on your next message, with the
+  conversation intact. At most four run at once by default.
+- **Only you.** The bot obeys one Matrix account, yours, and ignores everyone else.
+
+## Install
+
+You need Claude Code (`claude`) installed and signed in, and a Matrix account for the bot. [docs/SETUP.md](docs/SETUP.md)
+shows how to run a small private Matrix server on your own computer, reachable only over Tailscale.
+
+Windows:
+
+```
+powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/onetrickpony1/agentroom/main/install.ps1 | iex"
+```
+
+Linux / macOS:
+
+```
+curl -LsSf https://raw.githubusercontent.com/onetrickpony1/agentroom/main/install.sh | sh
+```
+
+Run the same line again to update.
+
+## Use
+
+```
+agentroom setup     # sign the bot in and create the lobby chat
+agentroom run       # run the bridge; leave it running (docs/SETUP.md has a background service)
+```
+
+Accept the lobby invite in your app and send `help`.
+
+In the lobby:
+
+| Command | What it does |
+|---|---|
+| `new NAME` | opens a new chat; add `in FOLDER` to start in that folder |
+| `resume SESSION-ID [NAME]` | opens a chat on an existing session |
+| `list` | shows your chats and what each is doing |
+| `close NAME` | ends a chat; its session stays on disk |
+
+In a chat, `!stop` interrupts Claude, `!restart` restarts it with the conversation intact, `!status` shows the
+folder and session ID, and `!close` ends the chat. Everything else goes to Claude.
+
+From scripts:
+
+```
+agentroom notify "Nightly build finished"                  # into the lobby
+agentroom notify --chat "site fixes" "CI is green"         # into one chat
+gh pr checks 12 --watch && agentroom notify --wake "PR #12 checks passed"
+```
+
+Inside a chat, Claude already knows about `agentroom notify`: ask it to "tell me when the PR is ready" and it
+can start a background watcher that messages you.
+
+## Notes
+
+- **Anyone who controls your Matrix account controls your computer.** Use a strong password, and prefer a private
+  server you run yourself.
+- Messages are not end-to-end encrypted. On a server that runs on your own computer and is reachable only over
+  Tailscale, they never leave your devices.
+- Linux and Windows are supported. macOS should work but is untested.
+- More detail: [docs/SETUP.md](docs/SETUP.md), [docs/CONFIGURATION.md](docs/CONFIGURATION.md),
+  [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
+
+## License
+
+GPL-3.0-or-later. See [LICENSE](LICENSE).

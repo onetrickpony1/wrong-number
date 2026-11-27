@@ -1,0 +1,457 @@
+"""The bridge itself: chats, commands, permission questions and notifications.
+
+This module knows nothing about Matrix. It talks to a ``Transport``, so the
+same logic is tested with a fake one and run with the Matrix one.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import shlex
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Protocol
+
+from . import render
+from .config import Chat, Config, State
+from .session import ClaudeSession, Decision, Handlers
+
+log = logging.getLogger(__name__)
+
+LOBBY_HELP = """**agentroom lobby.** Each chat with me is its own Claude session on this computer.
+
+- `new NAME` opens a new chat. Add `in FOLDER` to start in that folder, like `new site fixes in ~/Apps/site`.
+- `resume SESSION-ID [NAME]` opens a chat on a session you started in a terminal.
+- `list` shows your chats and what each is doing.
+- `close NAME` ends a chat. Its session stays on disk, so `claude --resume` still finds it.
+- `help` shows this.
+
+You can also start a direct chat with me from your app: it becomes a new session."""
+
+CHAT_HELP = """**Chat commands.**
+- `!stop` interrupts what Claude is doing.
+- `!restart` restarts Claude in this chat. The conversation carries on.
+- `!status` shows the folder, session ID and state.
+- `!close` ends this chat.
+Anything else goes to Claude."""
+
+
+class Transport(Protocol):
+    async def send(self, room_id: str, text: str, *, notice: bool = False) -> None: ...
+    async def typing(self, room_id: str, on: bool) -> None: ...
+    async def create_room(self, name: str, topic: str = "") -> str: ...
+    async def leave(self, room_id: str) -> None: ...
+
+
+def find_session_cwd(session_id: str, projects: Path | None = None) -> str | None:
+    """Find the folder a saved Claude session ran in, from its transcript."""
+    projects = projects or Path.home() / ".claude" / "projects"
+    if not projects.is_dir():
+        return None
+    for path in projects.glob(f"*/{session_id}.jsonl"):
+        try:
+            with path.open(encoding="utf-8") as fh:
+                for _, line in zip(range(50), fh):
+                    try:
+                        cwd = json.loads(line).get("cwd")
+                    except json.JSONDecodeError:
+                        continue
+                    if cwd:
+                        return cwd
+        except OSError:
+            continue
+    return None
+
+
+@dataclass
+class Live:
+    """Runtime state for one open chat."""
+
+    chat: Chat
+    session: ClaudeSession | None = None
+    reply: asyncio.Future | None = None
+    ask_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    always: bool = False
+    stopping: bool = False
+    typing_task: asyncio.Task | None = None
+
+
+SessionFactory = Callable[..., ClaudeSession]
+
+
+class Bridge:
+    def __init__(
+        self,
+        cfg: Config,
+        state: State,
+        transport: Transport,
+        session_factory: SessionFactory = ClaudeSession,
+    ):
+        self.cfg = cfg
+        self.state = state
+        self.t = transport
+        self.session_factory = session_factory
+        self.live: dict[str, Live] = {}
+        self._tasks: set[asyncio.Task] = set()
+
+    # entry points called by the transport
+
+    async def on_message(self, room_id: str, sender: str, text: str) -> None:
+        if sender != self.cfg.owner:
+            return
+        text = text.strip()
+        if not text:
+            return
+        if room_id == self.state.lobby:
+            await self._lobby(text)
+            return
+        chat = self.state.chats.get(room_id)
+        if chat is None or chat.closed:
+            return
+        live = self._live(chat)
+        if live.reply is not None and not live.reply.done():
+            live.reply.set_result(text)
+            return
+        if text.startswith("!"):
+            await self._chat_command(live, text)
+            return
+        await self._to_claude(live, text)
+
+    async def on_invite(self, room_id: str, sender: str, room_name: str) -> bool:
+        """The owner invited the bot to a new room. Returns True to join it."""
+        if sender != self.cfg.owner:
+            return False
+        if room_id == self.state.lobby or room_id in self.state.chats:
+            chat = self.state.chats.get(room_id)
+            if chat:
+                chat.closed = False
+                self.state.save()
+            return True
+        name = room_name or self._next_name()
+        self.state.chats[room_id] = Chat(room_id=room_id, name=name, cwd=self.cfg.cwd)
+        self.state.save()
+        return True
+
+    async def on_joined(self, room_id: str) -> None:
+        """The bot finished joining a room the owner invited it to."""
+        chat = self.state.chats.get(room_id)
+        if chat and not chat.closed and chat.room_id not in self.live:
+            await self._greet(room_id)
+
+    async def on_owner_left(self, room_id: str) -> None:
+        chat = self.state.chats.get(room_id)
+        if chat and not chat.closed:
+            await self._close(chat, leave=True, tell_lobby=True)
+
+    async def on_room_renamed(self, room_id: str, name: str) -> None:
+        chat = self.state.chats.get(room_id)
+        if chat and name:
+            chat.name = name
+            self.state.save()
+
+    async def notify(self, target: str, text: str, wake: bool = False) -> str:
+        """Post a message from outside (the notify command). Returns the room used."""
+        chat = self.state.find(target) if target else None
+        if target and chat is None:
+            raise LookupError(f"no open chat called {target!r}")
+        room = chat.room_id if chat else self.state.lobby
+        await self.t.send(room, text)
+        if wake and chat:
+            await self._to_claude(self._live(chat), f"[notification] {text}")
+        return room
+
+    async def reap_idle(self) -> None:
+        """Stop sessions that have been quiet for longer than idle_minutes."""
+        limit = self.cfg.idle_minutes * 60
+        if limit <= 0:
+            return
+        now = time.monotonic()
+        for live in list(self.live.values()):
+            s = live.session
+            if s and s.running and not s.busy and live.reply is None and now - s.last_active > limit:
+                log.info("stopping idle chat %s", live.chat.name)
+                await self._stop_session(live)
+
+    async def shutdown(self) -> None:
+        for live in list(self.live.values()):
+            await self._stop_session(live)
+
+    # lobby
+
+    async def _lobby(self, text: str) -> None:
+        try:
+            words = shlex.split(text)
+        except ValueError:
+            words = text.split()
+        if not words:
+            return
+        cmd, args = words[0].casefold().lstrip("/!"), words[1:]
+        if cmd == "new":
+            name, cwd = _split_in(args)
+            await self._new_chat(name or self._next_name(), cwd)
+        elif cmd == "resume" and args:
+            sid = args[0]
+            name, cwd = _split_in(args[1:])
+            cwd = cwd or find_session_cwd(sid)
+            if not cwd:
+                await self.t.send(self.state.lobby, f"I can't find session `{sid}` on this computer. Add `in FOLDER` if it ran somewhere I don't know.", notice=True)
+                return
+            await self._new_chat(name or f"Resumed {sid[:8]}", cwd, session_id=sid)
+        elif cmd in ("list", "ls", "chats"):
+            await self.t.send(self.state.lobby, self._list_text(), notice=True)
+        elif cmd == "close" and args:
+            chat = self.state.find(" ".join(args))
+            if not chat:
+                await self.t.send(self.state.lobby, f"No open chat called {' '.join(args)!r}.", notice=True)
+                return
+            await self._close(chat, leave=True, tell_lobby=False)
+            await self.t.send(self.state.lobby, f"Closed **{chat.name}**.", notice=True)
+        else:
+            await self.t.send(self.state.lobby, LOBBY_HELP, notice=True)
+
+    async def _new_chat(self, name: str, cwd: str | None, session_id: str = "") -> None:
+        folder = os.path.expanduser(cwd) if cwd else self.cfg.cwd
+        if not os.path.isdir(folder):
+            await self.t.send(self.state.lobby, f"The folder `{folder}` doesn't exist.", notice=True)
+            return
+        if self.state.find(name):
+            await self.t.send(self.state.lobby, f"There is already a chat called **{name}**.", notice=True)
+            return
+        room = await self.t.create_room(name, topic=f"Claude in {folder}")
+        self.state.chats[room] = Chat(room_id=room, name=name, cwd=folder, session_id=session_id)
+        self.state.save()
+        await self._greet(room)
+        await self.t.send(self.state.lobby, f"Opened **{name}**. Look for it in your chat list.", notice=True)
+
+    async def _greet(self, room: str) -> None:
+        chat = self.state.chats[room]
+        what = "Carrying on session" if chat.session_id else "New session"
+        await self.t.send(room, f"{what} in `{chat.cwd}`. Send a message to start. `!help` lists the chat commands.", notice=True)
+
+    def _list_text(self) -> str:
+        chats = self.state.open_chats()
+        if not chats:
+            return "No open chats. Send `new NAME` to open one."
+        lines = ["**Open chats**"]
+        for chat in chats:
+            live = self.live.get(chat.room_id)
+            s = live.session if live else None
+            if live and live.reply is not None and not live.reply.done():
+                status = "waiting for your answer"
+            elif s and s.busy:
+                status = "working"
+            elif s and s.running:
+                status = "idle"
+            else:
+                status = "asleep"
+            lines.append(f"- **{chat.name}**: {status}, `{chat.cwd}`")
+        return "\n".join(lines)
+
+    def _next_name(self) -> str:
+        n = len(self.state.chats) + 1
+        while self.state.find(f"Chat {n}"):
+            n += 1
+        return f"Chat {n}"
+
+    # chats
+
+    def _live(self, chat: Chat) -> Live:
+        live = self.live.get(chat.room_id)
+        if live is None:
+            live = self.live[chat.room_id] = Live(chat)
+        return live
+
+    async def _chat_command(self, live: Live, text: str) -> None:
+        cmd = text[1:].split()[0].casefold() if len(text) > 1 else ""
+        room = live.chat.room_id
+        if cmd == "stop":
+            if live.session and live.session.busy:
+                await live.session.interrupt()
+                await self.t.send(room, "Stopping.", notice=True)
+            else:
+                await self.t.send(room, "Nothing is running.", notice=True)
+        elif cmd == "restart":
+            await self._stop_session(live)
+            await self.t.send(room, "Restarted. Your next message carries on the conversation.", notice=True)
+        elif cmd == "status":
+            s = live.session
+            state = "working" if s and s.busy else "idle" if s and s.running else "asleep"
+            sid = (s.session_id if s else live.chat.session_id) or "not started yet"
+            await self.t.send(room, f"`{live.chat.cwd}`, session `{sid}`, {state}.", notice=True)
+        elif cmd == "close":
+            await self._close(live.chat, leave=True, tell_lobby=True)
+        elif cmd == "help":
+            await self.t.send(room, CHAT_HELP, notice=True)
+        else:
+            await self._to_claude(live, text)
+
+    async def _to_claude(self, live: Live, text: str) -> None:
+        if live.session is None or not live.session.running:
+            await self._make_room_for_one()
+            live.session = self._new_session(live)
+        live.stopping = False
+        try:
+            await live.session.send(text)
+        except (OSError, FileNotFoundError) as exc:
+            await self.t.send(live.chat.room_id, f"Couldn't start Claude: {exc}", notice=True)
+
+    async def _make_room_for_one(self) -> None:
+        running = [l for l in self.live.values() if l.session and l.session.running]
+        if len(running) < max(1, self.cfg.max_running):
+            return
+        idle = [l for l in running if not l.session.busy and l.reply is None]
+        if idle:
+            oldest = min(idle, key=lambda l: l.session.last_active)
+            log.info("max_running reached, putting %s to sleep", oldest.chat.name)
+            await self._stop_session(oldest)
+
+    def _new_session(self, live: Live) -> ClaudeSession:
+        room = live.chat.room_id
+
+        async def text(t: str) -> None:
+            for part in render.split_message(t):
+                await self.t.send(room, part)
+
+        async def tool(name: str, tool_input: dict[str, Any]) -> None:
+            if self.cfg.show_tools and name not in ("AskUserQuestion", "ExitPlanMode"):
+                await self.t.send(room, "→ " + render.tool_summary(name, tool_input), notice=True)
+
+        async def permission(name: str, tool_input: dict[str, Any], _req: dict[str, Any]) -> Decision:
+            return await self._ask_permission(live, name, tool_input)
+
+        async def busy(on: bool) -> None:
+            await self._set_typing(live, on)
+
+        async def session_id(sid: str) -> None:
+            if live.chat.session_id != sid:
+                live.chat.session_id = sid
+                self.state.save()
+
+        async def ended(code: int | None, stderr: str) -> None:
+            if live.reply is not None and not live.reply.done():
+                live.reply.cancel()
+            if not live.stopping and not live.chat.closed:
+                msg = f"Claude stopped (exit code {code}). Your next message starts it again."
+                if stderr:
+                    msg += f"\n```\n{stderr[-1500:]}\n```"
+                await self.t.send(room, msg, notice=True)
+
+        async def error(detail: str) -> None:
+            await self.t.send(room, f"Claude reported an error: {detail[:2000]}", notice=True)
+
+        handlers = Handlers(text=text, tool=tool, permission=permission, busy=busy,
+                            session_id=session_id, ended=ended, error=error)
+        return self.session_factory(
+            handlers,
+            cwd=live.chat.cwd,
+            command=self.cfg.claude_command,
+            session_id=live.chat.session_id,
+            name=live.chat.name,
+            permission_mode=self.cfg.permission_mode,
+            model=self.cfg.model,
+            extra_args=self.cfg.extra_args,
+            env={"AGENTROOM_CHAT": room},
+        )
+
+    async def _ask(self, live: Live, prompt: str) -> str:
+        loop = asyncio.get_running_loop()
+        live.reply = loop.create_future()
+        await self._set_typing(live, False)
+        await self.t.send(live.chat.room_id, prompt)
+        try:
+            return await live.reply
+        finally:
+            live.reply = None
+            if live.session and live.session.busy:
+                await self._set_typing(live, True)
+
+    async def _ask_permission(self, live: Live, name: str, tool_input: dict[str, Any]) -> Decision:
+        async with live.ask_lock:
+            if name == "AskUserQuestion":
+                questions = tool_input.get("questions") or []
+                answers: dict[str, str] = {}
+                for i, q in enumerate(questions):
+                    reply = await self._ask(live, render.question_prompt(q, i, len(questions)))
+                    answers[q.get("question", str(i))] = render.parse_question_reply(q, reply)
+                return Decision(True, updated_input={**tool_input, "answers": answers})
+            if live.always:
+                return Decision(True)
+            verdict, reason = render.parse_permission_reply(
+                await self._ask(live, render.permission_prompt(name, tool_input))
+            )
+            if verdict == "always":
+                live.always = True
+            if verdict in ("yes", "always"):
+                return Decision(True)
+            return Decision(False, f"The user said no: {reason}" if reason else "The user said no.")
+
+    async def _set_typing(self, live: Live, on: bool) -> None:
+        if live.typing_task:
+            live.typing_task.cancel()
+            live.typing_task = None
+        room = live.chat.room_id
+        if on:
+            async def keep() -> None:
+                while True:
+                    await self.t.typing(room, True)
+                    await asyncio.sleep(20)
+            live.typing_task = asyncio.create_task(keep())
+        else:
+            await self.t.typing(room, False)
+
+    async def _stop_session(self, live: Live) -> None:
+        live.stopping = True
+        if live.reply is not None and not live.reply.done():
+            live.reply.cancel()
+        if live.session:
+            await live.session.stop()
+            live.session = None
+        await self._set_typing(live, False)
+
+    async def _close(self, chat: Chat, *, leave: bool, tell_lobby: bool) -> None:
+        chat.closed = True
+        self.state.save()
+        live = self.live.pop(chat.room_id, None)
+        if live:
+            await self._stop_session(live)
+        if leave:
+            try:
+                await self.t.send(chat.room_id, "Chat closed. The session is saved, so `claude --resume` can open it in a terminal.", notice=True)
+                await self.t.leave(chat.room_id)
+            except Exception:
+                log.exception("leaving %s failed", chat.room_id)
+        if tell_lobby and self.state.lobby:
+            await self.t.send(self.state.lobby, f"Closed **{chat.name}**.", notice=True)
+
+    def _spawn(self, coro) -> None:
+        task = asyncio.create_task(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+
+def _split_in(args: list[str]) -> tuple[str, str | None]:
+    """Split ``NAME words in FOLDER`` into (name, folder).
+
+    Only a last ``in`` followed by something path-like counts, so a name such
+    as ``log in page`` stays a name.
+    """
+    lowered = [a.casefold() for a in args]
+    if "in" in lowered:
+        i = len(lowered) - 1 - lowered[::-1].index("in")
+        folder = " ".join(args[i + 1:]).strip()
+        if folder and _looks_like_path(folder):
+            return " ".join(args[:i]).strip(), folder
+    return " ".join(args).strip(), None
+
+
+def _looks_like_path(text: str) -> bool:
+    return (
+        text.startswith(("~", "/", ".", "\\"))
+        or "/" in text
+        or "\\" in text
+        or (len(text) > 1 and text[1] == ":")
+    )

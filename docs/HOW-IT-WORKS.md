@@ -1,0 +1,53 @@
+# How it works
+
+```
+phone app  <->  Matrix server  <->  agentroom run  <->  claude -p (one per chat)
+                                         ^
+                       agentroom notify (local control port)
+```
+
+## Chats and sessions
+
+The bot is a single Matrix account. Each chat is a direct-message room with its own name, so your app lists each
+session separately. The lobby is one more room, created by `agentroom setup`.
+
+Each chat runs `claude -p --input-format stream-json --output-format stream-json` in the chat's folder, with
+`--session-id` the first time and `--resume` after that. The process stays alive between messages, so a chat
+behaves like an open terminal session. Messages sent while Claude is working are queued and handled in order.
+
+Claude's text replies are sent as messages. Tool calls are sent as short notices (`→ Bash: git status`). Subagent
+output is not forwarded.
+
+## Permissions
+
+agentroom starts Claude with `--permission-prompt-tool stdio`, so anything Claude Code would ask about in a
+terminal comes to agentroom as a `can_use_tool` request. agentroom sends the question to the chat and waits for
+your reply. Your permission rules in Claude Code's settings still decide what needs asking in the first place.
+
+`always` answers yes to every later request in that chat until it is restarted or goes to sleep.
+
+Questions from Claude's AskUserQuestion tool go through the same route and come back as its answers.
+
+## Sleeping chats
+
+A chat that has been quiet for `idle_minutes` has its `claude` process stopped. The session is on disk, so your
+next message starts it again with `--resume` and the conversation carries on. Each running session uses a few
+hundred megabytes of memory, which is why `max_running` exists.
+
+## Notifications
+
+`agentroom run` listens on a random port on 127.0.0.1, protected by a random token stored in the private
+`state.json`. `agentroom notify` reads both and posts the message. Sessions get the variable `AGENTROOM_CHAT` set
+to their own room, so `agentroom notify` run by Claude goes into its own chat by default. With `--wake`, the text
+is also sent to Claude as a message starting with `[notification]`.
+
+## Code map
+
+- `cli.py`: the commands
+- `core.py`: the bridge logic (lobby, chat commands, permissions, sleeping, notifications). It doesn't know about
+  Matrix
+- `matrix.py`: the Matrix side, built on matrix-nio
+- `session.py`: one `claude` process and its stream-json protocol
+- `render.py`: message text, splitting, and reading your replies
+- `control.py`: the local control port
+- `config.py`: settings and state files

@@ -1,0 +1,32 @@
+[project]
+name = "agentroom"
+version = "0.1.0"
+description = "Talk to Claude Code sessions on your own computer from Matrix chats: one chat per session, permission prompts in the chat, notifications from scripts"
+readme = "README.md"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = ["matrix-nio>=0.25,<1", "markdown>=3.5,<4"]
+keywords = ["matrix", "claude-code", "chat", "bridge", "remote"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+    "Environment :: Console",
+    "Topic :: Communications :: Chat",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=7"]
+
+[project.scripts]
+agentroom = "agentroom.cli:main"
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
