@@ -21,11 +21,16 @@ restart wrongnumber.
 | `extra_args` | `[]` | more arguments for every `claude` run, such as `["--add-dir", "/data"]` |
 | `idle_minutes` | `30` | quiet chats are stopped after this long. `0` keeps them running |
 | `max_running` | `4` | sessions running at once before the quietest idle one is put to sleep. Busy chats are never stopped, so more can run while all are busy |
-| `show_tools` | `true` | send a short line for each tool Claude uses |
+| `show_tools` | `true` | show Claude's steps and subagents in a progress message |
 | `voice_model` | `small.en` | speech model for voice messages. `base.en` is faster and smaller, `medium.en` more accurate |
 | `voice_language` | `en` | language of voice messages. Empty means detect it |
 | `files_dir` | `files` in the config folder | where files you send are saved, in one folder per chat |
 | `max_file_mb` | `100` | largest file you can send in |
+| `voice_replies` | `true` | answer voice messages with a voice message as well as text |
+| `tts_voice` | `en_GB-jenny_dioco-medium` | voice for spoken replies, any [Piper voice](https://huggingface.co/rhasspy/piper-voices) name, like `en_US-lessac-medium` |
+| `announce_online` | `true` | say in the lobby when wrongnumber starts, and when the computer wakes from sleep |
+
+`!model` and `!mode` settings are kept per chat in `state.json`, and win over `model` and `permission_mode`.
 
 Your normal Claude Code settings still apply on top: permission rules in `~/.claude/settings.json` decide what is
 allowed without asking, exactly as in a terminal.

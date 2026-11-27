@@ -65,7 +65,7 @@ def permission_prompt(name: str, tool_input: dict[str, Any]) -> str:
         head = f"**Allow Bash?** {why}" if why else "**Allow Bash?**"
     elif name in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
         head = f"**Allow {name}?** `{tool_input.get('file_path') or tool_input.get('notebook_path', '')}`"
-        body = tool_input.get("new_string") or tool_input.get("content") or ""
+        body = edit_diff(name, tool_input)
         detail = code_block(_short(body, 1500, note=True)) if body else ""
     elif name == "ExitPlanMode":
         head = "**Ready to start on this plan?**"
@@ -73,13 +73,57 @@ def permission_prompt(name: str, tool_input: dict[str, Any]) -> str:
     else:
         head = f"**Allow {name}?**"
         detail = code_block(_short(tool_input, 1500, note=True)) if tool_input else ""
-    tail = "Reply **yes**, **no**, or **always** (yes to everything in this chat from now on). Anything else is sent to Claude as the reason for no."
+    tail = ("Tap 👍 or 👎, or reply **yes**, **no** or **always** (yes to everything in this chat until it restarts). "
+            "Anything else is sent to Claude as the reason for no.")
     return "\n\n".join(p for p in (head, detail, tail) if p)
 
 
 YES = {"y", "yes", "ok", "okay", "allow", "sure", "go", "yep", "yeah", "approve", "👍"}
 NO = {"n", "no", "deny", "nope", "stop", "cancel", "👎"}
 ALWAYS = {"always", "yes always", "allow all", "yes all"}
+
+
+def edit_diff(name: str, tool_input: dict[str, Any]) -> str:
+    """The change an edit tool wants to make, as a unified diff (or the new content)."""
+    import difflib
+    from pathlib import Path
+
+    path = tool_input.get("file_path") or tool_input.get("notebook_path") or "file"
+    pairs: list[tuple[str, str]] = []
+    if name == "Edit":
+        pairs = [(tool_input.get("old_string", ""), tool_input.get("new_string", ""))]
+    elif name == "MultiEdit":
+        pairs = [(e.get("old_string", ""), e.get("new_string", "")) for e in tool_input.get("edits") or []]
+    elif name == "Write":
+        new = tool_input.get("content", "")
+        try:
+            old = Path(path).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return new
+        pairs = [(old, new)]
+    else:
+        return tool_input.get("new_source") or json.dumps(tool_input, ensure_ascii=False)
+    out: list[str] = []
+    for old, new in pairs:
+        out += difflib.unified_diff(old.splitlines(keepends=True), new.splitlines(keepends=True),
+                                    fromfile=f"a/{Path(path).name}", tofile=f"b/{Path(path).name}", n=2)
+    return "".join(out).rstrip("\n")
+
+
+REACTION_ANSWERS = {"👍": "yes", "✅": "yes", "👌": "yes", "👎": "no", "❌": "no", "🛑": "no"}
+NUMBER_EMOJI = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣"]
+
+
+def reaction_answer(key: str) -> str | None:
+    """A reply for a reaction on a question: yes, no, or an option number."""
+    key = key.replace("\ufe0f", "")
+    for emoji, answer in REACTION_ANSWERS.items():
+        if key == emoji.replace("\ufe0f", ""):
+            return answer
+    for n, emoji in enumerate(NUMBER_EMOJI, 1):
+        if key == emoji.replace("\ufe0f", "") or key == emoji:
+            return str(n)
+    return None
 
 
 def parse_permission_reply(text: str) -> tuple[str, str]:
@@ -106,7 +150,7 @@ def question_prompt(question: dict[str, Any], index: int, total: int) -> str:
     if question.get("multiSelect"):
         lines.append("\nReply with one or more numbers (like `1 3`), or your own answer.")
     else:
-        lines.append("\nReply with a number, or your own answer.")
+        lines.append("\nTap a number, reply with one, or write your own answer.")
     return "\n".join(lines)
 
 
@@ -147,3 +191,27 @@ def strip_reply_fallback(body: str) -> str:
     if i and i < len(lines) and not lines[i].strip():
         i += 1
     return "\n".join(lines[i:]) if i else body
+
+
+def usage_text(info: dict[str, Any]) -> str:
+    """How much of the Claude limits is used, from the CLI's rate_limit_event."""
+    from datetime import datetime
+
+    windows = (info or {}).get("unifiedWindows") or {}
+    if not windows:
+        return "No usage figures yet. They arrive with Claude's first reply in any chat."
+    names = {"five_hour": "5-hour limit", "seven_day": "Weekly limit", "seven_day_opus": "Weekly Opus limit"}
+    lines = ["**Claude usage**"]
+    for key, w in windows.items():
+        used = w.get("utilization")
+        when = w.get("resetsAt")
+        part = f"- {names.get(key, key.replace('_', ' '))}: "
+        part += f"{used * 100:.0f}% used" if isinstance(used, (int, float)) else "unknown"
+        if when:
+            reset = datetime.fromtimestamp(when)
+            fmt = "%H:%M" if (reset - datetime.now()).total_seconds() < 86400 else "%a %d %b %H:%M"
+            part += f", resets {reset.strftime(fmt)}"
+        if w.get("status") and w["status"] != "allowed":
+            part += f" ({w['status']})"
+        lines.append(part)
+    return "\n".join(lines)

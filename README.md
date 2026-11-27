@@ -25,8 +25,17 @@ Claude:             Fixed: the handler was attached twice. Tests pass. Want me t
   your computer for Claude to open. English voice messages are transcribed on your computer (nothing is sent
   anywhere else), and you see what was heard. Claude sends files back with `wrongnumber send`, and images show
   inline.
-- **Permission prompts in the chat.** Reply `yes`, `no` or `always`. Any other reply is a no, and Claude gets your
-  words as the reason. Claude's multiple-choice questions arrive as numbered lists.
+- **Permission prompts in the chat.** Tap 👍 or 👎, or reply `yes`, `no` or `always`. Any other reply is a no,
+  and Claude gets your words as the reason. Claude's multiple-choice questions arrive as numbered lists you can
+  tap. Long edits come with the whole change attached as a `.diff` file.
+- **One progress message per turn.** Claude's steps show in a single message that updates as it works, and it
+  doesn't buzz your phone. Replies and questions do.
+- **See the subagents.** Subagents Claude starts show in the progress message with what each is doing. `!agents`
+  lists them and `!agent N` shows what one reported.
+- **Spoken replies.** Send a voice message and the answer comes back as a voice message too, made on your
+  computer, as well as in text.
+- **Per-chat model and mode.** `!model opus` or `!mode plan` changes one chat without a restart. `!usage`
+  shows how much of your Claude limits is used.
 - **Messages at set points.** `wrongnumber notify "PR #12 is ready"` posts into a chat from any script, cron job or
   Claude itself. `--wake` also hands the message to Claude, so it can act on it.
 - **Carry on anywhere.** Sessions are saved as usual: `claude --resume` opens a chat's session in a terminal, and
@@ -74,8 +83,18 @@ In the lobby:
 | `list` | shows your chats and what each is doing |
 | `close NAME` | ends a chat; its session stays on disk |
 
-In a chat, `!stop` interrupts Claude, `!restart` restarts it with the conversation intact, `!status` shows the
-folder and session ID, and `!close` ends the chat. Everything else goes to Claude.
+In a chat:
+
+| Command | What it does |
+|---|---|
+| `!stop` | interrupts Claude, and answers no to a waiting question |
+| `!agents`, `!agent N` | lists subagents, shows what one reported |
+| `!model NAME`, `!mode NAME` | switches model or permission mode for this chat |
+| `!usage` | shows how much of your Claude limits is used |
+| `!restart` | restarts Claude with the conversation intact |
+| `!status`, `!close` | shows the folder and session ID, ends the chat |
+
+Everything else goes to Claude.
 
 From scripts:
 

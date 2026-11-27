@@ -15,10 +15,31 @@ Each chat runs `claude -p --input-format stream-json --output-format stream-json
 `--session-id` the first time and `--resume` after that. The process stays alive between messages, so a chat
 behaves like an open terminal session. Messages sent while Claude is working are queued and handled in order.
 
-Claude's text replies are sent as messages. Tool calls are sent as short notices (`→ Bash: git status`). Subagent
-output is not forwarded.
+Claude's text replies are sent as normal messages, which notify your phone. Each turn's steps (`→ Bash: git
+status`) go into one progress message, a notice that is edited in place at most every 2 seconds and ends with
+`✓ Done in 42 s, 5 steps`. Notices and edits don't notify under Matrix's default push rules, so your phone buzzes
+for replies, questions and problems, not for progress. When Claude writes text partway through a turn, later
+steps start a new progress message below it, so the chat reads in order. If a turn ends with no text, a short
+`✓ Done.` message is sent so you still hear about it.
+
+## Subagents
+
+When Claude starts a subagent (the Agent tool), the progress message shows it with its type, task, tool count,
+time and current step, and a tick when it finishes. The CLI reports subagent steps with a `parent_tool_use_id`,
+and their start and end as `task_started` and `task_notification` events. `!agents` lists the chat's subagents,
+and `!agent N` shows the report one sent back, with the path of its full log. Long reports come as a file.
+
+## Model, mode and usage
+
+`!model` and `!mode` send `set_model` and `set_permission_mode` control requests, so a running session switches
+without a restart. Both are saved per chat and used when the chat starts again. `!usage` shows the latest
+`rate_limit_event` the CLI sent (the 5-hour and weekly limits).
 
 ## Permissions
+
+Questions come with ready-made reactions: 👍 and 👎 on permission prompts, and number reactions on
+multiple-choice questions. Tapping one answers, as does typing. For an edit too long to read in the prompt, the
+whole change is attached as a `.diff` file just before it.
 
 wrongnumber starts Claude with `--permission-prompt-tool stdio`, so anything Claude Code would ask about in a
 terminal comes to wrongnumber as a `can_use_tool` request. wrongnumber sends the question to the chat and waits for
@@ -64,6 +85,8 @@ Files you send are downloaded into `files/<chat name>/` in the config folder (se
 - **Voice messages** are transcribed with faster-whisper on this computer. The text is posted back to you
   (`🎤 ...`) and sent to Claude. If a question is waiting, the transcript answers it, so you can say "yes".
   The speech model loads on the first voice message and unloads after 10 quiet minutes.
+- **Spoken replies.** When a turn was started by a voice message, its reply is also read out with Piper
+  (`tts_voice`) and sent back as a voice message. Code blocks and links are left out of the spoken version.
 
 `wrongnumber send FILE` uploads a file and posts it into the chat: images, audio and video as their own message
 types, so they show inline, and anything else as a file.
@@ -83,6 +106,8 @@ is also sent to Claude as a message starting with `[notification]`.
 - `matrix.py`: the Matrix side, built on matrix-nio
 - `session.py`: one `claude` process and its stream-json protocol
 - `render.py`: message text, splitting, and reading your replies
+- `activity.py`: the progress message and subagent tracking
 - `voice.py`: speech to text for voice messages
+- `speech.py`: spoken replies
 - `control.py`: the local control port
 - `config.py`: settings and state files

@@ -122,6 +122,8 @@ systemctl --user enable --now wrongnumber
 journalctl --user -u wrongnumber -f      # the log
 ```
 
+So it also starts after a reboot before you log in, run `loginctl enable-linger "$USER"` once.
+
 If `claude` isn't found from the service, set `claude_command` to its full path (`command -v claude`) in the
 config file.
 
@@ -129,8 +131,15 @@ config file.
 
 Use Task Scheduler: a task that runs `wrongnumber run` "At log on", with "Restart if the task fails" turned on.
 
+## When the computer is asleep
+
+The Matrix server runs on the same computer, so while it is asleep your phone can't reach anything. Wake it from
+your phone with a Wake-on-LAN app, for example [TailWake](https://github.com/onetrickpony1/tailwake) running on a
+device that stays on. When wrongnumber notices the computer has woken, it says so in the lobby, so you know when
+to start typing.
+
 ## Phone notifications
 
-Element notifies you for each new message in a chat. To be told only about answers and questions, set a chat's
-notifications to "Mentions and keywords" and add a keyword, or turn off `show_tools` (see
-[CONFIGURATION.md](CONFIGURATION.md)) so the tool lines are not sent at all.
+Your phone buzzes for Claude's replies, questions and problems. Progress messages are sent as notices and updated
+by editing, and neither notifies under Matrix's default push rules. To hide progress altogether, turn off
+`show_tools` (see [CONFIGURATION.md](CONFIGURATION.md)).

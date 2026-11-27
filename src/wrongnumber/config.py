@@ -49,6 +49,9 @@ class Config:
     voice_language: str = "en"
     files_dir: str = ""
     max_file_mb: int = 100
+    voice_replies: bool = True
+    tts_voice: str = "en_GB-jenny_dioco-medium"
+    announce_online: bool = True
     extra: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -123,6 +126,8 @@ class Chat:
     cwd: str
     session_id: str = ""
     closed: bool = False
+    model: str = ""  # empty: the configured default
+    mode: str = ""
 
 
 class State:

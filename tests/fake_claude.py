@@ -70,6 +70,22 @@ for line in sys.stdin:
         time.sleep(0.5)
         out({"type": "control_cancel_request", "request_id": rid})
         text("cancelled")
+    elif body == "agent":
+        aid = "toolu_agent1"
+        out({"type": "assistant", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_use", "id": aid, "name": "Agent", "input": {"description": "Find the bug", "subagent_type": "Explore", "prompt": "x"}}]}})
+        out({"type": "system", "subtype": "task_started", "task_id": "t1", "tool_use_id": aid, "description": "Find the bug"})
+        out({"type": "assistant", "parent_tool_use_id": aid, "message": {"content": [{"type": "tool_use", "id": "toolu_n1", "name": "Grep", "input": {"pattern": "submit"}}]}})
+        out({"type": "user", "parent_tool_use_id": aid, "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_n1", "content": "form.js:12"}]}})
+        out({"type": "system", "subtype": "task_notification", "task_id": "t1", "tool_use_id": aid, "status": "completed", "output_file": "/tmp/agent.log"})
+        out({"type": "user", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_result", "tool_use_id": aid, "content": [{"type": "text", "text": "The handler is attached twice in form.js:12."}]}]}})
+        text("found it")
+    elif body == "tools":
+        for i in range(3):
+            out({"type": "assistant", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_use", "id": f"t{i}", "name": "Bash", "input": {"command": f"step {i}"}}]}})
+        out({"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": {"five_hour": {"utilization": 0.43, "resetsAt": 1795811400, "status": "allowed"}}}})
+    elif body == "bigedit":
+        r = control({"subtype": "can_use_tool", "tool_name": "Edit", "input": {"file_path": "/x/app.py", "old_string": "a\n", "new_string": "line\n" * 600}})
+        text(f"{r['behavior']}:")
     elif body == "big":
         text("ħ" * 30000)
     elif body == "crash":

@@ -10,3 +10,11 @@
 - **Photos, files and voice messages.** Photos reach Claude as images and other files as saved paths. English
   voice messages are transcribed on your computer (the `voice` extra) and can answer questions. `wrongnumber send`
   posts a file into a chat.
+- **Answer by tapping.** Questions come with 👍 and 👎, or number, reactions to tap.
+- **One quiet progress message per turn**, edited in place, with each subagent's task, steps and status.
+  `!agents` and `!agent N` list subagents and show their reports.
+- **Spoken replies** to voice messages, made on your computer with Piper.
+- **`!model`, `!mode` and `!usage`.** Switch model or permission mode per chat without a restart, and see how much
+  of your Claude limits is used.
+- **Long edits come with a `.diff` file.**
+- **Online notices.** The lobby says when wrongnumber starts and when the computer wakes from sleep.

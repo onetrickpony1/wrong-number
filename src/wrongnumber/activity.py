@@ -1,0 +1,210 @@
+"""What Claude is doing right now: the live progress message and its subagents.
+
+One ``Activity`` belongs to one chat. The bridge feeds it every stream-json
+event and turns its ``render()`` into a single progress message that is
+edited in place, so a busy turn shows as one updating message instead of a
+line per tool.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from typing import Any
+
+from .render import tool_summary
+
+AGENT_TOOLS = ("Agent", "Task")
+MAX_LINES = 12
+
+
+@dataclass
+class Subagent:
+    tool_use_id: str
+    kind: str
+    description: str
+    started: float = field(default_factory=time.monotonic)
+    ended: float = 0.0
+    status: str = "running"  # running, completed, failed, stopped
+    tools: int = 0
+    last_action: str = ""
+    result: str = ""
+    output_file: str = ""
+    background: bool = False
+    task_id: str = ""
+
+    @property
+    def running(self) -> bool:
+        return self.status == "running"
+
+    def elapsed(self) -> str:
+        return _duration((self.ended or time.monotonic()) - self.started)
+
+    def line(self) -> str:
+        mark = {"running": "⏳", "completed": "✓", "failed": "✗", "stopped": "■"}.get(self.status, "·")
+        detail = f"{self.tools} tool{'s' if self.tools != 1 else ''}, {self.elapsed()}"
+        if self.running and self.last_action:
+            detail += f", now {self.last_action}"
+        return f"🤖 {self.kind}: {self.description} {mark} ({detail})"
+
+
+class Activity:
+    def __init__(self) -> None:
+        self.agents: dict[str, Subagent] = {}
+        self.order: list[str] = []
+        self.reset_turn()
+
+    def reset_turn(self) -> None:
+        self.turn_started = time.monotonic()
+        self.turn_tools = 0
+        self.lines: list[str] = []  # top-level steps of the current progress segment
+        self.segment_agents: list[str] = []
+        self.dropped = 0
+
+    def new_segment(self) -> None:
+        """Claude wrote text: the next steps start a new progress message below it."""
+        self.lines = []
+        self.segment_agents = [a for a in self.segment_agents if self.agents[a].running]
+        self.dropped = 0
+
+    # feeding
+
+    def feed(self, event: dict[str, Any]) -> bool:
+        """Take one stream-json event. Returns True when the progress text changed."""
+        kind = event.get("type")
+        parent = event.get("parent_tool_use_id")
+        if kind == "assistant":
+            changed = False
+            for block in event.get("message", {}).get("content", []):
+                if block.get("type") != "tool_use":
+                    continue
+                name, tool_input = block.get("name", "?"), block.get("input") or {}
+                if parent and parent in self.agents:
+                    agent = self.agents[parent]
+                    agent.tools += 1
+                    agent.last_action = tool_summary(name, tool_input, 60)
+                    changed = True
+                elif not parent:
+                    self.turn_tools += 1
+                    if name in AGENT_TOOLS:
+                        self._start_agent(block.get("id", ""), tool_input)
+                    elif name not in ("AskUserQuestion", "ExitPlanMode"):
+                        self._add_line("→ " + tool_summary(name, tool_input, 120))
+                    changed = True
+            return changed
+        if kind == "user" and not parent:
+            content = event.get("message", {}).get("content")
+            for block in content if isinstance(content, list) else []:
+                if block.get("type") == "tool_result" and block.get("tool_use_id") in self.agents:
+                    agent = self.agents[block["tool_use_id"]]
+                    text = _result_text(block.get("content"))
+                    if text:
+                        agent.result = text
+                    if agent.running and not agent.background:
+                        agent.status = "failed" if block.get("is_error") else "completed"
+                        agent.ended = time.monotonic()
+                    return True
+            return False
+        if kind == "system":
+            sub = event.get("subtype")
+            agent = self.agents.get(event.get("tool_use_id", "")) or self._by_task(event.get("task_id", ""))
+            if sub == "task_started" and agent:
+                agent.description = event.get("description") or agent.description
+                agent.task_id = event.get("task_id") or agent.task_id
+                return True
+            if sub == "task_notification" and agent:
+                agent.status = event.get("status") or "completed"
+                agent.ended = time.monotonic()
+                agent.output_file = event.get("output_file") or agent.output_file
+                return True
+            if sub == "task_updated" and agent and agent.running:
+                status = (event.get("patch") or {}).get("status")
+                if status in ("completed", "failed", "stopped"):
+                    agent.status, agent.ended = status, time.monotonic()
+                    return True
+            return False
+        return False
+
+    def _by_task(self, task_id: str) -> Subagent | None:
+        if not task_id:
+            return None
+        return next((a for a in self.agents.values() if a.task_id == task_id), None)
+
+    def _start_agent(self, tool_use_id: str, tool_input: dict[str, Any]) -> None:
+        agent = Subagent(
+            tool_use_id=tool_use_id,
+            kind=tool_input.get("subagent_type") or "agent",
+            description=tool_input.get("description") or "subagent",
+            background=bool(tool_input.get("run_in_background")),
+        )
+        self.agents[tool_use_id] = agent
+        self.order.append(tool_use_id)
+        self.segment_agents.append(tool_use_id)
+        if len(self.order) > 50:  # keep the list bounded
+            old = self.order.pop(0)
+            self.agents.pop(old, None)
+
+    def _add_line(self, line: str) -> None:
+        self.lines.append(line)
+        if len(self.lines) > MAX_LINES:
+            self.lines.pop(0)
+            self.dropped += 1
+
+    # showing
+
+    def has_progress(self) -> bool:
+        return bool(self.lines or self.segment_agents)
+
+    def render(self, done: bool = False) -> str:
+        out = []
+        if self.dropped:
+            out.append(f"… {self.dropped} earlier step{'s' if self.dropped != 1 else ''}")
+        out += self.lines
+        out += [self.agents[a].line() for a in self.segment_agents if a in self.agents]
+        if done:
+            out.append(f"✓ Done in {_duration(time.monotonic() - self.turn_started)}, {self.turn_tools} step{'s' if self.turn_tools != 1 else ''}")
+        else:
+            out.append(f"⏳ Working, {_duration(time.monotonic() - self.turn_started)}")
+        return "\n".join(out)
+
+    def agent_list(self) -> str:
+        if not self.order:
+            return "No subagents in this chat yet."
+        lines = ["**Subagents**"]
+        for n, tid in enumerate(self.order, 1):
+            lines.append(f"{n}. {self.agents[tid].line()}")
+        lines.append("\n`!agent N` shows what one of them reported.")
+        return "\n".join(lines)
+
+    def agent_detail(self, number: int) -> tuple[str, str] | None:
+        """(heading, full report) for subagent ``number`` (1-based)."""
+        if not 0 < number <= len(self.order):
+            return None
+        a = self.agents[self.order[number - 1]]
+        head = f"**{number}. {a.kind}: {a.description}**, {a.status}, {a.tools} tools, {a.elapsed()}"
+        if a.output_file:
+            head += f"\nFull log: `{a.output_file}`"
+        if a.result:
+            body = a.result
+        elif a.running:
+            body = "Still running." + (f" Now: {a.last_action}" if a.last_action else "")
+        else:
+            body = "It reported nothing."
+        return head, body
+
+
+def _result_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        return "\n".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text").strip()
+    return ""
+
+
+def _duration(seconds: float) -> str:
+    seconds = int(seconds)
+    if seconds < 60:
+        return f"{seconds} s"
+    if seconds < 3600:
+        return f"{seconds // 60} min {seconds % 60:02d} s"
+    return f"{seconds // 3600} h {seconds % 3600 // 60:02d} min"

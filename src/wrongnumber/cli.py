@@ -115,6 +115,9 @@ async def _run(cfg: Config) -> None:
     from .core import Bridge
     from .matrix import MatrixTransport
 
+    import time as _time
+
+    from .speech import Speaker
     from .voice import Transcriber
 
     state = State()
@@ -122,7 +125,8 @@ async def _run(cfg: Config) -> None:
     transcriber = Transcriber(cfg.voice_model, cfg.voice_language) if Transcriber.available() else None
     if transcriber is None:
         logging.info("voice messages are off: install the voice extra to turn them on")
-    bridge = Bridge(cfg, state, transport, transcriber=transcriber)
+    speaker = Speaker(cfg.tts_voice) if cfg.voice_replies and Speaker.available() else None
+    bridge = Bridge(cfg, state, transport, transcriber=transcriber, speaker=speaker)
     control = await start_control(bridge, state)
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -133,12 +137,19 @@ async def _run(cfg: Config) -> None:
             pass
 
     async def reaper() -> None:
+        await bridge.announce("wrongnumber is online.")
+        last = _time.time()
         while True:
             await asyncio.sleep(60)
+            now = _time.time()
             try:
+                if now - last > 300:  # the clock jumped: the computer was asleep
+                    await bridge.announce("Back online: the computer was asleep.")
+                last = now
                 await bridge.reap_idle()
-                if transcriber:
-                    transcriber.unload_if_idle()
+                for model in (transcriber, speaker):
+                    if model:
+                        model.unload_if_idle()
             except Exception:
                 logging.exception("idle check failed")
 

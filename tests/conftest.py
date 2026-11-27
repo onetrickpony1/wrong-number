@@ -16,17 +16,27 @@ class FakeTransport:
         self.left: list[str] = []
         self.typing_log: list[tuple[str, bool]] = []
         self.files: list[tuple[str, str, str]] = []
+        self.edits: list[tuple[str, str, str]] = []
+        self.reactions: list[tuple[str, str, str]] = []
         self.event = asyncio.Event()
 
     async def send(self, room_id, text, *, notice=False):
         self.sent.append((room_id, text, notice))
         self.event.set()
-        return True
+        return f"$ev{len(self.sent)}"
 
-    async def send_file(self, room_id, path, caption=""):
-        self.files.append((room_id, path, caption))
+    async def edit(self, room_id, event_id, text, *, notice=True):
+        self.edits.append((room_id, event_id, text))
         self.event.set()
         return True
+
+    async def react(self, room_id, event_id, key):
+        self.reactions.append((room_id, event_id, key))
+
+    async def send_file(self, room_id, path, caption="", voice_seconds=None):
+        self.files.append((room_id, path, caption))
+        self.event.set()
+        return "$file"
 
     async def typing(self, room_id, on):
         self.typing_log.append((room_id, on))

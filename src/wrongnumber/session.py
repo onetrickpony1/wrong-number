@@ -58,6 +58,7 @@ class Handlers:
     session_id: Callable[[str], Awaitable[None]]
     ended: Callable[[int | None, str], Awaitable[None]]
     error: Callable[[str], Awaitable[None]] | None = None
+    raw: Callable[[dict[str, Any]], Awaitable[None]] | None = None  # every event, for progress and subagents
 
 
 def _windows_npm_shim(found: str) -> list[str] | None:
@@ -205,6 +206,21 @@ class ClaudeSession:
         await self._set_busy(True)
         await self._write(user_message(text))
 
+    async def set_model(self, model: str) -> None:
+        """Switch model for the rest of the session (no restart)."""
+        self.model = model
+        if self.running:
+            await self._control({"subtype": "set_model", "model": model})
+
+    async def set_mode(self, mode: str) -> None:
+        """Switch permission mode for the rest of the session (no restart)."""
+        self.permission_mode = mode
+        if self.running:
+            await self._control({"subtype": "set_permission_mode", "mode": mode})
+
+    async def _control(self, request: dict[str, Any]) -> None:
+        await self._write({"type": "control_request", "request_id": str(uuid.uuid4()), "request": request})
+
     async def interrupt(self) -> None:
         if self.running:
             self._pending = min(self._pending, 1)  # queued messages may be dropped with the turn
@@ -298,6 +314,11 @@ class ClaudeSession:
 
     async def _handle(self, event: dict[str, Any]) -> None:
         kind = event.get("type")
+        if self.h.raw:
+            try:
+                await self.h.raw(event)
+            except Exception:
+                log.exception("raw event handler failed")
         if kind == "system" and event.get("subtype") == "init":
             sid = event.get("session_id")
             if sid and sid != self.session_id:

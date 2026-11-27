@@ -34,6 +34,7 @@ from nio import (
     RoomMessageText,
     RoomMessageVideo,
     UploadResponse,
+    ReactionEvent,
     RoomNameEvent,
     RoomPreset,
     SyncError,
@@ -73,28 +74,41 @@ class MatrixTransport:
 
     # Transport protocol
 
-    async def send(self, room_id: str, text: str, *, notice: bool = False) -> bool:
-        content = {
-            "msgtype": "m.notice" if notice else "m.text",
-            "body": text,
-            "format": "org.matrix.custom.html",
-            "formatted_body": render.to_html(text),
-        }
+    async def send(self, room_id: str, text: str, *, notice: bool = False) -> str:
+        """Send a message. Returns its event ID ("" when it failed). Notices don't buzz the phone."""
+        content = _message(text, notice)
         if len(json.dumps(content)) > MAX_EVENT_BYTES and len(text) > 1:
             first, second = _halve(text)
             ok = await self.send(room_id, first, notice=notice)
-            return await self.send(room_id, second, notice=notice) and ok
+            last = await self.send(room_id, second, notice=notice)
+            return last if ok and last else ""
+        return await self._room_send(room_id, "m.room.message", content)
+
+    async def edit(self, room_id: str, event_id: str, text: str, *, notice: bool = True) -> bool:
+        """Replace an earlier message's text (edits never buzz the phone)."""
+        new = _message(text, notice)
+        if len(json.dumps(new)) * 2 > MAX_EVENT_BYTES:
+            return False
+        content = dict(new, body="* " + text, formatted_body="* " + new["formatted_body"])
+        content["m.new_content"] = new
+        content["m.relates_to"] = {"rel_type": "m.replace", "event_id": event_id}
+        return bool(await self._room_send(room_id, "m.room.message", content))
+
+    async def react(self, room_id: str, event_id: str, key: str) -> None:
+        await self._room_send(room_id, "m.reaction", {"m.relates_to": {"rel_type": "m.annotation", "event_id": event_id, "key": key}})
+
+    async def _room_send(self, room_id: str, kind: str, content: dict) -> str:
         try:
-            resp = await self.client.room_send(room_id, "m.room.message", content, ignore_unverified_devices=True)
+            resp = await self.client.room_send(room_id, kind, content, ignore_unverified_devices=True)
         except Exception:
             log.exception("send to %s failed", room_id)
-            return False
-        if not hasattr(resp, "event_id"):
+            return ""
+        event_id = getattr(resp, "event_id", "")
+        if not event_id:
             log.warning("send to %s failed: %s", room_id, resp)
-            return False
-        return True
+        return event_id
 
-    async def send_file(self, room_id: str, path: str, caption: str = "") -> bool:
+    async def send_file(self, room_id: str, path: str, caption: str = "", voice_seconds: float | None = None) -> str:
         p = Path(path)
         size = p.stat().st_size
         mime = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
@@ -102,7 +116,7 @@ class MatrixTransport:
             resp, _keys = await self.client.upload(fh, content_type=mime, filename=p.name, filesize=size)
         if not isinstance(resp, UploadResponse):
             log.warning("upload of %s failed: %s", p.name, resp)
-            return False
+            return ""
         kind = mime.split("/")[0]
         msgtype = {"image": "m.image", "audio": "m.audio", "video": "m.video"}.get(kind, "m.file")
         info: dict = {"mimetype": mime, "size": size}
@@ -114,12 +128,12 @@ class MatrixTransport:
         if caption:
             # Matrix captions: body is the caption when filename is set
             content["body"] = caption
-        try:
-            sent = await self.client.room_send(room_id, "m.room.message", content, ignore_unverified_devices=True)
-        except Exception:
-            log.exception("sending %s failed", p.name)
-            return False
-        return hasattr(sent, "event_id")
+        if voice_seconds is not None:
+            # Shown as a voice message (play button and waveform), not a file
+            info["duration"] = int(voice_seconds * 1000)
+            content["org.matrix.msc3245.voice"] = {}
+            content["org.matrix.msc1767.audio"] = {"duration": int(voice_seconds * 1000)}
+        return await self._room_send(room_id, "m.room.message", content)
 
     async def typing(self, room_id: str, on: bool) -> None:
         await self.client.room_typing(room_id, typing_state=on, timeout=30000)
@@ -158,6 +172,7 @@ class MatrixTransport:
         c = self.client
         c.add_event_callback(self._event(self._on_message), RoomMessageText)
         c.add_event_callback(self._event(self._on_media), (RoomMessageImage, RoomMessageAudio, RoomMessageVideo, RoomMessageFile))
+        c.add_event_callback(self._event(self._on_reaction), ReactionEvent)
         c.add_event_callback(self._event(self._on_invite, backlog=True), InviteMemberEvent)
         c.add_event_callback(self._event(self._on_member), RoomMemberEvent)
         c.add_event_callback(self._event(self._on_name), RoomNameEvent)
@@ -238,6 +253,10 @@ class MatrixTransport:
             body = render.strip_reply_fallback(body)
         await self.bridge.on_message(room.room_id, event.sender, body)
 
+    async def _on_reaction(self, room: MatrixRoom, event: ReactionEvent) -> None:
+        if event.sender != self.cfg.user_id:
+            await self.bridge.on_reaction(room.room_id, event.sender, event.reacts_to, event.key)
+
     async def _on_media(self, room: MatrixRoom, event) -> None:
         if event.sender != self.cfg.owner:
             return
@@ -302,6 +321,15 @@ class MatrixTransport:
 
     async def _on_encrypted(self, room: MatrixRoom, event) -> None:
         await self.bridge.on_encrypted(room.room_id, event.sender)
+
+
+def _message(text: str, notice: bool) -> dict:
+    return {
+        "msgtype": "m.notice" if notice else "m.text",
+        "body": text,
+        "format": "org.matrix.custom.html",
+        "formatted_body": render.to_html(text),
+    }
 
 
 def _halve(text: str) -> tuple[str, str]:
