@@ -61,7 +61,9 @@ Linux / macOS:
 curl -LsSf https://raw.githubusercontent.com/onetrickpony1/wrongnumber/main/install.sh | sh
 ```
 
-Run the same line again to update.
+Or download `install.cmd` (Windows) or `install.command` (macOS) from the
+[latest release](https://github.com/onetrickpony1/wrongnumber/releases/latest) and double-click it. Run the same
+line, or the same file, again to update.
 
 The installer includes voice messages. About 500 MB of speech model is downloaded on the first voice message.
 
