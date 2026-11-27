@@ -681,6 +681,9 @@ class Bridge:
             changed = live.activity.feed(event)
             while live.activity.finished_in_background:
                 agent = live.activity.finished_in_background.pop(0)
+                if agent.announced:
+                    continue
+                agent.announced = True
                 n = live.activity.number_of(agent)
                 await self.t.send(room, f"{agent.line()}\nFinished in the background. `!agent {n}` shows its report.", notice=True)
             # Between turns (a background subagent finishing) there is no message to update.

@@ -32,6 +32,7 @@ class Subagent:
     output_file: str = ""
     background: bool = False
     task_id: str = ""
+    announced: bool = False  # its finish was posted to the chat
 
     @property
     def running(self) -> bool:
@@ -119,9 +120,11 @@ class Activity:
             if sub == "task_started" and agent:
                 agent.description = event.get("description") or agent.description
                 agent.task_id = event.get("task_id") or agent.task_id
+                agent.background = agent.background or bool(event.get("is_backgrounded"))
                 return True
             if sub == "task_notification" and agent:
-                if agent.background and agent.running:
+                # The CLI sends task_updated (completed) first, then this one.
+                if agent.background and agent not in self.finished_in_background and not agent.announced:
                     self.finished_in_background.append(agent)
                 agent.status = event.get("status") or "completed"
                 agent.ended = time.monotonic()
@@ -134,6 +137,8 @@ class Activity:
                 status = (event.get("patch") or {}).get("status")
                 if status in ("completed", "failed", "stopped"):
                     agent.status, agent.ended = status, time.monotonic()
+                    if agent.background and not agent.announced and agent not in self.finished_in_background:
+                        self.finished_in_background.append(agent)
                     return True
             return False
         return False

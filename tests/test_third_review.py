@@ -314,7 +314,11 @@ def test_background_subagent_finish_is_announced(make_bridge):
         raw = live.session.h.raw
         await raw({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "bg", "name": "Agent", "input": {"description": "count", "subagent_type": "Explore"}}]}})
         await raw({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "bg", "content": "Async agent launched successfully."}]}})
-        await raw({"type": "system", "subtype": "task_notification", "tool_use_id": "bg", "status": "completed", "summary": "19"})
-        assert any("Finished in the background. `!agent 1`" in x for x in t.texts(room))
+        await raw({"type": "system", "subtype": "task_started", "task_id": "t9", "tool_use_id": "bg", "is_backgrounded": True})
+        # real order (checked with the CLI): task_updated completed, then task_notification
+        await raw({"type": "system", "subtype": "task_updated", "task_id": "t9", "patch": {"status": "completed"}})
+        await raw({"type": "system", "subtype": "task_notification", "tool_use_id": "bg", "task_id": "t9", "status": "completed", "output_file": "/tmp/x"})
+        notes = [x for x in t.texts(room) if "Finished in the background. `!agent 1`" in x]
+        assert len(notes) == 1
         await b.shutdown()
     run(go())
