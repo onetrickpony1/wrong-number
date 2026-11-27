@@ -311,7 +311,12 @@ class ClaudeSession:
                 except Exception:  # keep reading whatever one event did
                     log.exception("handling event failed")
         finally:
-            code = await self.proc.wait()
+            try:
+                code = await self.proc.wait()
+            except asyncio.CancelledError:
+                # Cancelled while the process still runs (shutdown): stop it, don't wait forever.
+                self._kill(self.proc)
+                raise
             for task in list(self._asks.values()):
                 task.cancel()
             for fut in self._controls.values():

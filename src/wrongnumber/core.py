@@ -679,6 +679,10 @@ class Bridge:
             if not current():
                 return
             changed = live.activity.feed(event)
+            while live.activity.finished_in_background:
+                agent = live.activity.finished_in_background.pop(0)
+                n = live.activity.number_of(agent)
+                await self.t.send(room, f"{agent.line()}\nFinished in the background. `!agent {n}` shows its report.", notice=True)
             # Between turns (a background subagent finishing) there is no message to update.
             if changed and self.cfg.show_tools and current() and live.session and live.session.busy:
                 self._schedule_progress(live)
@@ -866,19 +870,22 @@ class Bridge:
             return ""
         if not task.done() and not live.progress_writing:
             task.cancel()
-        try:
-            result = await task
-        except (asyncio.CancelledError, Exception):
+        # asyncio.wait, not await: our own cancellation must still reach us (a bare
+        # except CancelledError around `await task` would swallow it and hang shutdown).
+        await asyncio.wait({task})
+        if task.cancelled() or task.exception():
             return ""
-        return result or ""
+        return task.result() or ""
 
     def _turn_snapshot(self, live: Live) -> dict[str, Any]:
         """Everything the end of a turn needs, taken at once, before a new turn can begin."""
+        has = live.activity.has_progress() and (bool(live.progress_event) or bool(live.activity.lines))
         return {
             "gen": live.turn_gen,
             "segment": live.segment,
             "event": live.progress_event,
-            "text": live.activity.render(done=True) if live.activity.has_progress() else "",
+            # No new message just to repeat agent lines already shown above Claude's text
+            "text": live.activity.render(done=True) if has else "",
             "tools": live.activity.turn_tools,
             "turn_text": list(live.turn_text),
             "voice": live.voice_turn,

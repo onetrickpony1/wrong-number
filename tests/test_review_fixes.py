@@ -43,6 +43,7 @@ def test_message_during_stop_is_not_lost(make_bridge, cfg):
         room = "!room1:test"
         await b.on_message(room, OWNER, "first")
         await t.wait_for(lambda: "echo:first" in t.texts(room))
+        await t.until(lambda: not b.live[room].session.busy)
         b.live[room].session.last_active -= cfg.idle_minutes * 60 + 1
         await asyncio.gather(b.reap_idle(), b.on_message(room, OWNER, "second"))
         await t.wait_for(lambda: any("echo:second" in x for x in t.texts(room)))

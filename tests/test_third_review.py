@@ -302,3 +302,19 @@ def test_stop_and_answers_do_not_wait_behind_a_download(make_bridge, tmp_path):
         media.cancel()
         await b.shutdown()
     run(go())
+
+
+def test_background_subagent_finish_is_announced(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        room = await chat(b, s)
+        await b.on_message(room, OWNER, "hello")
+        await t.wait_for(lambda: "echo:hello" in t.texts(room))
+        live = b.live[room]
+        raw = live.session.h.raw
+        await raw({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "bg", "name": "Agent", "input": {"description": "count", "subagent_type": "Explore"}}]}})
+        await raw({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "bg", "content": "Async agent launched successfully."}]}})
+        await raw({"type": "system", "subtype": "task_notification", "tool_use_id": "bg", "status": "completed", "summary": "19"})
+        assert any("Finished in the background. `!agent 1`" in x for x in t.texts(room))
+        await b.shutdown()
+    run(go())

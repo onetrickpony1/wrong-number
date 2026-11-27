@@ -129,6 +129,7 @@ def test_max_running_puts_oldest_idle_to_sleep(make_bridge, cfg):
         await b.on_message(s.lobby, OWNER, "new two")
         await b.on_message("!room1:test", OWNER, "a")
         await t.wait_for(lambda: "echo:a" in t.texts("!room1:test"))
+        await t.until(lambda: not b.live["!room1:test"].session.busy)
         await b.on_message("!room2:test", OWNER, "b")
         await t.wait_for(lambda: "echo:b" in t.texts("!room2:test"))
         assert not b.live["!room1:test"].session
@@ -144,10 +145,12 @@ def test_idle_reaper(make_bridge, cfg):
         room = "!room1:test"
         await b.on_message(room, OWNER, "a")
         await t.wait_for(lambda: "echo:a" in t.texts(room))
+        await t.until(lambda: not b.live[room].session.busy)
         b.live[room].session.last_active -= cfg.idle_minutes * 60 + 1
         await b.reap_idle()
         assert b.live[room].session is None
         assert not any("exit code" in x for x in t.texts(room))
+        await b.shutdown()
     run(go())
 
 

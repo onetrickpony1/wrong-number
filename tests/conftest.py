@@ -51,6 +51,14 @@ class FakeTransport:
     def texts(self, room=None):
         return [t for r, t, _ in self.sent if room is None or r == room]
 
+    async def until(self, predicate, timeout=10):
+        """Poll for a condition that no message signals, like a turn having ended."""
+        end = asyncio.get_running_loop().time() + timeout
+        while not predicate():
+            if asyncio.get_running_loop().time() > end:
+                raise TimeoutError("condition not met")
+            await asyncio.sleep(0.02)
+
     async def wait_for(self, predicate, timeout=10):
         async def loop():
             while not predicate():

@@ -52,19 +52,23 @@ class Activity:
     def __init__(self) -> None:
         self.agents: dict[str, Subagent] = {}
         self.order: list[str] = []
+        self.finished_in_background: list[Subagent] = []  # for the bridge to announce
         self.reset_turn()
 
     def reset_turn(self) -> None:
         self.turn_started = time.monotonic()
         self.turn_tools = 0
         self.lines: list[str] = []  # top-level steps of the current progress segment
+        # Background subagents still running are announced when they finish, not carried along.
         self.segment_agents: list[str] = []
         self.dropped = 0
 
     def new_segment(self) -> None:
         """Claude wrote text: the next steps start a new progress message below it."""
         self.lines = []
-        self.segment_agents = [a for a in self.segment_agents if a in self.agents and self.agents[a].running]
+        self.segment_agents = [
+            a for a in self.segment_agents if a in self.agents and self.agents[a].running and not self.agents[a].background
+        ]
         self.dropped = 0
 
     # feeding
@@ -117,6 +121,8 @@ class Activity:
                 agent.task_id = event.get("task_id") or agent.task_id
                 return True
             if sub == "task_notification" and agent:
+                if agent.background and agent.running:
+                    self.finished_in_background.append(agent)
                 agent.status = event.get("status") or "completed"
                 agent.ended = time.monotonic()
                 agent.output_file = event.get("output_file") or agent.output_file
@@ -178,6 +184,9 @@ class Activity:
         else:
             out.append(f"⏳ Working, {_duration(time.monotonic() - self.turn_started)}")
         return "\n".join(out)
+
+    def number_of(self, agent: Subagent) -> int:
+        return self.order.index(agent.tool_use_id) + 1 if agent.tool_use_id in self.order else 0
 
     def agent_list(self) -> str:
         if not self.order:
