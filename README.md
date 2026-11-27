@@ -21,6 +21,10 @@ Claude:             Fixed: the handler was attached twice. Tests pass. Want me t
   the lobby (`new NAME in FOLDER`), or invite the bot to a new unencrypted room from your app.
 - **Full Claude Code.** Every chat runs the real `claude` command on your computer, so it loads your CLAUDE.md
   files, memory, MCP servers, skills and permission rules, exactly as a terminal session does.
+- **Photos, files and voice.** Send a photo and Claude sees it. Send a PDF or any other file and it is saved on
+  your computer for Claude to open. English voice messages are transcribed on your computer (nothing is sent
+  anywhere else), and you see what was heard. Claude sends files back with `wrongnumber send`, and images show
+  inline.
 - **Permission prompts in the chat.** Reply `yes`, `no` or `always`. Any other reply is a no, and Claude gets your
   words as the reason. Claude's multiple-choice questions arrive as numbered lists.
 - **Messages at set points.** `wrongnumber notify "PR #12 is ready"` posts into a chat from any script, cron job or
@@ -50,6 +54,8 @@ curl -LsSf https://raw.githubusercontent.com/onetrickpony1/wrongnumber/main/inst
 
 Run the same line again to update.
 
+The installer includes voice messages. About 500 MB of speech model is downloaded on the first voice message.
+
 ## Use
 
 ```
@@ -77,6 +83,7 @@ From scripts:
 wrongnumber notify "Nightly build finished"                  # into the lobby
 wrongnumber notify --chat "site fixes" "CI is green"         # into one chat
 gh pr checks 12 --watch && wrongnumber notify --wake "PR #12 checks passed"
+wrongnumber send screenshot.png --caption "The new header"   # a file into the chat
 ```
 
 Inside a chat, Claude already knows about `wrongnumber notify`: ask it to "tell me when the PR is ready" and it

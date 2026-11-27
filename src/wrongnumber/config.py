@@ -45,11 +45,19 @@ class Config:
     idle_minutes: int = 30
     max_running: int = 4
     show_tools: bool = True
+    voice_model: str = "small.en"
+    voice_language: str = "en"
+    files_dir: str = ""
+    max_file_mb: int = 100
     extra: dict[str, Any] = field(default_factory=dict)
 
     @property
     def cwd(self) -> str:
         return self.default_cwd or str(Path.home())
+
+    @property
+    def files(self) -> Path:
+        return Path(self.files_dir).expanduser() if self.files_dir else config_dir() / "files"
 
 
 def _toml_value(v: Any) -> str:

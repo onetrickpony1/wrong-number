@@ -49,6 +49,12 @@ for line in sys.stdin:
     if msg.get("type") != "user":
         continue
     body = msg["message"]["content"]
+    if isinstance(body, list):
+        kinds = ",".join(b["type"] for b in body)
+        texts = " ".join(b.get("text", "") for b in body if b["type"] == "text")
+        text(f"blocks:{kinds}|{texts}")
+        result()
+        continue
     if body.startswith("ask"):
         out({"type": "assistant", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": "rm x"}}]}})
         r = control({"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "rm x"}})

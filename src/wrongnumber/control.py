@@ -41,6 +41,23 @@ async def start_control(bridge: "Bridge", state: State):
             return web.json_response({"error": str(exc)}, status=404)
         return web.json_response({"ok": True, "room": room})
 
+    async def send(request: web.Request) -> web.Response:
+        token = request.headers.get("Authorization", "").removeprefix("Bearer ")
+        if not hmac.compare_digest(token, state.control_token):
+            return web.json_response({"error": "bad token"}, status=401)
+        try:
+            body = await request.json()
+            path = str(body["path"])
+        except (KeyError, ValueError, TypeError):
+            return web.json_response({"error": "send JSON with a path field"}, status=400)
+        try:
+            room = await bridge.send_file(str(body.get("chat") or ""), path, str(body.get("caption") or ""))
+        except (LookupError, FileNotFoundError) as exc:
+            return web.json_response({"error": str(exc)}, status=404)
+        except RuntimeError as exc:
+            return web.json_response({"error": str(exc)}, status=502)
+        return web.json_response({"ok": True, "room": room})
+
     async def chats(request: web.Request) -> web.Response:
         token = request.headers.get("Authorization", "").removeprefix("Bearer ")
         if not hmac.compare_digest(token, state.control_token):
@@ -49,6 +66,7 @@ async def start_control(bridge: "Bridge", state: State):
 
     app = web.Application(client_max_size=1024 * 1024)
     app.router.add_post("/notify", notify)
+    app.router.add_post("/send", send)
     app.router.add_get("/chats", chats)
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()
@@ -84,6 +102,10 @@ def _request(state: State, path: str, body: dict | None = None):
 
 def send_notify(state: State, text: str, chat: str = "", wake: bool = False) -> dict:
     return _request(state, "/notify", {"text": text, "chat": chat, "wake": wake})
+
+
+def send_file(state: State, path: str, chat: str = "", caption: str = "") -> dict:
+    return _request(state, "/send", {"path": path, "chat": chat, "caption": caption})
 
 
 def list_chats(state: State) -> list[dict]:

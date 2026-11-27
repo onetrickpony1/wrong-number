@@ -10,7 +10,7 @@
 # Run it again to update. Uninstall: uv tool uninstall wrongnumber
 set -eu
 
-SOURCE="${WRONGNUMBER_SOURCE:-wrongnumber @ https://github.com/onetrickpony1/wrongnumber/archive/refs/heads/main.zip}"
+SOURCE="${WRONGNUMBER_SOURCE:-wrongnumber[voice] @ https://github.com/onetrickpony1/wrongnumber/archive/refs/heads/main.zip}"
 PYTHON="${WRONGNUMBER_PYTHON:-3.12}"
 
 say() { printf '\n==> %s\n' "$*"; }

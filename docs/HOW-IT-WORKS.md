@@ -54,6 +54,20 @@ background tasks, so Claude is told to start long watchers as detached processes
 wrongnumber doesn't read end-to-end encrypted messages. Chats it opens are unencrypted. If you invite it to an
 encrypted room, or turn encryption on in a chat, it says why and leaves.
 
+## Photos, files and voice
+
+Files you send are downloaded into `files/<chat name>/` in the config folder (see `files_dir`). Then:
+
+- **Photos** (JPEG, PNG, GIF, WebP up to 3.5 MB) go to Claude as images, with the saved path and your caption.
+  Bigger images go as a path, and Claude opens them with its Read tool.
+- **Other files** go to Claude as a note with the saved path, name, size and type.
+- **Voice messages** are transcribed with faster-whisper on this computer. The text is posted back to you
+  (`🎤 ...`) and sent to Claude. If a question is waiting, the transcript answers it, so you can say "yes".
+  The speech model loads on the first voice message and unloads after 10 quiet minutes.
+
+`wrongnumber send FILE` uploads a file and posts it into the chat: images, audio and video as their own message
+types, so they show inline, and anything else as a file.
+
 ## Notifications
 
 `wrongnumber run` listens on a random port on 127.0.0.1, protected by a random token stored in the private
@@ -69,5 +83,6 @@ is also sent to Claude as a message starting with `[notification]`.
 - `matrix.py`: the Matrix side, built on matrix-nio
 - `session.py`: one `claude` process and its stream-json protocol
 - `render.py`: message text, splitting, and reading your replies
+- `voice.py`: speech to text for voice messages
 - `control.py`: the local control port
 - `config.py`: settings and state files

@@ -11,7 +11,7 @@
 # "Continue": Windows PowerShell turns harmless messages from programs into errors under "Stop";
 # every step checks $LASTEXITCODE instead
 $ErrorActionPreference = "Continue"
-$Source = if ($env:WRONGNUMBER_SOURCE) { $env:WRONGNUMBER_SOURCE } else { "wrongnumber @ https://github.com/onetrickpony1/wrongnumber/archive/refs/heads/main.zip" }
+$Source = if ($env:WRONGNUMBER_SOURCE) { $env:WRONGNUMBER_SOURCE } else { "wrongnumber[voice] @ https://github.com/onetrickpony1/wrongnumber/archive/refs/heads/main.zip" }
 $Python = if ($env:WRONGNUMBER_PYTHON) { $env:WRONGNUMBER_PYTHON } else { "3.12" }
 
 function Say($msg) { Write-Host "`n==> $msg" -ForegroundColor Cyan }

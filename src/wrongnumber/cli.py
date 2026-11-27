@@ -115,9 +115,14 @@ async def _run(cfg: Config) -> None:
     from .core import Bridge
     from .matrix import MatrixTransport
 
+    from .voice import Transcriber
+
     state = State()
     transport = MatrixTransport(cfg, state)
-    bridge = Bridge(cfg, state, transport)
+    transcriber = Transcriber(cfg.voice_model, cfg.voice_language) if Transcriber.available() else None
+    if transcriber is None:
+        logging.info("voice messages are off: install the voice extra to turn them on")
+    bridge = Bridge(cfg, state, transport, transcriber=transcriber)
     control = await start_control(bridge, state)
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -132,6 +137,8 @@ async def _run(cfg: Config) -> None:
             await asyncio.sleep(60)
             try:
                 await bridge.reap_idle()
+                if transcriber:
+                    transcriber.unload_if_idle()
             except Exception:
                 logging.exception("idle check failed")
 
@@ -171,6 +178,22 @@ def cmd_notify(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_send(args: argparse.Namespace) -> int:
+    from .control import send_file
+
+    path = os.path.abspath(os.path.expanduser(args.path))
+    if not os.path.isfile(path):
+        print(f"wrongnumber send: no file at {path}", file=sys.stderr)
+        return 2
+    chat = args.chat if args.chat is not None else os.environ.get("WRONGNUMBER_CHAT", "")
+    try:
+        send_file(State(), path, chat=chat, caption=args.caption or "")
+    except (ConnectionError, RuntimeError) as exc:
+        print(f"wrongnumber send: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def cmd_chats(args: argparse.Namespace) -> int:
     state = State()
     for chat in state.open_chats():
@@ -199,6 +222,12 @@ def build_parser() -> argparse.ArgumentParser:
     n.add_argument("--chat", help="chat name; default is the chat this command runs in, else the lobby")
     n.add_argument("--wake", action="store_true", help="also hand the message to Claude in that chat")
     n.set_defaults(func=cmd_notify)
+
+    f = sub.add_parser("send", help="post a file (an image shows inline) into a chat")
+    f.add_argument("path")
+    f.add_argument("--chat", help="chat name; default is the chat this command runs in, else the lobby")
+    f.add_argument("--caption", help="text to go with the file")
+    f.set_defaults(func=cmd_send)
 
     c = sub.add_parser("chats", help="list open chats")
     c.set_defaults(func=cmd_chats)

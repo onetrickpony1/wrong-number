@@ -22,6 +22,10 @@ restart wrongnumber.
 | `idle_minutes` | `30` | quiet chats are stopped after this long. `0` keeps them running |
 | `max_running` | `4` | sessions running at once before the quietest idle one is put to sleep. Busy chats are never stopped, so more can run while all are busy |
 | `show_tools` | `true` | send a short line for each tool Claude uses |
+| `voice_model` | `small.en` | speech model for voice messages. `base.en` is faster and smaller, `medium.en` more accurate |
+| `voice_language` | `en` | language of voice messages. Empty means detect it |
+| `files_dir` | `files` in the config folder | where files you send are saved, in one folder per chat |
+| `max_file_mb` | `100` | largest file you can send in |
 
 Your normal Claude Code settings still apply on top: permission rules in `~/.claude/settings.json` decide what is
 allowed without asking, exactly as in a terminal.

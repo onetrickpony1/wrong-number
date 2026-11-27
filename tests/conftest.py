@@ -15,10 +15,16 @@ class FakeTransport:
         self.rooms = 0
         self.left: list[str] = []
         self.typing_log: list[tuple[str, bool]] = []
+        self.files: list[tuple[str, str, str]] = []
         self.event = asyncio.Event()
 
     async def send(self, room_id, text, *, notice=False):
         self.sent.append((room_id, text, notice))
+        self.event.set()
+        return True
+
+    async def send_file(self, room_id, path, caption=""):
+        self.files.append((room_id, path, caption))
         self.event.set()
         return True
 
@@ -61,6 +67,7 @@ def cfg(tmp_path):
         extra_args=[],
         idle_minutes=30,
         max_running=4,
+        files_dir=str(tmp_path / "files"),
     )
 
 

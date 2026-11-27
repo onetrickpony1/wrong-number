@@ -9,7 +9,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import mimetypes
+import os
+import re
 import time
+from datetime import datetime
+from pathlib import Path
 
 from nio import (
     Api,
@@ -23,7 +28,12 @@ from nio import (
     RoomEncryptionEvent,
     RoomLeaveResponse,
     RoomMemberEvent,
+    RoomMessageAudio,
+    RoomMessageFile,
+    RoomMessageImage,
     RoomMessageText,
+    RoomMessageVideo,
+    UploadResponse,
     RoomNameEvent,
     RoomPreset,
     SyncError,
@@ -84,6 +94,33 @@ class MatrixTransport:
             return False
         return True
 
+    async def send_file(self, room_id: str, path: str, caption: str = "") -> bool:
+        p = Path(path)
+        size = p.stat().st_size
+        mime = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
+        with p.open("rb") as fh:
+            resp, _keys = await self.client.upload(fh, content_type=mime, filename=p.name, filesize=size)
+        if not isinstance(resp, UploadResponse):
+            log.warning("upload of %s failed: %s", p.name, resp)
+            return False
+        kind = mime.split("/")[0]
+        msgtype = {"image": "m.image", "audio": "m.audio", "video": "m.video"}.get(kind, "m.file")
+        info: dict = {"mimetype": mime, "size": size}
+        if kind == "image":
+            dims = _image_size(p)
+            if dims:
+                info["w"], info["h"] = dims
+        content = {"msgtype": msgtype, "body": p.name, "filename": p.name, "url": resp.content_uri, "info": info}
+        if caption:
+            # Matrix captions: body is the caption when filename is set
+            content["body"] = caption
+        try:
+            sent = await self.client.room_send(room_id, "m.room.message", content, ignore_unverified_devices=True)
+        except Exception:
+            log.exception("sending %s failed", p.name)
+            return False
+        return hasattr(sent, "event_id")
+
     async def typing(self, room_id: str, on: bool) -> None:
         await self.client.room_typing(room_id, typing_state=on, timeout=30000)
 
@@ -120,6 +157,7 @@ class MatrixTransport:
         self.bridge = bridge
         c = self.client
         c.add_event_callback(self._event(self._on_message), RoomMessageText)
+        c.add_event_callback(self._event(self._on_media), (RoomMessageImage, RoomMessageAudio, RoomMessageVideo, RoomMessageFile))
         c.add_event_callback(self._event(self._on_invite, backlog=True), InviteMemberEvent)
         c.add_event_callback(self._event(self._on_member), RoomMemberEvent)
         c.add_event_callback(self._event(self._on_name), RoomNameEvent)
@@ -200,6 +238,38 @@ class MatrixTransport:
             body = render.strip_reply_fallback(body)
         await self.bridge.on_message(room.room_id, event.sender, body)
 
+    async def _on_media(self, room: MatrixRoom, event) -> None:
+        if event.sender != self.cfg.owner:
+            return
+        content = event.source.get("content") or {}
+        info = content.get("info") or {}
+        name = content.get("filename") or event.body or "file"
+        caption = event.body if content.get("filename") and event.body != content.get("filename") else ""
+        kind = {RoomMessageImage: "image", RoomMessageAudio: "audio", RoomMessageVideo: "video"}.get(type(event), "file")
+        limit = self.cfg.max_file_mb * 1024 * 1024
+        if info.get("size") and info["size"] > limit:
+            await self.send(room.room_id, f"That file is over the {self.cfg.max_file_mb} MB limit (max_file_mb in the settings).", notice=True)
+            return
+        chat = self.state.chats.get(room.room_id)
+        folder = self.cfg.files / _safe(chat.name if chat else room.room_id)
+        folder.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y-%m-%d %H%M%S")
+        path = folder / f"{stamp} {_safe(name)}"
+        if not path.suffix:
+            ext = mimetypes.guess_extension(info.get("mimetype") or "") or ""
+            path = path.with_name(path.name + ext)
+        resp = await self.client.download(mxc=event.url)
+        body = getattr(resp, "body", None)
+        if not isinstance(body, (bytes, bytearray)):
+            await self.send(room.room_id, f"I couldn't download that file: {getattr(resp, 'message', resp)}", notice=True)
+            return
+        if len(body) > limit:
+            await self.send(room.room_id, f"That file is over the {self.cfg.max_file_mb} MB limit.", notice=True)
+            return
+        path.write_bytes(body)
+        mime = info.get("mimetype") or getattr(resp, "content_type", "") or mimetypes.guess_type(path.name)[0] or ""
+        await self.bridge.on_media(room.room_id, event.sender, kind, str(path), name, mime, caption)
+
     async def _on_invite(self, room: MatrixRoom, event: InviteMemberEvent) -> None:
         if event.state_key != self.cfg.user_id or event.membership != "invite":
             return
@@ -244,3 +314,36 @@ def _halve(text: str) -> tuple[str, str]:
         first += "\n```"
         second = "```\n" + second
     return first, second or " "
+
+
+def _safe(name: str) -> str:
+    """A file or folder name that is safe on every OS."""
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip(" .")
+    return name[:120] or "file"
+
+
+def _image_size(path: Path) -> tuple[int, int] | None:
+    """Width and height for PNG, GIF and JPEG, without extra packages."""
+    try:
+        with path.open("rb") as fh:
+            head = fh.read(26)
+            if head[:8] == b"\x89PNG\r\n\x1a\n":
+                return int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
+            if head[:6] in (b"GIF87a", b"GIF89a"):
+                return int.from_bytes(head[6:8], "little"), int.from_bytes(head[8:10], "little")
+            if head[:2] == b"\xff\xd8":
+                fh.seek(2)
+                while True:
+                    marker = fh.read(2)
+                    if len(marker) < 2 or marker[0] != 0xFF:
+                        return None
+                    length = int.from_bytes(fh.read(2), "big")
+                    if marker[1] in (0xC0, 0xC1, 0xC2):
+                        fh.read(1)
+                        h = int.from_bytes(fh.read(2), "big")
+                        w = int.from_bytes(fh.read(2), "big")
+                        return w, h
+                    fh.seek(length - 2, os.SEEK_CUR)
+    except OSError:
+        return None
+    return None

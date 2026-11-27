@@ -17,6 +17,7 @@ classifiers = [
 
 [project.optional-dependencies]
 test = ["pytest>=7"]
+voice = ["faster-whisper>=1.0,<2", "av>=11,<16"]
 
 [project.scripts]
 wrongnumber = "wrongnumber.cli:main"

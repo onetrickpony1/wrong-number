@@ -29,6 +29,10 @@ SYSTEM_NOTE = (
     "To message the user later, for example when a background job or a pull request is ready, "
     'run `wrongnumber notify "text"` in a shell: it posts into this chat. '
     "Add --wake to also hand the text to you as a new message, so you can act on it. "
+    "To send the user a file, such as a screenshot, chart, PDF or audio, run "
+    '`wrongnumber send PATH --caption "text"`: images show inline in the chat. '
+    "Files and photos the user sends are saved on this computer and their paths are given to you; "
+    "voice messages arrive already transcribed. "
     "This chat's process is stopped when the chat is quiet for a while, which also stops "
     "your background tasks. So start any watcher that must outlast that as a detached "
     "process (on Linux or macOS: nohup setsid sh -c '...' >/dev/null 2>&1 &), and have it "
@@ -118,8 +122,9 @@ def build_argv(
     return argv
 
 
-def user_message(text: str) -> dict[str, Any]:
-    return {"type": "user", "message": {"role": "user", "content": text}}
+def user_message(content: str | list[dict[str, Any]]) -> dict[str, Any]:
+    """A user turn: plain text, or a list of content blocks (text and images)."""
+    return {"type": "user", "message": {"role": "user", "content": content}}
 
 
 class ClaudeSession:
@@ -190,7 +195,7 @@ class ClaudeSession:
         self._reader = asyncio.create_task(self._read_stdout())
         self._spawn(self._read_stderr())
 
-    async def send(self, text: str) -> None:
+    async def send(self, text: str | list[dict[str, Any]]) -> None:
         if self.proc is None:
             await self.start()
         if not self.running:

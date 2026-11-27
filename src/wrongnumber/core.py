@@ -52,8 +52,13 @@ def _stop_reply(live: "Live") -> None:
         live.reply.set_exception(Stopped())
 
 
+IMAGE_TYPES = {"image/jpeg", "image/png", "image/gif", "image/webp"}
+MAX_INLINE_IMAGE = 3_500_000  # bytes; bigger images are passed as a path for Claude to open
+
+
 class Transport(Protocol):
     async def send(self, room_id: str, text: str, *, notice: bool = False) -> bool: ...
+    async def send_file(self, room_id: str, path: str, caption: str = "") -> bool: ...
     async def typing(self, room_id: str, on: bool) -> None: ...
     async def create_room(self, name: str, topic: str = "") -> str: ...
     async def leave(self, room_id: str) -> None: ...
@@ -107,6 +112,7 @@ class Bridge:
         state: State,
         transport: Transport,
         session_factory: SessionFactory = ClaudeSession,
+        transcriber: Any = None,
     ):
         self.cfg = cfg
         self.state = state
@@ -115,6 +121,7 @@ class Bridge:
         self.live: dict[str, Live] = {}
         self._tasks: set[asyncio.Task] = set()
         self._inbox: dict[str, asyncio.Lock] = {}
+        self.transcriber = transcriber
 
     # entry points called by the transport
 
@@ -141,6 +148,82 @@ class Bridge:
                 live.reply.set_result(text)
                 return
             await self._to_claude(live, text)
+
+    async def on_media(self, room_id: str, sender: str, kind: str, path: str,
+                       name: str, mimetype: str, caption: str = "") -> None:
+        """The owner sent a photo, file, video or voice message, already saved at ``path``.
+
+        ``kind`` is image, audio, video or file. Voice messages are transcribed,
+        and a transcript can answer a waiting question like a typed reply.
+        """
+        if sender != self.cfg.owner:
+            return
+        async with self._inbox.setdefault(room_id, asyncio.Lock()):
+            chat = self.state.chats.get(room_id)
+            if chat is None or chat.closed:
+                if room_id == self.state.lobby:
+                    await self.t.send(room_id, "Send files in a chat, not the lobby.", notice=True)
+                return
+            live = self._live(chat)
+            if kind == "audio":
+                text = await self._transcribe(room_id, path)
+                if text is None:
+                    return
+                if live.waiting:
+                    live.reply.set_result(text)
+                    return
+                await self._to_claude(live, f"[Voice message, transcribed on this computer]\n{text}\n\n(The recording is saved at {path})")
+                return
+            size = os.path.getsize(path)
+            note = f"[The user sent a {kind}: {name}, {_size(size)}, {mimetype or 'unknown type'}. Saved at {path}]"
+            if caption and caption != name:
+                note += f"\n{caption}"
+            if kind == "image" and mimetype in IMAGE_TYPES and size <= MAX_INLINE_IMAGE:
+                import base64
+
+                with open(path, "rb") as fh:
+                    data = base64.b64encode(fh.read()).decode()
+                content = [
+                    {"type": "image", "source": {"type": "base64", "media_type": mimetype, "data": data}},
+                    {"type": "text", "text": note},
+                ]
+                await self._to_claude(live, content)
+            else:
+                await self._to_claude(live, note)
+
+    async def _transcribe(self, room_id: str, path: str) -> str | None:
+        if self.transcriber is None:
+            await self.t.send(room_id, "Voice messages aren't set up on this computer. Reinstall with the voice extra: `uv tool install --force 'wrongnumber[voice]'`", notice=True)
+            return None
+        try:
+            await self.t.typing(room_id, True)
+            text = await self.transcriber.transcribe(path)
+        except Exception as exc:
+            log.exception("transcribing failed")
+            await self.t.send(room_id, f"I couldn't transcribe that voice message: {exc}", notice=True)
+            return None
+        finally:
+            try:
+                await self.t.typing(room_id, False)
+            except Exception:
+                pass
+        if not text:
+            await self.t.send(room_id, "I couldn't hear any words in that voice message.", notice=True)
+            return None
+        await self.t.send(room_id, f"🎤 {text}", notice=True)
+        return text
+
+    async def send_file(self, target: str, path: str, caption: str = "") -> str:
+        """Post a file from this computer into a chat (the send command)."""
+        chat = self.state.find(target) if target else None
+        if target and chat is None:
+            raise LookupError(f"no open chat called {target!r}")
+        if not os.path.isfile(path):
+            raise FileNotFoundError(f"no file at {path}")
+        room = chat.room_id if chat else self.state.lobby
+        if not await self.t.send_file(room, path, caption):
+            raise RuntimeError("the chat server didn't take the file")
+        return room
 
     async def on_invite(self, room_id: str, sender: str, room_name: str) -> bool:
         """The owner invited the bot to a new room. Returns True to join it."""
@@ -302,6 +385,14 @@ class Bridge:
             return "idle"
         return "asleep"
 
+    def _files_folder(self) -> Path:
+        folder = self.cfg.files
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            log.warning("could not create %s", folder)
+        return folder
+
     def _next_name(self) -> str:
         n = len(self.state.chats) + 1
         while self.state.find(f"Chat {n}"):
@@ -339,7 +430,7 @@ class Bridge:
         else:
             await self.t.send(room, CHAT_HELP, notice=True)
 
-    async def _to_claude(self, live: Live, text: str) -> None:
+    async def _to_claude(self, live: Live, text: str | list[dict[str, Any]]) -> None:
         if live.chat.closed:
             return
         async with live.life_lock:
@@ -423,7 +514,8 @@ class Bridge:
             name=live.chat.name,
             permission_mode=self.cfg.permission_mode,
             model=self.cfg.model,
-            extra_args=self.cfg.extra_args,
+            # Files the owner sends are saved here, so Claude may read them without asking.
+            extra_args=["--add-dir", str(self._files_folder())] + list(self.cfg.extra_args),
             env={"WRONGNUMBER_CHAT": room},
         )
         me.append(session)
@@ -536,6 +628,14 @@ class Bridge:
         task = asyncio.create_task(coro)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+
+
+def _size(n: int) -> str:
+    for unit in ("bytes", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:.0f} {unit}" if unit == "bytes" else f"{n:.1f} {unit}"
+        n /= 1024
+    return f"{n} bytes"
 
 
 def _split_in(args: list[str]) -> tuple[str, str | None]:
