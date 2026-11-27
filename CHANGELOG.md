@@ -17,4 +17,6 @@
 - **`!model`, `!mode` and `!usage`.** Switch model or permission mode per chat without a restart, and see how much
   of your Claude limits is used.
 - **Long edits come with a `.diff` file.**
+- **Old files are cleaned up.** Files wrongnumber saved or made are deleted after 30 days (`files_keep_days`).
+- **Background subagents** show as running until they report, not as finished when they start.
 - **Online notices.** The lobby says when wrongnumber starts and when the computer wakes from sleep.

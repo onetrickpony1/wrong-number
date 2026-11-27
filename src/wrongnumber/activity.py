@@ -98,6 +98,10 @@ class Activity:
                 if block.get("type") == "tool_result" and block.get("tool_use_id") in self.agents:
                     agent = self.agents[block["tool_use_id"]]
                     text = _result_text(block.get("content"))
+                    if text.startswith("Async agent launched"):
+                        # Started in the background: it finishes later (task_notification).
+                        agent.background = True
+                        return True
                     if text:
                         agent.result = text
                     if agent.running and not agent.background:
@@ -116,6 +120,9 @@ class Activity:
                 agent.status = event.get("status") or "completed"
                 agent.ended = time.monotonic()
                 agent.output_file = event.get("output_file") or agent.output_file
+                summary = event.get("summary") or event.get("result") or ""
+                if summary and not agent.result:
+                    agent.result = str(summary)
                 return True
             if sub == "task_updated" and agent and agent.running:
                 status = (event.get("patch") or {}).get("status")

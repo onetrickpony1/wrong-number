@@ -231,10 +231,74 @@ def test_old_files_are_pruned(make_bridge, cfg):
     b, t, s = make_bridge()
     folder = cfg.files / "c"
     folder.mkdir(parents=True)
-    old, new = folder / "old.txt", folder / "new.txt"
-    old.write_text("x")
-    new.write_text("y")
+    old, new = folder / "2026-01-01 101010 abc old.txt", folder / "2026-11-01 101010 abc new.txt"
+    theirs = folder / "notes-i-made.txt"  # not a name wrongnumber gives: never deleted
+    for f in (old, new, theirs):
+        f.write_text("x")
     past = time.time() - 40 * 86400
     os.utime(old, (past, past))
+    os.utime(theirs, (past, past))
     assert b.prune_files() == 1
-    assert not old.exists() and new.exists()
+    assert not old.exists() and new.exists() and theirs.exists()
+
+
+def test_prune_refuses_a_folder_holding_the_settings(make_bridge, cfg, home):
+    from wrongnumber.config import config_dir
+
+    b, t, s = make_bridge()
+    cfg.files_dir = str(config_dir().parent)
+    assert b.prune_files() == 0
+
+
+def test_background_subagent_stays_running_until_it_reports():
+    a = Activity()
+    a.feed({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "x", "name": "Agent", "input": {"description": "count"}}]}})
+    a.feed({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "x", "content": [{"type": "text", "text": "Async agent launched successfully. (internal)"}]}]}})
+    assert a.agents["x"].running and a.agents["x"].result == ""
+    a.feed({"type": "system", "subtype": "task_notification", "tool_use_id": "x", "status": "completed", "summary": "27 entries", "output_file": "/tmp/o"})
+    assert a.agents["x"].status == "completed" and a.agents["x"].result == "27 entries"
+
+
+def test_crash_while_a_message_arrives_keeps_the_new_session_tracked(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        room = await chat(b, s)
+        real = t.edit
+
+        async def slow_edit(*a, **k):
+            await asyncio.sleep(0.5)
+            return await real(*a, **k)
+
+        t.edit = slow_edit
+        await b.on_message(room, OWNER, "tools")
+        await t.wait_for(lambda: any(r == room and x == "✓ Done." for r, x, n in t.sent))
+        await b.on_message(room, OWNER, "crash")
+        await asyncio.sleep(0.2)
+        await b.on_message(room, OWNER, "are you there?")
+        await t.wait_for(lambda: any("echo:are you there?" in x for x in t.texts(room)))
+        await asyncio.sleep(0.8)
+        assert b.live[room].session is not None and b.live[room].session.running
+        await b.shutdown()
+    run(go())
+
+
+def test_stop_and_answers_do_not_wait_behind_a_download(make_bridge, tmp_path):
+    async def go():
+        b, t, s = make_bridge()
+        room = await chat(b, s)
+        await b.on_message(room, OWNER, "ask")
+        await t.wait_for(lambda: any("Allow Bash?" in x for x in t.texts(room)))
+        stall = asyncio.Event()
+
+        async def stalled(name):
+            await stall.wait()
+            return str(tmp_path / "x")
+
+        media = asyncio.create_task(b.on_media(room, OWNER, "file", stalled, "big.mp4", "video/mp4"))
+        await asyncio.sleep(0.1)
+        await asyncio.wait_for(b.on_message(room, OWNER, "yes"), 2)
+        await t.wait_for(lambda: "allow:" in t.texts(room))
+        await asyncio.wait_for(b.on_message(room, OWNER, "!stop"), 2)
+        media.cancel()
+        await b.shutdown()
+    run(go())

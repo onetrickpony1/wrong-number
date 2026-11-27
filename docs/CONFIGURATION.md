@@ -26,7 +26,7 @@ restart wrongnumber.
 | `voice_language` | `en` | language of voice messages. Empty means detect it |
 | `files_dir` | `files` in the config folder | where files you send are saved, in one folder per chat |
 | `max_file_mb` | `100` | largest file you can send in, or `wrongnumber send` out |
-| `files_keep_days` | `30` | saved and generated files older than this are deleted. `0` keeps them |
+| `files_keep_days` | `30` | files wrongnumber saved or made (names starting with a date and time) older than this are deleted, in the chat folders and `outgoing` only. Other files are never touched, and nothing is pruned if `files_dir` holds the settings. `0` turns it off |
 | `voice_replies` | `true` | answer voice messages with a voice message as well as text |
 | `tts_voice` | `en_GB-jenny_dioco-medium` | voice for spoken replies, any [Piper voice](https://huggingface.co/rhasspy/piper-voices) name, like `en_US-lessac-medium` |
 | `announce_online` | `true` | say in the lobby when wrongnumber starts, and when the computer wakes from sleep |

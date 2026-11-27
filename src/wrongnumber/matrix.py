@@ -46,6 +46,7 @@ from .config import Config, State
 
 log = logging.getLogger(__name__)
 
+DOWNLOAD_TIMEOUT = 600  # seconds
 MAX_EVENT_BYTES = 48_000  # Matrix allows 65,536 for the whole event, envelope included
 
 
@@ -272,10 +273,11 @@ class MatrixTransport:
             await self.send(room.room_id, f"That file is over the {self.cfg.max_file_mb} MB limit (max_file_mb in the settings).", notice=True)
             return
         url, event_id = event.url, event.event_id
+        chat = self.state.chats.get(room.room_id)
 
-        async def fetch(chat_name: str) -> str:
-            """Download into the chat's folder. Called by the bridge in the room's order."""
-            resp = await self.client.download(mxc=url)
+        async def download(chat_name: str) -> str:
+            # nio's download has no timeout of its own
+            resp = await asyncio.wait_for(self.client.download(mxc=url), DOWNLOAD_TIMEOUT)
             body = getattr(resp, "body", None)
             if not isinstance(body, (bytes, bytearray)):
                 raise RuntimeError(str(getattr(resp, "message", resp)))
@@ -288,11 +290,20 @@ class MatrixTransport:
             if not Path(filename).suffix:
                 filename += mimetypes.guess_extension(info.get("mimetype") or "") or ""
             path = folder / (stem + filename)
-            # O_EXCL: never overwrite an earlier file, even with the same name in the same second
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "wb") as fh:
-                fh.write(body)
+            await asyncio.to_thread(_write_new, path, body)
             return str(path)
+
+        # The download starts now, outside the room's queue, so a big or stalled file
+        # never holds up commands. The bridge awaits it in the room's order.
+        task = asyncio.create_task(download(chat.name)) if chat and not chat.closed else None
+
+        async def fetch(chat_name: str) -> str:
+            if task is None:
+                raise RuntimeError("this room isn't an open chat")
+            try:
+                return await task
+            except asyncio.TimeoutError:
+                raise RuntimeError(f"the download took longer than {DOWNLOAD_TIMEOUT // 60} minutes") from None
 
         mime = info.get("mimetype") or mimetypes.guess_type(name)[0] or ""
         await self.bridge.on_media(room.room_id, event.sender, kind, fetch, name, mime, caption)
@@ -351,6 +362,13 @@ def _halve(text: str) -> tuple[str, str]:
         first += "\n```"
         second = "```\n" + second
     return first, second or " "
+
+
+def _write_new(path: Path, data: bytes) -> None:
+    """Write a new file, never overwriting one (O_EXCL), readable only by you."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data)
 
 
 def _safe(name: str, max_bytes: int = 120) -> str:

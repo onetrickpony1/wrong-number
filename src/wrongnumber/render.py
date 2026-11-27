@@ -68,7 +68,10 @@ def permission_prompt(name: str, tool_input: dict[str, Any], diff: str | None = 
         body = diff if diff is not None else edit_diff(name, tool_input)
         detail = code_block(_short(body, 1500, note=True)) if body else ""
         if name == "Write":
-            detail = (overwrite_note(tool_input.get("file_path", "")) + "\n\n" + detail).strip()
+            note = overwrite_note(tool_input.get("file_path", ""))
+            if not body:
+                note = note.replace(" The new content:", " It will be emptied.") if "Replaces" in note else "Creates an empty file."
+            detail = (note + "\n\n" + detail).strip()
     elif name == "ExitPlanMode":
         head = "**Ready to start on this plan?**"
         detail = _short(tool_input.get("plan", ""), 6000, note=True)

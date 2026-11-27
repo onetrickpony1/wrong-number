@@ -91,9 +91,12 @@ Files you send are downloaded into `files/<chat name>/` in the config folder (se
 - **Spoken replies.** When a turn was started by a voice message, its reply is also read out with Piper
   (`tts_voice`) and sent back as a voice message. Code blocks and links are left out of the spoken version.
 
-Files are downloaded in the chat's turn, so a photo and the text you type after it reach Claude in that order.
+A download starts as soon as the file arrives and gives up after 10 minutes. Claude gets it in the chat's
+turn, so a photo and the text you type after it reach Claude in that order. `!stop` and answers to a waiting
+question never wait behind a download.
 Saved names include part of the message ID, so two files with the same name never overwrite each other. Files
-older than `files_keep_days` are deleted once an hour.
+that wrongnumber saved or made and that are older than `files_keep_days` are deleted once an hour. Files you or
+Claude put there under other names are left alone.
 
 `wrongnumber send` refuses wrongnumber's own settings files (they hold the bot's sign-in) and anything over
 `max_file_mb`.

@@ -112,6 +112,7 @@ class Live:
     progress_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     turn_gen: int = 0  # bumped at every turn start and stop; stale progress work checks it
     segment: int = 0  # bumped when Claude's text splits the progress message
+    progress_writing: bool = False  # a progress send or edit is in flight
     prompt_event: str = ""  # the question waiting for an answer
     prompt_keys: tuple[str, ...] = ()  # the reactions that answer it
     turn_text: list[str] = field(default_factory=list)
@@ -154,6 +155,19 @@ class Bridge:
         text = text.strip()
         if not text:
             return
+        # These skip the room's queue, so they work while a file is still downloading
+        # or a voice message is being transcribed: !stop, and answers to a waiting question.
+        live = self.live.get(room_id)
+        chat = self.state.chats.get(room_id)
+        if live and chat and not chat.closed:
+            parts = text[1:].split() if text.startswith("!") and len(text) > 1 else []
+            word = parts[0].casefold() if parts else ""
+            if word == "stop":
+                await self._chat_command(live, "stop")
+                return
+            if live.waiting and word not in CHAT_COMMANDS:
+                live.reply.set_result(text)
+                return
         # One message at a time per room, in order, without holding up other rooms.
         async with self._inbox.setdefault(room_id, asyncio.Lock()):
             if room_id == self.state.lobby:
@@ -282,7 +296,10 @@ class Bridge:
         from .config import config_dir
 
         home = config_dir().resolve()
-        if real.is_relative_to(home) and not real.is_relative_to(self.cfg.files.resolve()):
+        secrets = [home / "config.toml", home / "state.json", self.state.path]
+        if any(p.exists() and os.path.samefile(real, p) for p in secrets) or (
+            real.is_relative_to(home) and not real.is_relative_to(self.cfg.files.resolve())
+        ):
             # config.toml and state.json hold the bot's tokens
             raise PermissionError("wrongnumber's own settings files can't be sent")
         if real.stat().st_size > self.cfg.max_file_mb * 1024 * 1024:
@@ -519,7 +536,7 @@ class Bridge:
                 try:
                     answer = await live.session.set_model(args[0])
                 except (ValueError, asyncio.TimeoutError, OSError) as exc:
-                    await self.t.send(room, f"Claude didn't switch model: {exc or 'no answer'}. Still on the old one.", notice=True)
+                    await self.t.send(room, f"Claude didn't switch model: {str(exc) or 'no answer'}. Still on the old one.", notice=True)
                     return
                 shown = answer.get("model") or shown
             live.chat.model = args[0]
@@ -537,7 +554,7 @@ class Bridge:
                 try:
                     await live.session.set_mode(mode)
                 except (ValueError, asyncio.TimeoutError, OSError) as exc:
-                    await self.t.send(room, f"Claude didn't switch mode: {exc or 'no answer'}. Still in the old one.", notice=True)
+                    await self.t.send(room, f"Claude didn't switch mode: {str(exc) or 'no answer'}. Still in the old one.", notice=True)
                     return
             live.chat.mode = mode
             self.state.save()
@@ -570,18 +587,28 @@ class Bridge:
         days = self.cfg.files_keep_days
         if days <= 0:
             return 0
+        import re
+
+        from .config import config_dir
+
+        root = self.cfg.files.resolve()
+        if not root.is_dir() or config_dir().resolve().is_relative_to(root):
+            return 0  # never prune a folder that holds the settings
         cutoff = time.time() - days * 86400
+        ours = re.compile(r"^\d{4}-\d{2}-\d{2} \d{6} ")  # only names wrongnumber gave
         removed = 0
-        root = self.cfg.files
-        if not root.is_dir():
-            return 0
-        for path in root.rglob("*"):
-            try:
-                if path.is_file() and not path.is_symlink() and path.stat().st_mtime < cutoff:
-                    path.unlink()
-                    removed += 1
-            except OSError:
-                continue
+        for folder in [root, *[p for p in root.iterdir() if p.is_dir() and not p.is_symlink()]]:
+            for sub in [folder, folder / "outgoing"]:
+                if not sub.is_dir() or sub.is_symlink():
+                    continue
+                for path in sub.iterdir():
+                    try:
+                        if (ours.match(path.name) and path.is_file() and not path.is_symlink()
+                                and path.stat().st_mtime < cutoff):
+                            path.unlink()
+                            removed += 1
+                    except OSError:
+                        continue
         return removed
 
     async def _to_claude(self, live: Live, text: str | list[dict[str, Any]], voice: bool = False) -> None:
@@ -623,6 +650,8 @@ class Bridge:
             return bool(me) and live.session is me[0]
 
         async def text(t: str) -> None:
+            if not current():
+                return  # a process that is being stopped
             # Text closes the current progress message; later steps start a new one below.
             # Under the progress lock, so a progress message still being sent lands above it.
             async with live.progress_lock:
@@ -644,9 +673,11 @@ class Bridge:
                 return
             if event.get("type") == "system" and event.get("subtype") == "status" and event.get("permissionMode"):
                 # The CLI changed mode itself (leaving plan mode): remember it for restarts.
-                if live.chat.mode and live.chat.mode != event["permissionMode"]:
+                if (live.chat.mode or self.cfg.permission_mode) != event["permissionMode"]:
                     live.chat.mode = event["permissionMode"]
                     self.state.save()
+            if not current():
+                return
             changed = live.activity.feed(event)
             # Between turns (a background subagent finishing) there is no message to update.
             if changed and self.cfg.show_tools and current() and live.session and live.session.busy:
@@ -666,11 +697,12 @@ class Bridge:
                 live.activity.reset_turn()
                 live.progress_event = ""
                 live.turn_text = []
-            elif current():
+            ending = not on and current()  # decided now: a stop during the await below doesn't cancel it
+            if ending:
                 end = self._turn_snapshot(live)
             if current() or not on:
                 await self._set_typing(live, on)
-            if not on and current():
+            if ending:
                 await self._end_turn(live, end)
 
         async def session_id(sid: str) -> None:
@@ -681,10 +713,12 @@ class Bridge:
         async def ended(code: int | None, stderr: str) -> None:
             if not current():
                 return  # stopped on purpose
-            await self._abandon_progress(live, "■ Claude stopped")
+            # Cleared before any await: a message arriving meanwhile must start a fresh
+            # session that stays tracked, not one this handler then overwrites.
             live.session = None
             live.always = False
             _stop_reply(live)
+            await self._abandon_progress(live, "■ Claude stopped")
             await self._set_typing(live, False)
             if not live.chat.closed:
                 msg = f"Claude stopped (exit code {code}). Your next message starts it again."
@@ -779,8 +813,8 @@ class Bridge:
         if verdict == "always":
             live.always = True
         if verdict in ("yes", "always"):
-            if name == "ExitPlanMode" and live.chat.mode == "plan":
-                live.chat.mode = ""  # the plan is approved: don't come back in plan mode
+            if name == "ExitPlanMode" and (live.chat.mode or self.cfg.permission_mode) == "plan":
+                live.chat.mode = "default"  # the plan is approved: don't come back in plan mode
                 self.state.save()
             return Decision(True)
         return Decision(False, f"The user said no: {reason}" if reason else "The user said no.")
@@ -792,19 +826,23 @@ class Bridge:
         wait = max(0.0, 2.0 - (time.monotonic() - live.progress_at)) if live.progress_event else 0.0
         gen = live.turn_gen
 
-        async def later() -> None:
+        async def later() -> str:
             await asyncio.sleep(wait)
             async with live.progress_lock:
                 if gen != live.turn_gen or not live.activity.has_progress():
-                    return  # the turn this was for is over
-                segment = live.segment
-                text = live.activity.render()
-                if live.progress_event:
-                    await self._write_progress(live, live.progress_event, text)
-                else:
+                    return ""  # the turn this was for is over
+                live.progress_writing = True
+                try:
+                    segment = live.segment
+                    text = live.activity.render()
+                    if live.progress_event:
+                        return await self._write_progress(live, live.progress_event, text)
                     event_id = await self._write_progress(live, "", text)
                     if gen == live.turn_gen and segment == live.segment:
                         live.progress_event = event_id
+                    return event_id
+                finally:
+                    live.progress_writing = False
 
         live.progress_task = asyncio.create_task(later())
 
@@ -820,9 +858,25 @@ class Bridge:
             log.debug("progress update failed", exc_info=True)
             return event_id
 
+    async def _settle_progress(self, live: Live, task: asyncio.Task | None) -> str:
+        """Finish with a pending progress update without waiting out its 2-second delay:
+        cancel it while it sleeps, or let a send already in flight land. Returns the
+        event ID it created, if any."""
+        if task is None:
+            return ""
+        if not task.done() and not live.progress_writing:
+            task.cancel()
+        try:
+            result = await task
+        except (asyncio.CancelledError, Exception):
+            return ""
+        return result or ""
+
     def _turn_snapshot(self, live: Live) -> dict[str, Any]:
         """Everything the end of a turn needs, taken at once, before a new turn can begin."""
         return {
+            "gen": live.turn_gen,
+            "segment": live.segment,
             "event": live.progress_event,
             "text": live.activity.render(done=True) if live.activity.has_progress() else "",
             "tools": live.activity.turn_tools,
@@ -834,11 +888,11 @@ class Bridge:
     async def _end_turn(self, live: Live, end: dict[str, Any]) -> None:
         """Claude finished: close the progress message, tell the phone, answer a voice message by voice."""
         if self.cfg.show_tools and end["text"]:
-            task = end["task"]
-            if task and not task.done():
-                await asyncio.gather(task, return_exceptions=True)  # let a send in flight land first
+            created = await self._settle_progress(live, end["task"])
             async with live.progress_lock:
-                event_id = end["event"] or (live.progress_event if live.turn_gen == end.get("gen", live.turn_gen) else "")
+                event_id = end["event"]
+                if not event_id and live.segment == end["segment"]:
+                    event_id = created  # the first send of this segment landed after the snapshot
                 await self._write_progress(live, event_id, end["text"])
                 if live.progress_event == event_id:
                     live.progress_event = ""
@@ -850,9 +904,7 @@ class Bridge:
     async def _abandon_progress(self, live: Live, mark: str) -> None:
         """A turn ended without finishing (stopped, restarted, crashed): close its progress message."""
         live.turn_gen += 1
-        task = live.progress_task
-        if task and not task.done():
-            await asyncio.gather(task, return_exceptions=True)
+        await self._settle_progress(live, live.progress_task)
         async with live.progress_lock:
             if live.progress_event and live.activity.has_progress():
                 await self._write_progress(live, live.progress_event, live.activity.render(segment_end=True) + "\n" + mark)
