@@ -131,6 +131,8 @@ class MatrixTransport:
             content["body"] = caption
         if voice_seconds is not None:
             # Shown as a voice message (play button and waveform), not a file
+            content["body"] = caption or "Voice message"
+            content["filename"] = "voice-message.ogg"
             info["duration"] = int(voice_seconds * 1000)
             content["org.matrix.msc3245.voice"] = {}
             content["org.matrix.msc1767.audio"] = {"duration": int(voice_seconds * 1000)}
