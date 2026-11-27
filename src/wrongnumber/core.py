@@ -394,9 +394,11 @@ class Bridge:
 
     async def _lobby(self, text: str) -> None:
         try:
-            words = shlex.split(text)
+            # Windows paths use backslashes, which POSIX splitting would read as escapes.
+            words = shlex.split(text, posix=os.name != "nt")
         except ValueError:
             words = text.split()
+        words = [w[1:-1] if len(w) > 1 and w[0] == w[-1] and w[0] in "\"'" else w for w in words]
         if not words:
             return
         cmd, args = words[0].casefold().lstrip("/!"), words[1:]

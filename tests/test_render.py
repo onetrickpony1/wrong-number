@@ -45,3 +45,26 @@ def test_new_chat_arguments():
 
 def test_html_has_code_blocks():
     assert "<code>" in render.to_html("```\nx\n```")
+
+
+def test_lobby_keeps_windows_paths(make_bridge, monkeypatch, tmp_path):
+    import asyncio
+
+    from wrongnumber import core
+
+    seen = {}
+
+    async def go():
+        b, t, s = make_bridge()
+
+        async def fake_new(name, cwd, session_id=""):
+            seen["name"], seen["cwd"] = name, cwd
+
+        b._new_chat = fake_new
+        monkeypatch.setattr(core.os, "name", "nt")
+        await b._lobby('new site fixes in C:\\Users\\me\\site')
+        await b._lobby('new quoted in "C:\\My Projects\\x"')
+        return seen
+
+    asyncio.run(go())
+    assert seen == {"name": "quoted", "cwd": "C:\\My Projects\\x"}
