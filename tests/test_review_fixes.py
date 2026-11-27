@@ -91,7 +91,7 @@ def test_commands_work_while_a_question_waits(make_bridge):
         await b.on_message(room, OWNER, "!status")
         assert any("waiting for your answer" in x for x in t.texts(room))
         await b.on_message(room, OWNER, "!stop")
-        await t.wait_for(lambda: "deny:The user said no." in t.texts(room))
+        await t.wait_for(lambda: "deny:The user stopped this." in t.texts(room))
         await b.on_message(room, OWNER, "!close")
         assert s.chats[room].closed
     run(go())
@@ -184,3 +184,71 @@ def test_find_ignores_closed_chats_by_id(tmp_path):
     s = State(tmp_path / "x.json")
     s.chats["!a"] = Chat("!a", "A", "/", closed=True)
     assert s.find("!a") is None and s.find("A") is None
+
+
+# second review
+
+
+def test_withdrawn_question_with_slow_typing_does_not_stick(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+
+        async def slow_typing(room, on):
+            await asyncio.sleep(0.8)
+
+        t.typing = slow_typing
+        await b.on_message(s.lobby, OWNER, "new slow")
+        room = "!room1:test"
+        await b.on_message(room, OWNER, "cancelme")
+        await t.wait_for(lambda: "cancelled" in t.texts(room))
+        await asyncio.sleep(1)
+        assert not b.live[room].waiting
+        await b.on_message(room, OWNER, "after")
+        await t.wait_for(lambda: "echo:after" in t.texts(room))
+        await b.shutdown()
+    run(go())
+
+
+def test_stop_during_a_question_denies_instead_of_answering(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        await b.on_message(s.lobby, OWNER, "new q")
+        room = "!room1:test"
+        await b.on_message(room, OWNER, "question")
+        await t.wait_for(lambda: any("Which colour?" in x for x in t.texts(room)))
+        await b.on_message(room, OWNER, "!stop")
+        await asyncio.sleep(0.5)
+        assert "answer:no" not in t.texts(room)
+        assert not b.live[room].waiting
+        await b.shutdown()
+    run(go())
+
+
+def test_close_while_a_start_waits_leaves_no_process(make_bridge, cfg):
+    async def go():
+        b, t, s = make_bridge()
+        await b.on_message(s.lobby, OWNER, "new orphan")
+        room = "!room1:test"
+        await b.on_message(room, OWNER, "first")
+        await t.wait_for(lambda: "echo:first" in t.texts(room))
+        live = b.live[room]
+        b.live[room].session.last_active -= cfg.idle_minutes * 60 + 1
+        await asyncio.gather(
+            b.reap_idle(),
+            b.on_message(room, OWNER, "second"),
+            b.on_message(s.lobby, OWNER, "close orphan"),
+        )
+        await asyncio.sleep(0.5)
+        assert s.chats[room].closed
+        assert live.session is None or not live.session.running
+        await b.shutdown()
+    run(go())
+
+
+def test_resume_needs_a_real_session_id(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        await b.on_message(s.lobby, OWNER, "resume x&calc in C:\\")
+        assert any("isn't a session ID" in x for x in t.texts(s.lobby))
+        assert t.rooms == 0
+    run(go())

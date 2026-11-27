@@ -145,6 +145,7 @@ async def _run(cfg: Config) -> None:
                 raise t.exception()
     finally:
         logging.info("shutting down")
+        await transport.stop_events()  # no new work starts while sessions stop
         for t in tasks + [waiter]:
             t.cancel()
         await bridge.shutdown()

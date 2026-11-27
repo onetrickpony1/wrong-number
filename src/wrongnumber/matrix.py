@@ -54,7 +54,9 @@ class MatrixTransport:
         )
         self.client.restore_login(cfg.user_id, cfg.device_id, cfg.access_token)
         self.bridge = None
-        self._ready = False  # ignore the backlog of a first-ever sync
+        # On the very first run, the first sync brings old messages: ignore those.
+        self._skip_backlog = not state.since
+        self._synced = False
         self._tasks: set[asyncio.Task] = set()
         self._backoff = 0.0
         self._saved_at = 0.0
@@ -118,23 +120,33 @@ class MatrixTransport:
         self.bridge = bridge
         c = self.client
         c.add_event_callback(self._event(self._on_message), RoomMessageText)
-        c.add_event_callback(self._event(self._on_invite), InviteMemberEvent)
+        c.add_event_callback(self._event(self._on_invite, backlog=True), InviteMemberEvent)
         c.add_event_callback(self._event(self._on_member), RoomMemberEvent)
         c.add_event_callback(self._event(self._on_name), RoomNameEvent)
         c.add_event_callback(self._event(self._on_encrypted), (MegolmEvent, RoomEncryptionEvent))
         c.add_response_callback(self._on_sync, SyncResponse)
         c.add_response_callback(self._on_sync_error, SyncError)
         if self.state.since:
-            self._ready = True
+            # nio passes `since` to the first request only. If that request fails, it
+            # falls back to client.next_batch, so set that too, or a failed first sync
+            # turns into a fresh one that replays old messages.
+            c.next_batch = self.state.since
         await c.sync_forever(timeout=30000, since=self.state.since or None, full_state=not self.state.since)
 
-    async def close(self) -> None:
-        for task in list(self._tasks):
+    async def stop_events(self) -> None:
+        """Stop handling events, and wait for the handlers that are running."""
+        self.client.stop_sync_forever()
+        tasks = list(self._tasks)
+        for task in tasks:
             task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def close(self) -> None:
+        await self.stop_events()
         self._save_since(force=True)
         await self.client.close()
 
-    def _event(self, handler):
+    def _event(self, handler, backlog: bool = False):
         """Run each event's handler as its own task, so one failure or slow step
         never stops the sync loop. The bridge keeps each room's messages in order."""
 
@@ -145,6 +157,9 @@ class MatrixTransport:
                 log.exception("handling %s in %s failed", type(event).__name__, room.room_id)
 
         def callback(room, event):
+            # Decided here, before the sync's own callback marks it done.
+            if self._skip_backlog and not self._synced and not backlog:
+                return
             task = asyncio.create_task(safe(room, event))
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
@@ -163,8 +178,8 @@ class MatrixTransport:
     async def _on_sync(self, resp: SyncResponse) -> None:
         self._backoff = 0
         self.state.since = resp.next_batch
-        self._save_since(force=not self._ready)
-        self._ready = True
+        self._save_since(force=not self._synced)
+        self._synced = True
 
     async def _on_sync_error(self, resp: SyncError) -> None:
         if resp.status_code in ("M_UNKNOWN_TOKEN", "M_MISSING_TOKEN"):
@@ -174,7 +189,7 @@ class MatrixTransport:
         await asyncio.sleep(self._backoff)
 
     async def _on_message(self, room: MatrixRoom, event: RoomMessageText) -> None:
-        if not self._ready or event.sender == self.cfg.user_id:
+        if event.sender == self.cfg.user_id:
             return
         content = event.source.get("content") or {}
         relates = content.get("m.relates_to") or {}
@@ -209,18 +224,14 @@ class MatrixTransport:
             await self.bridge.on_joined(room.room_id)
 
     async def _on_member(self, room: MatrixRoom, event: RoomMemberEvent) -> None:
-        if not self._ready:
-            return
         if event.state_key == self.cfg.owner and event.membership in ("leave", "ban"):
             await self.bridge.on_owner_left(room.room_id)
 
     async def _on_name(self, room: MatrixRoom, event: RoomNameEvent) -> None:
-        if self._ready:
-            await self.bridge.on_room_renamed(room.room_id, event.name)
+        await self.bridge.on_room_renamed(room.room_id, event.name)
 
     async def _on_encrypted(self, room: MatrixRoom, event) -> None:
-        if self._ready:
-            await self.bridge.on_encrypted(room.room_id)
+        await self.bridge.on_encrypted(room.room_id, event.sender)
 
 
 def _halve(text: str) -> tuple[str, str]:

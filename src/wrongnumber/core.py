@@ -12,6 +12,7 @@ import logging
 import os
 import shlex
 import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol
@@ -40,6 +41,15 @@ CHAT_HELP = """**Chat commands.**
 Anything else goes to Claude."""
 
 CHAT_COMMANDS = {"stop", "restart", "status", "close", "help"}
+
+
+class Stopped(Exception):
+    """The owner or the bridge stopped a waiting question. It is answered no."""
+
+
+def _stop_reply(live: "Live") -> None:
+    if live.waiting:
+        live.reply.set_exception(Stopped())
 
 
 class Transport(Protocol):
@@ -80,6 +90,7 @@ class Live:
     life_lock: asyncio.Lock = field(default_factory=asyncio.Lock)  # starting and stopping
     always: bool = False
     typing_task: asyncio.Task | None = None
+    stopped_at: float = 0.0  # requests made before this are answered no
 
     @property
     def waiting(self) -> bool:
@@ -152,8 +163,13 @@ class Bridge:
         if chat and not chat.closed and chat.room_id not in self.live:
             await self._greet(room_id)
 
-    async def on_encrypted(self, room_id: str) -> None:
+    async def on_encrypted(self, room_id: str, sender: str = "") -> None:
         """The room is end-to-end encrypted, which this bridge can't read."""
+        if sender and sender not in (self.cfg.owner, self.cfg.user_id):
+            return
+        if room_id == self.state.lobby:
+            await self.t.send(room_id, "This lobby is now end-to-end encrypted, and wrongnumber can't read encrypted messages. Run `wrongnumber setup` again after removing `lobby` from state.json to get a new lobby.", notice=True)
+            return
         chat = self.state.chats.get(room_id)
         if chat is None or chat.closed:
             return
@@ -184,7 +200,7 @@ class Bridge:
         room = chat.room_id if chat else self.state.lobby
         if not await self.t.send(room, text):
             raise RuntimeError("the chat server didn't take the message")
-        if wake and chat:
+        if wake and chat and not chat.closed:
             await self._to_claude(self._live(chat), f"[notification] {text}")
         return room
 
@@ -202,7 +218,7 @@ class Bridge:
 
     async def shutdown(self) -> None:
         for live in list(self.live.values()):
-            await self._stop_session(live)
+            await self._stop_session(live, everything=True)
 
     # lobby
 
@@ -219,6 +235,11 @@ class Bridge:
             await self._new_chat(name or self._next_name(), cwd)
         elif cmd == "resume" and args:
             sid = args[0]
+            try:
+                sid = str(uuid.UUID(sid))
+            except ValueError:
+                await self.t.send(self.state.lobby, f"`{sid}` isn't a session ID. They look like `123e4567-e89b-12d3-a456-426614174000`.", notice=True)
+                return
             name, cwd = _split_in(args[1:])
             cwd = cwd or find_session_cwd(sid)
             if not cwd:
@@ -299,8 +320,8 @@ class Bridge:
         room = live.chat.room_id
         if cmd == "stop":
             answered = live.waiting
-            if answered:
-                live.reply.set_result("no")
+            live.stopped_at = time.monotonic()
+            _stop_reply(live)
             if live.session and live.session.running and live.session.busy:
                 await live.session.interrupt()
                 await self.t.send(room, "Stopping.", notice=True)
@@ -322,6 +343,8 @@ class Bridge:
         if live.chat.closed:
             return
         async with live.life_lock:
+            if live.chat.closed or self.live.get(live.chat.room_id) is not live:
+                return
             try:
                 if live.session is None or not live.session.running:
                     await self._make_room_for_one(live)
@@ -360,9 +383,10 @@ class Bridge:
                 await self.t.send(room, "→ " + render.tool_summary(name, tool_input), notice=True)
 
         async def permission(name: str, tool_input: dict[str, Any], _req: dict[str, Any]) -> Decision:
+            asked_at = time.monotonic()
             if not current():
                 return Decision(False, "The chat was stopped.")
-            return await self._ask_permission(live, name, tool_input)
+            return await self._ask_permission(live, name, tool_input, asked_at, current)
 
         async def busy(on: bool) -> None:
             if current() or not on:
@@ -378,8 +402,7 @@ class Bridge:
                 return  # stopped on purpose
             live.session = None
             live.always = False
-            if live.waiting:
-                live.reply.cancel()
+            _stop_reply(live)
             await self._set_typing(live, False)
             if not live.chat.closed:
                 msg = f"Claude stopped (exit code {code}). Your next message starts it again."
@@ -407,37 +430,51 @@ class Bridge:
         return session
 
     async def _ask(self, live: Live, prompt: str) -> str:
-        loop = asyncio.get_running_loop()
-        live.reply = loop.create_future()
-        await self._set_typing(live, False)
+        fut: asyncio.Future | None = None
         try:
+            await self._set_typing(live, False)
             if not await self.t.send(live.chat.room_id, prompt):
                 raise RuntimeError("the question couldn't be sent to the chat")
-            return await live.reply
+            # Only now, so a message sent before the question appeared isn't taken as the answer.
+            fut = asyncio.get_running_loop().create_future()
+            live.reply = fut
+            return await fut
         finally:
-            live.reply = None
+            if fut is not None and live.reply is fut:
+                live.reply = None
             if live.session and live.session.running and live.session.busy:
                 await self._set_typing(live, True)
 
-    async def _ask_permission(self, live: Live, name: str, tool_input: dict[str, Any]) -> Decision:
+    async def _ask_permission(self, live: Live, name: str, tool_input: dict[str, Any],
+                              asked_at: float = 0.0, current: Callable[[], bool] = lambda: True) -> Decision:
         async with live.ask_lock:
-            if name == "AskUserQuestion":
-                questions = tool_input.get("questions") or []
-                answers: dict[str, str] = {}
-                for i, q in enumerate(questions):
-                    reply = await self._ask(live, render.question_prompt(q, i, len(questions)))
-                    answers[q.get("question", str(i))] = render.parse_question_reply(q, reply)
-                return Decision(True, updated_input={**tool_input, "answers": answers})
-            if live.always and name != "ExitPlanMode":
-                return Decision(True)
-            verdict, reason = render.parse_permission_reply(
-                await self._ask(live, render.permission_prompt(name, tool_input))
-            )
-            if verdict == "always":
-                live.always = True
-            if verdict in ("yes", "always"):
-                return Decision(True)
-            return Decision(False, f"The user said no: {reason}" if reason else "The user said no.")
+            if not current():
+                return Decision(False, "The chat was stopped.")
+            if asked_at and asked_at <= live.stopped_at:
+                return Decision(False, "The user stopped this.")
+            try:
+                return await self._ask_permission_locked(live, name, tool_input)
+            except Stopped:
+                return Decision(False, "The user stopped this.")
+
+    async def _ask_permission_locked(self, live: Live, name: str, tool_input: dict[str, Any]) -> Decision:
+        if name == "AskUserQuestion":
+            questions = tool_input.get("questions") or []
+            answers: dict[str, str] = {}
+            for i, q in enumerate(questions):
+                reply = await self._ask(live, render.question_prompt(q, i, len(questions)))
+                answers[q.get("question", str(i))] = render.parse_question_reply(q, reply)
+            return Decision(True, updated_input={**tool_input, "answers": answers})
+        if live.always and name != "ExitPlanMode":
+            return Decision(True)
+        verdict, reason = render.parse_permission_reply(
+            await self._ask(live, render.permission_prompt(name, tool_input))
+        )
+        if verdict == "always":
+            live.always = True
+        if verdict in ("yes", "always"):
+            return Decision(True)
+        return Decision(False, f"The user said no: {reason}" if reason else "The user said no.")
 
     async def _set_typing(self, live: Live, on: bool) -> None:
         if live.typing_task:
@@ -459,18 +496,24 @@ class Bridge:
             except Exception:
                 log.debug("typing notice failed", exc_info=True)
 
-    async def _stop_session(self, live: Live) -> None:
+    async def _stop_session(self, live: Live, everything: bool = False) -> None:
         # Detach first, so a message that arrives meanwhile starts a fresh process
         # (with --resume) instead of writing into the one that is closing.
+        # With everything=True (closing, shutting down) that fresh one is stopped too.
         session, live.session = live.session, None
         live.always = False
-        if live.waiting:
-            live.reply.cancel()
+        live.stopped_at = time.monotonic()
+        _stop_reply(live)
         await self._set_typing(live, False)
-        if session:
-            async with live.life_lock:
+        async with live.life_lock:
+            # A start that was in progress has finished by now; stop that one too.
+            for s in (session, live.session if everything else None):
+                if s is None:
+                    continue
+                if s is live.session:
+                    live.session = None
                 try:
-                    await session.stop()
+                    await s.stop()
                 except Exception:
                     log.exception("stopping %s failed", live.chat.name)
 
@@ -479,7 +522,7 @@ class Bridge:
         self.state.save()
         live = self.live.pop(chat.room_id, None)
         if live:
-            await self._stop_session(live)
+            await self._stop_session(live, everything=True)
         if leave:
             try:
                 await self.t.send(chat.room_id, "Chat closed. The session is saved, so `claude --resume` can open it in a terminal.", notice=True)

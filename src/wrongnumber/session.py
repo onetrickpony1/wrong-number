@@ -155,6 +155,9 @@ class ClaudeSession:
         self._write_lock = asyncio.Lock()
         self._tasks: set[asyncio.Task] = set()
         self._asks: dict[str, asyncio.Task] = {}
+        # Messages sent minus results received. The CLI answers queued messages
+        # one turn each (checked with a real run), so busy ends at zero.
+        self._pending = 0
 
     @property
     def running(self) -> bool:
@@ -193,11 +196,13 @@ class ClaudeSession:
         if not self.running:
             raise BrokenPipeError("the Claude process has stopped")
         self.last_active = time.monotonic()
+        self._pending += 1
         await self._set_busy(True)
         await self._write(user_message(text))
 
     async def interrupt(self) -> None:
         if self.running:
+            self._pending = min(self._pending, 1)  # queued messages may be dropped with the turn
             await self._write({
                 "type": "control_request",
                 "request_id": str(uuid.uuid4()),
@@ -320,7 +325,9 @@ class ClaudeSession:
             if event.get("is_error") and self.h.error:
                 detail = event.get("result") or event.get("subtype") or "error"
                 await self.h.error(str(detail))
-            await self._set_busy(False)
+            self._pending = max(0, self._pending - 1)
+            if self._pending == 0:
+                await self._set_busy(False)
 
     async def _answer_permission(self, request_id: str, request: dict[str, Any]) -> None:
         tool = request.get("tool_name", "?")
@@ -331,10 +338,13 @@ class ClaudeSession:
             try:
                 decision = await self.h.permission(tool, tool_input, request)
             except asyncio.CancelledError:
+                # Only two things cancel this task: stop(), which sets stopping first,
+                # and the CLI withdrawing the request, which expects no answer.
+                # The bridge never cancels it; it raises its own error instead.
                 if self.stopping or self.proc is None or self.proc.returncode is not None:
                     decision = Decision(False, "The chat was stopped.")
                 else:
-                    return  # the CLI withdrew the request; it expects no answer
+                    return
             except Exception as exc:
                 log.exception("permission handler failed")
                 decision = Decision(False, f"wrongnumber could not ask the user: {exc}")
