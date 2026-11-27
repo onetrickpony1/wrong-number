@@ -10,11 +10,14 @@ import asyncio
 import logging
 
 from nio import (
+    Api,
     AsyncClient,
     AsyncClientConfig,
     InviteMemberEvent,
+    JoinResponse,
     MatrixRoom,
     RoomCreateError,
+    RoomLeaveResponse,
     RoomMemberEvent,
     RoomMessageText,
     RoomNameEvent,
@@ -71,7 +74,19 @@ class MatrixTransport:
         return resp.room_id
 
     async def leave(self, room_id: str) -> None:
-        await self.client.room_leave(room_id)
+        await self.room_leave(room_id)
+
+    # nio sends join and leave with no body at all. Some servers (continuwuity,
+    # conduwuit) reject that as bad JSON, so send an empty JSON object as
+    # Element does.
+
+    async def join(self, room_id: str):
+        method, path = Api.join(self.client.access_token, room_id)
+        return await self.client._send(JoinResponse, method, path, "{}")
+
+    async def room_leave(self, room_id: str):
+        method, path = Api.room_leave(self.client.access_token, room_id)
+        return await self.client._send(RoomLeaveResponse, method, path, "{}")
 
     # running
 
@@ -108,13 +123,13 @@ class MatrixTransport:
             return
         if await self.bridge.on_invite(room.room_id, event.sender, room.name or ""):
             for attempt in range(3):
-                resp = await self.client.join(room.room_id)
+                resp = await self.join(room.room_id)
                 if hasattr(resp, "room_id"):
                     await self.bridge.on_joined(room.room_id)
                     break
                 await asyncio.sleep(2 * (attempt + 1))
         else:
-            await self.client.room_leave(room.room_id)
+            await self.room_leave(room.room_id)
 
     async def _on_member(self, room: MatrixRoom, event: RoomMemberEvent) -> None:
         if not self._ready:
