@@ -173,7 +173,7 @@ def test_tools_only_turn_still_buzzes(make_bridge):
     run(go())
 
 
-def test_progress_sent_while_text_arrives_is_not_reused():
+def test_progress_sent_while_text_arrives_is_not_reused(tmp_path):
     async def go():
         from conftest import FakeTransport
         from wrongnumber.config import Chat, Config, State
@@ -189,7 +189,7 @@ def test_progress_sent_while_text_arrives_is_not_reused():
             return await real(room, text, notice=notice)
 
         t.send = slow
-        b = Bridge(Config(owner=OWNER, show_tools=True), State(Path(os.devnull + ".x") if False else Path("/tmp/wn-test-state.json")), t)
+        b = Bridge(Config(owner=OWNER, show_tools=True), State(tmp_path / "state.json"), t)
         live = Live(Chat("!r", "r", "/"))
 
         class S:
