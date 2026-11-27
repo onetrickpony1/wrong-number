@@ -1,4 +1,4 @@
-# agentroom
+# wrongnumber
 
 Talk to Claude Code sessions on your own computer from a Matrix chat app, such as Element on your phone. Each
 chat is its own Claude Code session with the same tools, settings and folders as one started in a terminal.
@@ -6,11 +6,11 @@ Permission prompts and questions arrive in the chat, and scripts can message you
 
 ```
 You (lobby):        new site fixes in ~/Apps/site
-agentroom:          Opened site fixes. Look for it in your chat list.
+wrongnumber:        Opened site fixes. Look for it in your chat list.
 
 You (site fixes):   The contact form sends twice. Find out why and fix it.
-agentroom:          → Bash: grep -rn "submit" src/
-agentroom:          Allow Edit? src/form.js  ...  Reply yes, no, or always.
+wrongnumber:        → Bash: grep -rn "submit" src/
+wrongnumber:        Allow Edit? src/form.js  ...  Reply yes, no, or always.
 You:                yes
 Claude:             Fixed: the handler was attached twice. Tests pass. Want me to open a PR?
 ```
@@ -23,7 +23,7 @@ Claude:             Fixed: the handler was attached twice. Tests pass. Want me t
   files, memory, MCP servers, skills and permission rules, exactly as a terminal session does.
 - **Permission prompts in the chat.** Reply `yes`, `no` or `always`. Any other reply is a no, and Claude gets your
   words as the reason. Claude's multiple-choice questions arrive as numbered lists.
-- **Messages at set points.** `agentroom notify "PR #12 is ready"` posts into a chat from any script, cron job or
+- **Messages at set points.** `wrongnumber notify "PR #12 is ready"` posts into a chat from any script, cron job or
   Claude itself. `--wake` also hands the message to Claude, so it can act on it.
 - **Carry on anywhere.** Sessions are saved as usual: `claude --resume` opens a chat's session in a terminal, and
   `resume SESSION-ID` in the lobby opens a terminal session as a chat.
@@ -39,13 +39,13 @@ shows how to run a small private Matrix server on your own computer, reachable o
 Windows:
 
 ```
-powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/onetrickpony1/agentroom/main/install.ps1 | iex"
+powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/onetrickpony1/wrongnumber/main/install.ps1 | iex"
 ```
 
 Linux / macOS:
 
 ```
-curl -LsSf https://raw.githubusercontent.com/onetrickpony1/agentroom/main/install.sh | sh
+curl -LsSf https://raw.githubusercontent.com/onetrickpony1/wrongnumber/main/install.sh | sh
 ```
 
 Run the same line again to update.
@@ -53,8 +53,8 @@ Run the same line again to update.
 ## Use
 
 ```
-agentroom setup     # sign the bot in and create the lobby chat
-agentroom run       # run the bridge; leave it running (docs/SETUP.md has a background service)
+wrongnumber setup     # sign the bot in and create the lobby chat
+wrongnumber run       # run the bridge; leave it running (docs/SETUP.md has a background service)
 ```
 
 Accept the lobby invite in your app and send `help`.
@@ -74,12 +74,12 @@ folder and session ID, and `!close` ends the chat. Everything else goes to Claud
 From scripts:
 
 ```
-agentroom notify "Nightly build finished"                  # into the lobby
-agentroom notify --chat "site fixes" "CI is green"         # into one chat
-gh pr checks 12 --watch && agentroom notify --wake "PR #12 checks passed"
+wrongnumber notify "Nightly build finished"                  # into the lobby
+wrongnumber notify --chat "site fixes" "CI is green"         # into one chat
+gh pr checks 12 --watch && wrongnumber notify --wake "PR #12 checks passed"
 ```
 
-Inside a chat, Claude already knows about `agentroom notify`: ask it to "tell me when the PR is ready" and it
+Inside a chat, Claude already knows about `wrongnumber notify`: ask it to "tell me when the PR is ready" and it
 can start a background watcher that messages you.
 
 ## Notes

@@ -1,12 +1,12 @@
 # Configuration
 
-Settings are in `config.toml` in agentroom's config folder:
+Settings are in `config.toml` in wrongnumber's config folder:
 
-- Linux and macOS: `~/.config/agentroom/`
-- Windows: `%APPDATA%\agentroom\`
+- Linux and macOS: `~/.config/wrongnumber/`
+- Windows: `%APPDATA%\wrongnumber\`
 
-Set `AGENTROOM_HOME` to use another folder. `agentroom setup` writes the file. Edit it by hand for the rest, then
-restart agentroom.
+Set `WRONGNUMBER_HOME` to use another folder. `wrongnumber setup` writes the file. Edit it by hand for the rest, then
+restart wrongnumber.
 
 | Setting | Default | What it does |
 |---|---|---|

@@ -1,4 +1,4 @@
-# agentroom: notes for AI assistants
+# wrongnumber: notes for AI assistants
 
 Project-specific rules. [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md) has the design and a code map.
 
@@ -15,7 +15,7 @@ Project-specific rules. [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md) has the des
 
 ## The claude protocol
 
-agentroom drives `claude -p` with stream-json on both sides and `--permission-prompt-tool stdio`. Permission
+wrongnumber drives `claude -p` with stream-json on both sides and `--permission-prompt-tool stdio`. Permission
 prompts arrive as `control_request` / `can_use_tool` events and are answered with `control_response` events. When
 the CLI changes, check with a real run (see Tests) before trusting the fake.
 
@@ -24,4 +24,4 @@ the CLI changes, check with a real run (see Tests) before trusting the fake.
 - `pip install -e ".[test]"`, then `pytest -q`. Tests run offline: `tests/fake_claude.py` stands in for the CLI
   and `FakeTransport` in `tests/conftest.py` for Matrix.
 - Before a release, also try a real session against a real server: open a chat, approve a Bash prompt, sleep and
-  resume a chat, and send `agentroom notify --wake`.
+  resume a chat, and send `wrongnumber notify --wake`.

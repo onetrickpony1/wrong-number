@@ -1,5 +1,5 @@
-from agentroom import render
-from agentroom.core import _split_in
+from wrongnumber import render
+from wrongnumber.core import _split_in
 
 
 def test_split_keeps_short_text():

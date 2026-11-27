@@ -1,5 +1,5 @@
 [project]
-name = "agentroom"
+name = "wrongnumber"
 version = "0.1.0"
 description = "Talk to Claude Code sessions on your own computer from Matrix chats: one chat per session, permission prompts in the chat, notifications from scripts"
 readme = "README.md"
@@ -19,7 +19,7 @@ classifiers = [
 test = ["pytest>=7"]
 
 [project.scripts]
-agentroom = "agentroom.cli:main"
+wrongnumber = "wrongnumber.cli:main"
 
 [build-system]
 requires = ["setuptools>=77"]

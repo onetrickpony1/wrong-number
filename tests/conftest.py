@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from agentroom.config import Config, State
+from wrongnumber.config import Config, State
 
 FAKE = Path(__file__).with_name("fake_claude.py")
 
@@ -44,7 +44,7 @@ class FakeTransport:
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):
-    monkeypatch.setenv("AGENTROOM_HOME", str(tmp_path / "cfg"))
+    monkeypatch.setenv("WRONGNUMBER_HOME", str(tmp_path / "cfg"))
     return tmp_path
 
 
@@ -65,8 +65,8 @@ def cfg(tmp_path):
 
 @pytest.fixture
 def make_bridge(cfg, tmp_path):
-    from agentroom import session
-    from agentroom.core import Bridge
+    from wrongnumber import session
+    from wrongnumber.core import Bridge
 
     def factory(handlers, **kw):
         s = session.ClaudeSession(handlers, **kw)
@@ -85,7 +85,7 @@ def make_bridge(cfg, tmp_path):
 @pytest.fixture(autouse=True)
 def fake_claude(monkeypatch):
     """Make build_argv run the fake script with the configured Python."""
-    from agentroom import session
+    from wrongnumber import session
 
     real = session.build_argv
 

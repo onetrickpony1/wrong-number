@@ -1,15 +1,15 @@
 # How it works
 
 ```
-phone app  <->  Matrix server  <->  agentroom run  <->  claude -p (one per chat)
+phone app  <->  Matrix server  <->  wrongnumber run  <->  claude -p (one per chat)
                                          ^
-                       agentroom notify (local control port)
+                       wrongnumber notify (local control port)
 ```
 
 ## Chats and sessions
 
 The bot is a single Matrix account. Each chat is a direct-message room with its own name, so your app lists each
-session separately. The lobby is one more room, created by `agentroom setup`.
+session separately. The lobby is one more room, created by `wrongnumber setup`.
 
 Each chat runs `claude -p --input-format stream-json --output-format stream-json` in the chat's folder, with
 `--session-id` the first time and `--resume` after that. The process stays alive between messages, so a chat
@@ -20,8 +20,8 @@ output is not forwarded.
 
 ## Permissions
 
-agentroom starts Claude with `--permission-prompt-tool stdio`, so anything Claude Code would ask about in a
-terminal comes to agentroom as a `can_use_tool` request. agentroom sends the question to the chat and waits for
+wrongnumber starts Claude with `--permission-prompt-tool stdio`, so anything Claude Code would ask about in a
+terminal comes to wrongnumber as a `can_use_tool` request. wrongnumber sends the question to the chat and waits for
 your reply. Your permission rules in Claude Code's settings still decide what needs asking in the first place.
 
 `always` answers yes to every later request in that chat until it is restarted or goes to sleep.
@@ -36,9 +36,9 @@ hundred megabytes of memory, which is why `max_running` exists.
 
 ## Notifications
 
-`agentroom run` listens on a random port on 127.0.0.1, protected by a random token stored in the private
-`state.json`. `agentroom notify` reads both and posts the message. Sessions get the variable `AGENTROOM_CHAT` set
-to their own room, so `agentroom notify` run by Claude goes into its own chat by default. With `--wake`, the text
+`wrongnumber run` listens on a random port on 127.0.0.1, protected by a random token stored in the private
+`state.json`. `wrongnumber notify` reads both and posts the message. Sessions get the variable `WRONGNUMBER_CHAT` set
+to their own room, so `wrongnumber notify` run by Claude goes into its own chat by default. With `--wake`, the text
 is also sent to Claude as a message starting with `[notification]`.
 
 ## Code map

@@ -1,10 +1,10 @@
-# Setting up agentroom
+# Setting up wrongnumber
 
-agentroom needs three things:
+wrongnumber needs three things:
 
 1. a Matrix server with two accounts: yours and the bot's
 2. a Matrix app on your phone (Element works well)
-3. `agentroom run` running on the computer where Claude Code is installed
+3. `wrongnumber run` running on the computer where Claude Code is installed
 
 Any Matrix server works. The steps below run a small private one on the same computer, reachable only from your
 own devices over Tailscale. Nothing goes through anyone else's server.
@@ -75,12 +75,12 @@ room, which continuwuity opens for you:
 Then turn registration off: set `allow_registration = false` in the config and run
 `systemctl --user restart continuwuity`.
 
-## 3. agentroom
+## 3. wrongnumber
 
 Install it (see the README), then:
 
 ```
-agentroom setup
+wrongnumber setup
 ```
 
 It asks for the server address, the bot's ID (`@claude:your-pc.your-tailnet.ts.net`), your ID, the folder new
@@ -90,22 +90,22 @@ invite in Element.
 Try it in the foreground first:
 
 ```
-agentroom run
+wrongnumber run
 ```
 
 Send `help` in the lobby, then `new test`, and say hello in the new chat.
 
 ### Run it in the background (Linux)
 
-Save as `~/.config/systemd/user/agentroom.service`:
+Save as `~/.config/systemd/user/wrongnumber.service`:
 
 ```ini
 [Unit]
-Description=agentroom
+Description=wrongnumber
 After=network-online.target continuwuity.service
 
 [Service]
-ExecStart=%h/.local/bin/agentroom run
+ExecStart=%h/.local/bin/wrongnumber run
 Restart=on-failure
 RestartSec=10
 
@@ -115,8 +115,8 @@ WantedBy=default.target
 
 ```
 systemctl --user daemon-reload
-systemctl --user enable --now agentroom
-journalctl --user -u agentroom -f      # the log
+systemctl --user enable --now wrongnumber
+journalctl --user -u wrongnumber -f      # the log
 ```
 
 If `claude` isn't found from the service, set `claude_command` to its full path (`command -v claude`) in the
@@ -124,7 +124,7 @@ config file.
 
 ### Run it in the background (Windows)
 
-Use Task Scheduler: a task that runs `agentroom run` "At log on", with "Restart if the task fails" turned on.
+Use Task Scheduler: a task that runs `wrongnumber run` "At log on", with "Restart if the task fails" turned on.
 
 ## Phone notifications
 

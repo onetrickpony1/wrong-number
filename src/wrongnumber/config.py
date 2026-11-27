@@ -15,11 +15,11 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
-APP = "agentroom"
+APP = "wrongnumber"
 
 
 def config_dir() -> Path:
-    override = os.environ.get("AGENTROOM_HOME")
+    override = os.environ.get("WRONGNUMBER_HOME")
     if override:
         return Path(override)
     if sys.platform == "win32":
@@ -75,7 +75,7 @@ def load_config(path: Path | None = None) -> Config:
 def save_config(cfg: Config, path: Path | None = None) -> Path:
     path = path or config_dir() / "config.toml"
     path.parent.mkdir(parents=True, exist_ok=True)
-    lines = ["# agentroom settings. See docs/CONFIGURATION.md.", ""]
+    lines = ["# wrongnumber settings. See docs/CONFIGURATION.md.", ""]
     for f in fields(Config):
         if f.name == "extra":
             continue

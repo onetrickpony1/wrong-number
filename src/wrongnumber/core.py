@@ -22,7 +22,7 @@ from .session import ClaudeSession, Decision, Handlers
 
 log = logging.getLogger(__name__)
 
-LOBBY_HELP = """**agentroom lobby.** Each chat with me is its own Claude session on this computer.
+LOBBY_HELP = """**wrongnumber lobby.** Each chat with me is its own Claude session on this computer.
 
 - `new NAME` opens a new chat. Add `in FOLDER` to start in that folder, like `new site fixes in ~/Apps/site`.
 - `resume SESSION-ID [NAME]` opens a chat on a session you started in a terminal.
@@ -354,7 +354,7 @@ class Bridge:
             permission_mode=self.cfg.permission_mode,
             model=self.cfg.model,
             extra_args=self.cfg.extra_args,
-            env={"AGENTROOM_CHAT": room},
+            env={"WRONGNUMBER_CHAT": room},
         )
 
     async def _ask(self, live: Live, prompt: str) -> str:

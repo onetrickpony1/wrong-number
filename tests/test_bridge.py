@@ -1,6 +1,6 @@
 import asyncio
 
-from agentroom.config import Chat
+from wrongnumber.config import Chat
 
 OWNER = "@me:test"
 
@@ -166,7 +166,7 @@ def test_list_and_close_from_lobby(make_bridge):
 
 def test_resume_finds_session_folder(make_bridge, tmp_path, monkeypatch):
     import json
-    from agentroom import core
+    from wrongnumber import core
 
     proj = tmp_path / "projects" / "-x"
     proj.mkdir(parents=True)

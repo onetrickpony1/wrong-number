@@ -21,11 +21,11 @@ from typing import Any, Awaitable, Callable
 log = logging.getLogger(__name__)
 
 SYSTEM_NOTE = (
-    "You are being used through agentroom, a chat bridge: the user reads your replies "
+    "You are being used through wrongnumber, a chat bridge: the user reads your replies "
     "in a chat app, often on a phone, so keep replies short and readable there. "
     "This session runs on the user's computer with the same tools as a terminal session. "
     "To message the user later, for example when a background job or a pull request is ready, "
-    'run `agentroom notify "text"` in a shell: it posts into this chat. '
+    'run `wrongnumber notify "text"` in a shell: it posts into this chat. '
     'Add --wake to also hand the text to you as a new message, so you can act on it.'
 )
 
@@ -276,7 +276,7 @@ class ClaudeSession:
             decision = Decision(False, "The chat was closed.")
         except Exception as exc:
             log.exception("permission handler failed")
-            decision = Decision(False, f"agentroom could not ask the user: {exc}")
+            decision = Decision(False, f"wrongnumber could not ask the user: {exc}")
         if decision.allow:
             body = {"behavior": "allow", "updatedInput": decision.updated_input or tool_input}
         else:

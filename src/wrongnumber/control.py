@@ -1,4 +1,4 @@
-"""The local control port used by ``agentroom notify``.
+"""The local control port used by ``wrongnumber notify``.
 
 The bridge listens on 127.0.0.1 only, on a random port, and every request
 needs the token kept in the private state file. Nothing here is reachable
@@ -61,7 +61,7 @@ async def start_control(bridge: "Bridge", state: State):
 
 def _request(state: State, path: str, body: dict | None = None):
     if not state.control_port or not state.control_token:
-        raise ConnectionError("agentroom isn't running (start it with: agentroom run)")
+        raise ConnectionError("wrongnumber isn't running (start it with: wrongnumber run)")
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(
         f"http://127.0.0.1:{state.control_port}{path}",
@@ -79,7 +79,7 @@ def _request(state: State, path: str, body: dict | None = None):
             detail = str(exc)
         raise RuntimeError(detail) from None
     except urllib.error.URLError:
-        raise ConnectionError("agentroom isn't running (start it with: agentroom run)") from None
+        raise ConnectionError("wrongnumber isn't running (start it with: wrongnumber run)") from None
 
 
 def send_notify(state: State, text: str, chat: str = "", wake: bool = False) -> dict:

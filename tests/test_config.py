@@ -1,4 +1,4 @@
-from agentroom.config import Chat, Config, State, load_config, save_config
+from wrongnumber.config import Chat, Config, State, load_config, save_config
 
 
 def test_config_round_trip_keeps_unknown_keys(tmp_path):

@@ -26,7 +26,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
     from nio import AsyncClient, LoginResponse
 
     cfg = load_config()
-    print("agentroom setup. Press Enter to keep the value in brackets.\n")
+    print("wrongnumber setup. Press Enter to keep the value in brackets.\n")
     cfg.homeserver = (args.homeserver or _ask("Matrix server address (https://...)", cfg.homeserver)).rstrip("/")
     cfg.user_id = args.bot or _ask("Bot account, like @claude:example.org", cfg.user_id)
     cfg.owner = args.owner or _ask("Your own account, like @you:example.org", cfg.owner)
@@ -34,12 +34,12 @@ def cmd_setup(args: argparse.Namespace) -> int:
     if not (cfg.homeserver and cfg.user_id and cfg.owner):
         print("The server, the bot account and your account are all needed.", file=sys.stderr)
         return 2
-    password = os.environ.get("AGENTROOM_PASSWORD") or getpass.getpass(f"Password for {cfg.user_id}: ")
+    password = os.environ.get("WRONGNUMBER_PASSWORD") or getpass.getpass(f"Password for {cfg.user_id}: ")
 
     async def login_and_lobby() -> int:
         client = AsyncClient(cfg.homeserver, cfg.user_id)
         try:
-            resp = await client.login(password, device_name="agentroom")
+            resp = await client.login(password, device_name="wrongnumber")
             if not isinstance(resp, LoginResponse):
                 print(f"Sign-in failed: {getattr(resp, 'message', resp)}", file=sys.stderr)
                 return 1
@@ -51,7 +51,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
                 from nio import RoomCreateError, RoomPreset
 
                 room = await client.room_create(
-                    name="agentroom",
+                    name="wrongnumber",
                     topic="Open and manage Claude chats here. Send help.",
                     invite=[cfg.owner],
                     is_direct=True,
@@ -69,14 +69,14 @@ def cmd_setup(args: argparse.Namespace) -> int:
 
     code = asyncio.run(login_and_lobby())
     if code == 0:
-        print("\nNext: agentroom run   (or install the background service: see docs/SETUP.md)")
+        print("\nNext: wrongnumber run   (or install the background service: see docs/SETUP.md)")
     return code
 
 
 def cmd_run(args: argparse.Namespace) -> int:
     cfg = load_config()
     if not (cfg.homeserver and cfg.access_token and cfg.owner):
-        print("Not set up yet. Run: agentroom setup", file=sys.stderr)
+        print("Not set up yet. Run: wrongnumber setup", file=sys.stderr)
         return 2
     if not shutil.which(cfg.claude_command) and not Path(cfg.claude_command).exists():
         print(f"Can't find the Claude command {cfg.claude_command!r}. Set claude_command in {config_dir() / 'config.toml'}", file=sys.stderr)
@@ -117,7 +117,7 @@ async def _run(cfg: Config) -> None:
 
     tasks = [asyncio.create_task(transport.run(bridge)), asyncio.create_task(reaper())]
     waiter = asyncio.create_task(stop.wait())
-    logging.info("agentroom %s running as %s for %s", __version__, cfg.user_id, cfg.owner)
+    logging.info("wrongnumber %s running as %s for %s", __version__, cfg.user_id, cfg.owner)
     try:
         done, _ = await asyncio.wait([waiter, *tasks], return_when=asyncio.FIRST_COMPLETED)
         for t in done:
@@ -141,11 +141,11 @@ def cmd_notify(args: argparse.Namespace) -> int:
     if not text.strip():
         print("Nothing to send.", file=sys.stderr)
         return 2
-    chat = args.chat if args.chat is not None else os.environ.get("AGENTROOM_CHAT", "")
+    chat = args.chat if args.chat is not None else os.environ.get("WRONGNUMBER_CHAT", "")
     try:
         send_notify(State(), text.strip(), chat=chat, wake=args.wake)
     except (ConnectionError, RuntimeError) as exc:
-        print(f"agentroom notify: {exc}", file=sys.stderr)
+        print(f"wrongnumber notify: {exc}", file=sys.stderr)
         return 1
     return 0
 
@@ -158,8 +158,8 @@ def cmd_chats(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="agentroom", description="Talk to Claude Code sessions on this computer through Matrix chats.")
-    p.add_argument("--version", action="version", version=f"agentroom {__version__}")
+    p = argparse.ArgumentParser(prog="wrongnumber", description="Talk to Claude Code sessions on this computer through Matrix chats.")
+    p.add_argument("--version", action="version", version=f"wrongnumber {__version__}")
     sub = p.add_subparsers(dest="command")
 
     s = sub.add_parser("setup", help="sign the bot in and create the lobby chat")
