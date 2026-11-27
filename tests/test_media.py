@@ -69,7 +69,7 @@ def test_voice_is_transcribed_shown_and_sent(make_bridge, tmp_path):
         room = "!room1:test"
         clip = tmp_path / "v.ogg"
         clip.write_bytes(b"OggS")
-        await b.on_media(room, OWNER, "audio", str(clip), "v.ogg", "audio/ogg")
+        await b.on_media(room, OWNER, "voice", str(clip), "v.ogg", "audio/ogg")
         assert "🎤 check the build please" in t.texts(room)
         await t.wait_for(lambda: any("echo:[Voice message" in x and "check the build please" in x for x in t.texts(room)))
         await b.shutdown()
@@ -86,7 +86,7 @@ def test_voice_can_answer_a_question(make_bridge, tmp_path):
         await t.wait_for(lambda: any("Allow Bash?" in x for x in t.texts(room)))
         clip = tmp_path / "v.ogg"
         clip.write_bytes(b"OggS")
-        await b.on_media(room, OWNER, "audio", str(clip), "v.ogg", "audio/ogg")
+        await b.on_media(room, OWNER, "voice", str(clip), "v.ogg", "audio/ogg")
         await t.wait_for(lambda: "allow:" in t.texts(room))
         await b.shutdown()
     run(go())
@@ -98,7 +98,7 @@ def test_voice_without_the_extra_says_how_to_turn_it_on(make_bridge, tmp_path):
         await b.on_message(s.lobby, OWNER, "new novoice")
         clip = tmp_path / "v.ogg"
         clip.write_bytes(b"OggS")
-        await b.on_media("!room1:test", OWNER, "audio", str(clip), "v.ogg", "audio/ogg")
+        await b.on_media("!room1:test", OWNER, "voice", str(clip), "v.ogg", "audio/ogg")
         assert any("voice extra" in x for x in t.texts("!room1:test"))
     run(go())
 

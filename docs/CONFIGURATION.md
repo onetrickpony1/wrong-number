@@ -25,7 +25,8 @@ restart wrongnumber.
 | `voice_model` | `small.en` | speech model for voice messages. `base.en` is faster and smaller, `medium.en` more accurate |
 | `voice_language` | `en` | language of voice messages. Empty means detect it |
 | `files_dir` | `files` in the config folder | where files you send are saved, in one folder per chat |
-| `max_file_mb` | `100` | largest file you can send in |
+| `max_file_mb` | `100` | largest file you can send in, or `wrongnumber send` out |
+| `files_keep_days` | `30` | saved and generated files older than this are deleted. `0` keeps them |
 | `voice_replies` | `true` | answer voice messages with a voice message as well as text |
 | `tts_voice` | `en_GB-jenny_dioco-medium` | voice for spoken replies, any [Piper voice](https://huggingface.co/rhasspy/piper-voices) name, like `en_US-lessac-medium` |
 | `announce_online` | `true` | say in the lobby when wrongnumber starts, and when the computer wakes from sleep |

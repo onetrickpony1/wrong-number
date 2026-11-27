@@ -43,8 +43,17 @@ out({"type": "system", "subtype": "init", "session_id": sid})
 for line in sys.stdin:
     msg = json.loads(line)
     if msg.get("type") == "control_request":
-        if msg["request"]["subtype"] == "interrupt":
+        sub = msg["request"]["subtype"]
+        if sub == "interrupt":
             out({"type": "control_response", "response": {"subtype": "success", "request_id": msg["request_id"]}})
+        elif sub == "set_model":
+            model = msg["request"]["model"]
+            if model == "bogus":
+                out({"type": "control_response", "response": {"subtype": "error", "request_id": msg["request_id"], "error": "unknown model bogus"}})
+            else:
+                out({"type": "control_response", "response": {"subtype": "success", "request_id": msg["request_id"], "response": {"model": "claude-" + model}}})
+        elif sub == "set_permission_mode":
+            out({"type": "control_response", "response": {"subtype": "success", "request_id": msg["request_id"], "response": {"mode": msg["request"]["mode"]}}})
         continue
     if msg.get("type") != "user":
         continue
@@ -85,6 +94,13 @@ for line in sys.stdin:
         out({"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": {"five_hour": {"utilization": 0.43, "resetsAt": 1795811400, "status": "allowed"}}}})
     elif body == "bigedit":
         r = control({"subtype": "can_use_tool", "tool_name": "Edit", "input": {"file_path": "/x/app.py", "old_string": "a\n", "new_string": "line\n" * 600}})
+        text(f"{r['behavior']}:")
+    elif body == "planexit":
+        r = control({"subtype": "can_use_tool", "tool_name": "ExitPlanMode", "input": {"plan": "do it"}})
+        out({"type": "system", "subtype": "status", "permissionMode": "default"})
+        text(f"{r['behavior']}:")
+    elif body.startswith("write "):
+        r = control({"subtype": "can_use_tool", "tool_name": "Write", "input": {"file_path": body[6:], "content": "NEW CONTENT"}})
         text(f"{r['behavior']}:")
     elif body == "big":
         text("ħ" * 30000)

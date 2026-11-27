@@ -54,6 +54,8 @@ async def start_control(bridge: "Bridge", state: State):
             room = await bridge.send_file(str(body.get("chat") or ""), path, str(body.get("caption") or ""))
         except (LookupError, FileNotFoundError) as exc:
             return web.json_response({"error": str(exc)}, status=404)
+        except PermissionError as exc:
+            return web.json_response({"error": str(exc)}, status=403)
         except RuntimeError as exc:
             return web.json_response({"error": str(exc)}, status=502)
         return web.json_response({"ok": True, "room": room})

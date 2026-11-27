@@ -39,7 +39,9 @@ without a restart. Both are saved per chat and used when the chat starts again. 
 
 Questions come with ready-made reactions: 👍 and 👎 on permission prompts, and number reactions on
 multiple-choice questions. Tapping one answers, as does typing. For an edit too long to read in the prompt, the
-whole change is attached as a `.diff` file just before it.
+whole change is attached as a `.diff` file just before it. A Write prompt says whether it replaces an existing
+file and how big it is, but never shows that file's current contents: those would reach the chat before you had
+approved anything.
 
 wrongnumber starts Claude with `--permission-prompt-tool stdio`, so anything Claude Code would ask about in a
 terminal comes to wrongnumber as a `can_use_tool` request. wrongnumber sends the question to the chat and waits for
@@ -82,11 +84,19 @@ Files you send are downloaded into `files/<chat name>/` in the config folder (se
 - **Photos** (JPEG, PNG, GIF, WebP up to 3.5 MB) go to Claude as images, with the saved path and your caption.
   Bigger images go as a path, and Claude opens them with its Read tool.
 - **Other files** go to Claude as a note with the saved path, name, size and type.
-- **Voice messages** are transcribed with faster-whisper on this computer. The text is posted back to you
+- **Audio files** that aren't voice messages (an mp3 you attach) go to Claude as files, not transcribed.
+- **Voice messages** (recorded in the app) are transcribed with faster-whisper on this computer. The text is posted back to you
   (`🎤 ...`) and sent to Claude. If a question is waiting, the transcript answers it, so you can say "yes".
   The speech model loads on the first voice message and unloads after 10 quiet minutes.
 - **Spoken replies.** When a turn was started by a voice message, its reply is also read out with Piper
   (`tts_voice`) and sent back as a voice message. Code blocks and links are left out of the spoken version.
+
+Files are downloaded in the chat's turn, so a photo and the text you type after it reach Claude in that order.
+Saved names include part of the message ID, so two files with the same name never overwrite each other. Files
+older than `files_keep_days` are deleted once an hour.
+
+`wrongnumber send` refuses wrongnumber's own settings files (they hold the bot's sign-in) and anything over
+`max_file_mb`.
 
 `wrongnumber send FILE` uploads a file and posts it into the chat: images, audio and video as their own message
 types, so they show inline, and anything else as a file.

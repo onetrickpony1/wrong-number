@@ -265,29 +265,37 @@ class MatrixTransport:
         name = content.get("filename") or event.body or "file"
         caption = event.body if content.get("filename") and event.body != content.get("filename") else ""
         kind = {RoomMessageImage: "image", RoomMessageAudio: "audio", RoomMessageVideo: "video"}.get(type(event), "file")
+        if kind == "audio" and ("org.matrix.msc3245.voice" in content or "org.matrix.msc3245.voice.v2" in content):
+            kind = "voice"  # recorded in the app; other audio files go to Claude as files
         limit = self.cfg.max_file_mb * 1024 * 1024
         if info.get("size") and info["size"] > limit:
             await self.send(room.room_id, f"That file is over the {self.cfg.max_file_mb} MB limit (max_file_mb in the settings).", notice=True)
             return
-        chat = self.state.chats.get(room.room_id)
-        folder = self.cfg.files / _safe(chat.name if chat else room.room_id)
-        folder.mkdir(parents=True, exist_ok=True)
-        stamp = datetime.now().strftime("%Y-%m-%d %H%M%S")
-        path = folder / f"{stamp} {_safe(name)}"
-        if not path.suffix:
-            ext = mimetypes.guess_extension(info.get("mimetype") or "") or ""
-            path = path.with_name(path.name + ext)
-        resp = await self.client.download(mxc=event.url)
-        body = getattr(resp, "body", None)
-        if not isinstance(body, (bytes, bytearray)):
-            await self.send(room.room_id, f"I couldn't download that file: {getattr(resp, 'message', resp)}", notice=True)
-            return
-        if len(body) > limit:
-            await self.send(room.room_id, f"That file is over the {self.cfg.max_file_mb} MB limit.", notice=True)
-            return
-        path.write_bytes(body)
-        mime = info.get("mimetype") or getattr(resp, "content_type", "") or mimetypes.guess_type(path.name)[0] or ""
-        await self.bridge.on_media(room.room_id, event.sender, kind, str(path), name, mime, caption)
+        url, event_id = event.url, event.event_id
+
+        async def fetch(chat_name: str) -> str:
+            """Download into the chat's folder. Called by the bridge in the room's order."""
+            resp = await self.client.download(mxc=url)
+            body = getattr(resp, "body", None)
+            if not isinstance(body, (bytes, bytearray)):
+                raise RuntimeError(str(getattr(resp, "message", resp)))
+            if len(body) > limit:
+                raise RuntimeError(f"it is over the {self.cfg.max_file_mb} MB limit")
+            folder = self.cfg.files / _safe(chat_name)
+            folder.mkdir(parents=True, exist_ok=True)
+            stem = f"{datetime.now():%Y-%m-%d %H%M%S} {event_id[-6:].strip('$')} "
+            filename = _safe(name, 200 - len(stem.encode()))
+            if not Path(filename).suffix:
+                filename += mimetypes.guess_extension(info.get("mimetype") or "") or ""
+            path = folder / (stem + filename)
+            # O_EXCL: never overwrite an earlier file, even with the same name in the same second
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(body)
+            return str(path)
+
+        mime = info.get("mimetype") or mimetypes.guess_type(name)[0] or ""
+        await self.bridge.on_media(room.room_id, event.sender, kind, fetch, name, mime, caption)
 
     async def _on_invite(self, room: MatrixRoom, event: InviteMemberEvent) -> None:
         if event.state_key != self.cfg.user_id or event.membership != "invite":
@@ -317,7 +325,8 @@ class MatrixTransport:
             await self.bridge.on_owner_left(room.room_id)
 
     async def _on_name(self, room: MatrixRoom, event: RoomNameEvent) -> None:
-        await self.bridge.on_room_renamed(room.room_id, event.name)
+        if event.sender in (self.cfg.owner, self.cfg.user_id):
+            await self.bridge.on_room_renamed(room.room_id, event.name)
 
     async def _on_encrypted(self, room: MatrixRoom, event) -> None:
         await self.bridge.on_encrypted(room.room_id, event.sender)
@@ -344,10 +353,16 @@ def _halve(text: str) -> tuple[str, str]:
     return first, second or " "
 
 
-def _safe(name: str) -> str:
-    """A file or folder name that is safe on every OS."""
+def _safe(name: str, max_bytes: int = 120) -> str:
+    """A file or folder name that is safe on every OS, cut to fit in max_bytes of UTF-8."""
     name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip(" .")
-    return name[:120] or "file"
+    if len(name.encode()) > max_bytes:
+        suffix = Path(name).suffix if len(Path(name).suffix) <= 10 else ""
+        stem = name[: len(name) - len(suffix)]
+        while stem and len((stem + suffix).encode()) > max_bytes:
+            stem = stem[:-1]
+        name = stem.rstrip(" .") + suffix
+    return name or "file"
 
 
 def _image_size(path: Path) -> tuple[int, int] | None:

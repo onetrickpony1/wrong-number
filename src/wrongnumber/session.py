@@ -161,6 +161,7 @@ class ClaudeSession:
         self._write_lock = asyncio.Lock()
         self._tasks: set[asyncio.Task] = set()
         self._asks: dict[str, asyncio.Task] = {}
+        self._controls: dict[str, asyncio.Future] = {}  # our control requests waiting for an answer
         # Messages sent minus results received. The CLI answers queued messages
         # one turn each (checked with a real run), so busy ends at zero.
         self._pending = 0
@@ -206,20 +207,27 @@ class ClaudeSession:
         await self._set_busy(True)
         await self._write(user_message(text))
 
-    async def set_model(self, model: str) -> None:
-        """Switch model for the rest of the session (no restart)."""
+    async def set_model(self, model: str) -> dict[str, Any]:
+        """Switch model for the rest of the session (no restart). Raises ValueError if the CLI refuses."""
+        answer = await self._control({"subtype": "set_model", "model": model}) if self.running else {}
         self.model = model
-        if self.running:
-            await self._control({"subtype": "set_model", "model": model})
+        return answer
 
-    async def set_mode(self, mode: str) -> None:
-        """Switch permission mode for the rest of the session (no restart)."""
+    async def set_mode(self, mode: str) -> dict[str, Any]:
+        """Switch permission mode for the rest of the session (no restart). Raises ValueError if the CLI refuses."""
+        answer = await self._control({"subtype": "set_permission_mode", "mode": mode}) if self.running else {}
         self.permission_mode = mode
-        if self.running:
-            await self._control({"subtype": "set_permission_mode", "mode": mode})
+        return answer
 
-    async def _control(self, request: dict[str, Any]) -> None:
-        await self._write({"type": "control_request", "request_id": str(uuid.uuid4()), "request": request})
+    async def _control(self, request: dict[str, Any], timeout: float = 15) -> dict[str, Any]:
+        rid = str(uuid.uuid4())
+        fut = asyncio.get_running_loop().create_future()
+        self._controls[rid] = fut
+        try:
+            await self._write({"type": "control_request", "request_id": rid, "request": request})
+            return await asyncio.wait_for(fut, timeout)
+        finally:
+            self._controls.pop(rid, None)
 
     async def interrupt(self) -> None:
         if self.running:
@@ -306,9 +314,13 @@ class ClaudeSession:
             code = await self.proc.wait()
             for task in list(self._asks.values()):
                 task.cancel()
+            for fut in self._controls.values():
+                if not fut.done():
+                    fut.set_exception(BrokenPipeError("the Claude process has stopped"))
             try:
-                await self._set_busy(False)
+                # ended first, so a crash is reported as a crash and not as a finished turn
                 await self.h.ended(code, "\n".join(self._stderr_tail[-5:]))
+                await self._set_busy(False)
             except Exception:
                 log.exception("ended handler failed")
 
@@ -342,6 +354,14 @@ class ClaudeSession:
                 task.add_done_callback(lambda _t, rid=rid: self._asks.pop(rid, None))
             else:
                 await self._reply_control(rid, {"subtype": "error", "error": "unsupported"})
+        elif kind == "control_response":
+            response = event.get("response") or {}
+            fut = self._controls.get(response.get("request_id", ""))
+            if fut and not fut.done():
+                if response.get("subtype") == "error":
+                    fut.set_exception(ValueError(response.get("error") or "refused"))
+                else:
+                    fut.set_result(response.get("response") or {})
         elif kind == "control_cancel_request":
             task = self._asks.pop(event.get("request_id", ""), None)
             if task:

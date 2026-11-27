@@ -64,7 +64,7 @@ class Activity:
     def new_segment(self) -> None:
         """Claude wrote text: the next steps start a new progress message below it."""
         self.lines = []
-        self.segment_agents = [a for a in self.segment_agents if self.agents[a].running]
+        self.segment_agents = [a for a in self.segment_agents if a in self.agents and self.agents[a].running]
         self.dropped = 0
 
     # feeding
@@ -143,6 +143,8 @@ class Activity:
         if len(self.order) > 50:  # keep the list bounded
             old = self.order.pop(0)
             self.agents.pop(old, None)
+            if old in self.segment_agents:
+                self.segment_agents.remove(old)
 
     def _add_line(self, line: str) -> None:
         self.lines.append(line)
@@ -155,12 +157,15 @@ class Activity:
     def has_progress(self) -> bool:
         return bool(self.lines or self.segment_agents)
 
-    def render(self, done: bool = False) -> str:
+    def render(self, done: bool = False, segment_end: bool = False) -> str:
+        """The progress text. segment_end: the steps so far, without a status line."""
         out = []
         if self.dropped:
             out.append(f"… {self.dropped} earlier step{'s' if self.dropped != 1 else ''}")
         out += self.lines
         out += [self.agents[a].line() for a in self.segment_agents if a in self.agents]
+        if segment_end:
+            return "\n".join(out)
         if done:
             out.append(f"✓ Done in {_duration(time.monotonic() - self.turn_started)}, {self.turn_tools} step{'s' if self.turn_tools != 1 else ''}")
         else:

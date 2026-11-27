@@ -80,6 +80,7 @@ class Speaker:
             dst = av.open(str(out), "w", format="ogg")
             stream = dst.add_stream("libopus", rate=48000)
             stream.bit_rate = 32000
+            stream.layout = "mono"
             resampler = av.AudioResampler(format="s16", layout="mono", rate=48000)
             for frame in src.decode(audio=0):
                 for f in resampler.resample(frame):

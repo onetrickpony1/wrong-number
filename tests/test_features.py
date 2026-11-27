@@ -147,7 +147,7 @@ def test_voice_message_gets_a_spoken_reply(make_bridge, tmp_path):
         room = await chat(b, s)
         clip = tmp_path / "v.ogg"
         clip.write_bytes(b"OggS")
-        await b.on_media(room, OWNER, "audio", str(clip), "v.ogg", "audio/ogg")
+        await b.on_media(room, OWNER, "voice", str(clip), "v.ogg", "audio/ogg")
         await t.wait_for(lambda: bool(t.files))
         assert b.speaker.said and "how is it going" in b.speaker.said[0]
         assert t.files[0][1].endswith("reply.ogg")

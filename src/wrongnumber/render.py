@@ -58,15 +58,17 @@ def tool_summary(name: str, tool_input: dict[str, Any], limit: int = 200) -> str
     return name
 
 
-def permission_prompt(name: str, tool_input: dict[str, Any]) -> str:
+def permission_prompt(name: str, tool_input: dict[str, Any], diff: str | None = None) -> str:
     if name == "Bash":
         detail = code_block(_short(tool_input.get("command", ""), 3000, note=True))
         why = tool_input.get("description")
         head = f"**Allow Bash?** {why}" if why else "**Allow Bash?**"
     elif name in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
         head = f"**Allow {name}?** `{tool_input.get('file_path') or tool_input.get('notebook_path', '')}`"
-        body = edit_diff(name, tool_input)
+        body = diff if diff is not None else edit_diff(name, tool_input)
         detail = code_block(_short(body, 1500, note=True)) if body else ""
+        if name == "Write":
+            detail = (overwrite_note(tool_input.get("file_path", "")) + "\n\n" + detail).strip()
     elif name == "ExitPlanMode":
         head = "**Ready to start on this plan?**"
         detail = _short(tool_input.get("plan", ""), 6000, note=True)
@@ -83,8 +85,30 @@ NO = {"n", "no", "deny", "nope", "stop", "cancel", "👎"}
 ALWAYS = {"always", "yes always", "allow all", "yes all"}
 
 
+MAX_DIFF_INPUT = 200_000  # characters; bigger edits are shown by size, not diffed
+
+
+def overwrite_note(path: str) -> str:
+    """Says whether a Write replaces a file. Never reads the file: its contents
+    would otherwise reach the chat before the owner approved anything."""
+    import os
+    import stat
+
+    try:
+        st = os.stat(path)
+    except OSError:
+        return "Creates a new file."
+    if stat.S_ISREG(st.st_mode):
+        return f"Replaces an existing file of {st.st_size:,} bytes. The new content:"
+    return "The path exists and is not a regular file."
+
+
 def edit_diff(name: str, tool_input: dict[str, Any]) -> str:
-    """The change an edit tool wants to make, as a unified diff (or the new content)."""
+    """The change an edit tool wants to make, as a unified diff (or the new content).
+
+    Built only from the tool input. No file is read. Can be slow for big edits,
+    so the bridge runs it in a thread.
+    """
     import difflib
     from pathlib import Path
 
@@ -95,14 +119,11 @@ def edit_diff(name: str, tool_input: dict[str, Any]) -> str:
     elif name == "MultiEdit":
         pairs = [(e.get("old_string", ""), e.get("new_string", "")) for e in tool_input.get("edits") or []]
     elif name == "Write":
-        new = tool_input.get("content", "")
-        try:
-            old = Path(path).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            return new
-        pairs = [(old, new)]
+        return tool_input.get("content", "")
     else:
         return tool_input.get("new_source") or json.dumps(tool_input, ensure_ascii=False)
+    if sum(len(a) + len(b) for a, b in pairs) > MAX_DIFF_INPUT:
+        return "\n".join(f"Replaces {len(a):,} characters with {len(b):,} characters." for a, b in pairs)
     out: list[str] = []
     for old, new in pairs:
         out += difflib.unified_diff(old.splitlines(keepends=True), new.splitlines(keepends=True),
@@ -112,6 +133,10 @@ def edit_diff(name: str, tool_input: dict[str, Any]) -> str:
 
 REACTION_ANSWERS = {"👍": "yes", "✅": "yes", "👌": "yes", "👎": "no", "❌": "no", "🛑": "no"}
 NUMBER_EMOJI = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣"]
+
+
+def same_emoji(a: str, b: str) -> bool:
+    return a.replace("\ufe0f", "") == b.replace("\ufe0f", "")
 
 
 def reaction_answer(key: str) -> str | None:

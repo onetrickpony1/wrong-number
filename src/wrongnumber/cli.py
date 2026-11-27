@@ -139,6 +139,7 @@ async def _run(cfg: Config) -> None:
     async def reaper() -> None:
         await bridge.announce("wrongnumber is online.")
         last = _time.time()
+        last_prune = -1.0
         while True:
             await asyncio.sleep(60)
             now = _time.time()
@@ -147,6 +148,9 @@ async def _run(cfg: Config) -> None:
                     await bridge.announce("Back online: the computer was asleep.")
                 last = now
                 await bridge.reap_idle()
+                if now // 3600 != last_prune:
+                    last_prune = now // 3600
+                    await asyncio.to_thread(bridge.prune_files)
                 for model in (transcriber, speaker):
                     if model:
                         model.unload_if_idle()

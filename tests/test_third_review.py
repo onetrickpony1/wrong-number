@@ -1,0 +1,240 @@
+"""Cases from the third code review."""
+import asyncio
+import os
+import time
+from pathlib import Path
+
+import pytest
+
+from wrongnumber.activity import Activity
+from wrongnumber.matrix import _safe
+
+OWNER = "@me:test"
+PNG = bytes.fromhex("89504e470d0a1a0a") + b"\0" * 40
+JPEG = b"\xff\xd8\xff\xe0" + b"\0" * 40
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+async def chat(b, s, name="c"):
+    await b.on_message(s.lobby, OWNER, f"new {name}")
+    return "!room1:test"
+
+
+def test_write_prompt_never_shows_the_old_file(make_bridge, tmp_path):
+    secret = tmp_path / ".env"
+    secret.write_text("AWS_SECRET=abc123\n")
+
+    async def go():
+        b, t, s = make_bridge()
+        room = await chat(b, s)
+        await b.on_message(room, OWNER, f"write {secret}")
+        await t.wait_for(lambda: any("Allow Write?" in x for x in t.texts(room)))
+        prompt = [x for x in t.texts(room) if "Allow Write?" in x][0]
+        assert "abc123" not in prompt and "NEW CONTENT" in prompt and "Replaces an existing file" in prompt
+        assert all("abc123" not in Path(f).read_text() for _, f, _ in t.files)
+        await b.on_message(room, OWNER, "no")
+        await b.shutdown()
+    run(go())
+
+
+def test_photo_then_text_reach_claude_in_order(make_bridge, tmp_path):
+    async def go():
+        b, t, s = make_bridge()
+        room = await chat(b, s)
+
+        async def slow_fetch(name):
+            await asyncio.sleep(0.5)
+            p = tmp_path / "a.png"
+            p.write_bytes(PNG)
+            return str(p)
+
+        await asyncio.gather(
+            b.on_media(room, OWNER, "image", slow_fetch, "a.png", "image/png"),
+            b.on_message(room, OWNER, "what is in it?"),
+        )
+        await t.wait_for(lambda: "echo:what is in it?" in t.texts(room))
+        replies = [x for x in t.texts(room) if x.startswith(("blocks:", "echo:"))]
+        assert replies[0].startswith("blocks:image") and replies[1] == "echo:what is in it?"
+        await b.shutdown()
+    run(go())
+
+
+def test_nothing_is_downloaded_for_the_lobby(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        called = []
+
+        async def fetch(name):
+            called.append(name)
+            return "/nope"
+
+        await b.on_media(s.lobby, OWNER, "file", fetch, "x", "text/plain")
+        assert not called and "Send files in a chat" in t.texts(s.lobby)[-1]
+    run(go())
+
+
+def test_mislabelled_image_uses_its_real_type(make_bridge, tmp_path):
+    async def go():
+        b, t, s = make_bridge()
+        room = await chat(b, s)
+        f = tmp_path / "photo.png"
+        f.write_bytes(JPEG)
+        sent = []
+        real = b._to_claude
+
+        async def spy(live, content, voice=False):
+            sent.append(content)
+            await real(live, content, voice)
+
+        b._to_claude = spy
+        await b.on_media(room, OWNER, "image", str(f), "photo.png", "image/png")
+        assert sent[0][0]["source"]["media_type"] == "image/jpeg"
+        await b.shutdown()
+    run(go())
+
+
+def test_send_refuses_the_settings_files(make_bridge, home):
+    from wrongnumber.config import config_dir
+
+    async def go():
+        b, t, s = make_bridge()
+        config_dir().mkdir(parents=True, exist_ok=True)
+        cfg_file = config_dir() / "config.toml"
+        cfg_file.write_text("access_token = 'x'")
+        with pytest.raises(PermissionError):
+            await b.send_file("", str(cfg_file))
+    run(go())
+
+
+def test_only_offered_reactions_answer(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        room = await chat(b, s)
+        await b.on_message(room, OWNER, "ask")
+        await t.wait_for(lambda: any("Allow Bash?" in x for x in t.texts(room)))
+        pid = b.live[room].prompt_event
+        await b.on_reaction(room, OWNER, pid, "1️⃣")
+        assert b.live[room].waiting
+        await b.on_reaction(room, OWNER, pid, "👎")
+        await t.wait_for(lambda: any(x.startswith("deny:") for x in t.texts(room)))
+        await b.shutdown()
+    run(go())
+
+
+def test_model_switch_failure_is_reported_and_not_saved(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        room = await chat(b, s)
+        await b.on_message(room, OWNER, "hello")
+        await t.wait_for(lambda: "echo:hello" in t.texts(room))
+        await b.on_message(room, OWNER, "!model bogus")
+        assert "didn't switch model: unknown model bogus" in t.texts(room)[-1]
+        assert s.chats[room].model == ""
+        await b.on_message(room, OWNER, "!model opus")
+        assert "`claude-opus`" in t.texts(room)[-1]
+        await b.shutdown()
+    run(go())
+
+
+def test_approved_plan_leaves_plan_mode_for_restarts(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        room = await chat(b, s)
+        await b.on_message(room, OWNER, "!mode plan")
+        await b.on_message(room, OWNER, "planexit")
+        await t.wait_for(lambda: any("Ready to start" in x for x in t.texts(room)))
+        await b.on_message(room, OWNER, "yes")
+        await t.wait_for(lambda: "allow:" in t.texts(room))
+        assert s.chats[room].mode in ("", "default")
+        await b.shutdown()
+    run(go())
+
+
+def test_crash_is_not_reported_as_done(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        room = await chat(b, s)
+        await b.on_message(room, OWNER, "crash")
+        await t.wait_for(lambda: any("exit code 3" in x for x in t.texts(room)))
+        assert not any("✓ Done" in x for x in t.texts(room)) and not any("✓ Done" in e[2] for e in t.edits)
+    run(go())
+
+
+def test_tools_only_turn_still_buzzes(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        room = await chat(b, s)
+        await b.on_message(room, OWNER, "tools")
+        await t.wait_for(lambda: any(r == room and x == "✓ Done." and not n for r, x, n in t.sent))
+        await b.shutdown()
+    run(go())
+
+
+def test_progress_sent_while_text_arrives_is_not_reused():
+    async def go():
+        from conftest import FakeTransport
+        from wrongnumber.config import Chat, Config, State
+        from wrongnumber.core import Bridge, Live
+
+        t = FakeTransport()
+        gate = asyncio.Event()
+        real = t.send
+
+        async def slow(room, text, *, notice=False):
+            if notice and "cmd a" in text:
+                await gate.wait()
+            return await real(room, text, notice=notice)
+
+        t.send = slow
+        b = Bridge(Config(owner=OWNER, show_tools=True), State(Path(os.devnull + ".x") if False else Path("/tmp/wn-test-state.json")), t)
+        live = Live(Chat("!r", "r", "/"))
+
+        class S:
+            busy = True
+        live.session = S()
+        live.activity.feed({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "1", "name": "Bash", "input": {"command": "cmd a"}}]}})
+        b._schedule_progress(live)
+        await asyncio.sleep(0.05)
+        # Claude's text arrives while the first progress message is still being sent
+        async def text():
+            async with live.progress_lock:
+                live.activity.new_segment()
+                live.segment += 1
+                live.progress_event = ""
+        textjob = asyncio.create_task(text())
+        await asyncio.sleep(0.05)
+        gate.set()
+        await textjob
+        await asyncio.sleep(0.05)
+        assert live.progress_event == ""  # the old message is not taken over by the next segment
+    run(go())
+
+
+def test_many_subagents_do_not_break_text():
+    a = Activity()
+    for i in range(55):
+        a.feed({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": f"a{i}", "name": "Agent", "input": {"description": str(i)}}]}})
+    a.new_segment()  # used to raise KeyError
+    assert len(a.order) == 50
+
+
+def test_safe_names_fit_in_bytes():
+    name = "ħ" * 200 + ".png"
+    out = _safe(name, 120)
+    assert len(out.encode()) <= 120 and out.endswith(".png")
+
+
+def test_old_files_are_pruned(make_bridge, cfg):
+    b, t, s = make_bridge()
+    folder = cfg.files / "c"
+    folder.mkdir(parents=True)
+    old, new = folder / "old.txt", folder / "new.txt"
+    old.write_text("x")
+    new.write_text("y")
+    past = time.time() - 40 * 86400
+    os.utime(old, (past, past))
+    assert b.prune_files() == 1
+    assert not old.exists() and new.exists()

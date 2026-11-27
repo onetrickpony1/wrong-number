@@ -49,6 +49,7 @@ class Config:
     voice_language: str = "en"
     files_dir: str = ""
     max_file_mb: int = 100
+    files_keep_days: int = 30
     voice_replies: bool = True
     tts_voice: str = "en_GB-jenny_dioco-medium"
     announce_online: bool = True
