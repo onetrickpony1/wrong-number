@@ -25,6 +25,8 @@ KOKORO_REPO = "onnx-community/Kokoro-82M-v1.0-ONNX"
 KOKORO_REVISION = "1939ad2a8e416c0acfeecc08a694d14ef25f2231"
 KOKORO_MODEL = "onnx/model_quantized.onnx"  # 8-bit: 92 MB, sounds the same as the full 325 MB model
 MAX_SPOKEN = 1500  # characters; longer replies are cut, and the text is in the chat anyway
+MAX_READ = 20000  # characters of a reply looked at, and of one line, so odd text can't keep the cleaning busy
+MAX_LINE = 2000
 SENTENCE_PAUSE = 0.4  # seconds of silence after each sentence, list item and heading
 PARAGRAPH_PAUSE = 0.8  # and after each paragraph
 PIPER_LENGTH_SCALE = 1.1  # Piper reads at about 165 words a minute by itself, too fast to follow
@@ -217,9 +219,11 @@ def speakable(markdown_text: str) -> str:
         if paragraphs[-1]:
             paragraphs.append([])
 
-    lines = markdown_text.replace("\r\n", "\n").split("\n")
+    cut = len(markdown_text) > MAX_READ or any(len(line) > MAX_LINE for line in markdown_text[:MAX_READ].split("\n"))
+    lines = [line[:MAX_LINE] for line in markdown_text[:MAX_READ].replace("\r\n", "\n").split("\n")]
+    said = 0
     i = 0
-    while i < len(lines):
+    while i < len(lines) and said <= MAX_SPOKEN:
         line = lines[i].strip()
         if line.startswith(("```", "~~~")):
             fence = line[:3]
@@ -253,13 +257,19 @@ def speakable(markdown_text: str) -> str:
             spoken = _sentence(_say_line(line))
             if spoken:
                 paragraphs[-1].append(spoken)
+                said += len(spoken) + 1
             if heading:
                 new_paragraph()
         i += 1
     text = "\n\n".join(" ".join(p) for p in paragraphs if p)
+    if not re.search(r"\w", text):
+        return ""  # nothing but signs
     if len(text) > MAX_SPOKEN:
-        cut = max(text.rfind(". ", 0, MAX_SPOKEN), text.rfind("\n\n", 0, MAX_SPOKEN))
-        text = text[: cut + 1 if cut > MAX_SPOKEN // 2 else MAX_SPOKEN].rstrip() + " The rest is in the chat."
+        end = max(text.rfind(". ", 0, MAX_SPOKEN), text.rfind("\n\n", 0, MAX_SPOKEN))
+        text = text[: end + 1 if end > MAX_SPOKEN // 2 else MAX_SPOKEN].rstrip()
+        cut = True
+    if cut or i < len(lines):
+        text += " The rest is in the chat."
     return text
 
 

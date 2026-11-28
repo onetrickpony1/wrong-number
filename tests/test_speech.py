@@ -170,3 +170,16 @@ def test_non_english_kokoro_voices_use_the_default(monkeypatch, caplog):
     s = Speaker("jf_alpha")
     assert s.engine == "kokoro" and s.voice_name == "bf_alice"
     assert "isn't an English Kokoro voice" in caplog.text
+
+
+def test_odd_long_text_is_cleaned_quickly():
+    import time
+
+    for text in ("*a " * 30000, "~~a " * 30000, "a-@." * 30000, ("_a " * 400 + "\n") * 200, "word " * 100000):
+        start = time.perf_counter()
+        out = speakable(text)
+        assert time.perf_counter() - start < 1 and len(out) < 1600
+
+
+def test_signs_alone_say_nothing():
+    assert speakable("👍") == "" and speakable("...") == "" and speakable("---") == ""

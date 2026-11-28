@@ -1615,7 +1615,7 @@ class Bridge(NotifyControls):
     async def _speak(self, live: Live, text: str) -> None:
         from .speech import speakable
 
-        spoken = speakable(text)
+        spoken = await asyncio.to_thread(speakable, text)  # long replies take a moment to clean
         if not spoken:
             return
         path = self._outgoing(live, "reply.ogg")
