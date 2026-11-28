@@ -20,6 +20,8 @@ PICTURES = [
     ("🐯", "#3d5a80"), ("🦭", "#d4a373"), ("🐮", "#06d6a0"), ("🦘", "#118ab2"), ("🐷", "#6a994e"),
 ]
 
+LOBBY = ("🛎️", "#3d4b59")  # the lobby: a front-desk bell
+
 SIZE = 256
 
 
@@ -28,13 +30,13 @@ def main() -> None:
     font = ImageFont.truetype(font_path, 109)  # the only size this bitmap font has
     out = Path(__file__).resolve().parent.parent / "src" / "wrong_number" / "pictures"
     out.mkdir(exist_ok=True)
-    for n, (emoji, colour) in enumerate(PICTURES, 1):
+    for n, (emoji, colour) in [*enumerate(PICTURES, 1), ("lobby", LOBBY)]:
         glyph = Image.new("RGBA", (160, 160), (0, 0, 0, 0))
         ImageDraw.Draw(glyph).text((80, 80), emoji, font=font, embedded_color=True, anchor="mm")
         glyph = glyph.crop(glyph.getbbox()).resize((150, 150), Image.LANCZOS)
         picture = Image.new("RGB", (SIZE, SIZE), colour)
         picture.paste(glyph, ((SIZE - 150) // 2, (SIZE - 150) // 2), glyph)
-        picture.save(out / f"{n:02}.png", optimize=True)
+        picture.save(out / (f"{n:02}.png" if isinstance(n, int) else f"{n}.png"), optimize=True)
     print(f"{len(PICTURES)} pictures in {out}")
 
 

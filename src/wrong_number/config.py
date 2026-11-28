@@ -220,6 +220,7 @@ class State:
         self.mirrors: dict[str, Mirror] = {}  # by session ID
         self.picture_order: list[int] = []  # the chat pictures in a shuffled order, handed out in turn
         self.picture_next: int = 0
+        self.lobby_look: int = 0  # which version of the lobby's name and picture it has
         self.picture_urls: dict[str, str] = {}  # picture file name -> its mxc:// address once uploaded
         self._extra: dict[str, Any] = {}
         if self.path.exists():
@@ -233,6 +234,7 @@ class State:
         self.control_token = data.pop("control_token", "")
         self.picture_order = [n for n in data.pop("picture_order", []) if isinstance(n, int)]
         self.picture_next = int(data.pop("picture_next", 0) or 0)
+        self.lobby_look = int(data.pop("lobby_look", 0) or 0)
         urls = data.pop("picture_urls", {})
         self.picture_urls = {str(k): str(v) for k, v in urls.items()} if isinstance(urls, dict) else {}
         for raw in data.pop("mirrors", []):
@@ -255,6 +257,7 @@ class State:
             control_token=self.control_token,
             picture_order=self.picture_order,
             picture_next=self.picture_next,
+            lobby_look=self.lobby_look,
             picture_urls=self.picture_urls,
             chats=[vars(c) for c in self.chats.values()],
             mirrors=[vars(m) for m in self.mirrors.values()],

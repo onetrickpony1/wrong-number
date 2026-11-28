@@ -78,8 +78,8 @@ def cmd_setup(args: argparse.Namespace) -> int:
                 from nio import RoomCreateError, RoomPreset
 
                 room = await client.room_create(
-                    name="wrong-number",
-                    topic="Open and manage Claude chats here. Send help.",
+                    name="Lobby",
+                    topic="wrong-number: open and manage Claude chats here. Send help.",
                     invite=[cfg.owner],
                     is_direct=True,
                     preset=RoomPreset.trusted_private_chat,

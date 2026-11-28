@@ -9,7 +9,7 @@ OWNER = "@me:test"
 
 
 def test_there_are_30_pictures():
-    assert sorted(p.name for p in PICTURES.glob("*.png")) == [f"{n:02}.png" for n in range(1, 31)]
+    assert sorted(p.name for p in PICTURES.glob("[0-9][0-9].png")) == [f"{n:02}.png" for n in range(1, 31)]
 
 
 def test_new_chats_get_their_name_and_different_pictures(make_bridge):
@@ -61,7 +61,7 @@ def test_older_chats_and_mirrors_get_pictures_on_start(make_bridge):
         s.mirrors["sid"] = Mirror(session_id="sid", room_id="!mirror:test", name="site", cwd="/")
         b.mirrors = object()
         await b.dress_all()
-        assert {(r, n) for r, n, _ in t.looks} == {("!old:test", "old"), ("!mirror:test", "site")}
+        assert {(r, n) for r, n, _ in t.looks} == {("!old:test", "old"), ("!mirror:test", "site"), ("!lobby:test", "Lobby")}
         assert s.chats["!old:test"].picture and s.mirrors["sid"].picture
         t.looks.clear()
         await b.dress_all()
@@ -90,3 +90,18 @@ def test_picture_state_survives_a_restart(tmp_path):
     again = State(tmp_path / "state.json")
     assert again.picture_order == [3, 1, 2] and again.picture_next == 2
     assert again.picture_urls == {"01.png": "mxc://test/abc"} and again.chats["!r:test"].picture == 7
+
+
+def test_the_lobby_is_called_lobby_with_its_own_picture(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        await b.dress_all()
+        assert t.renamed == [("!lobby:test", "Lobby")]
+        assert t.looks == [("!lobby:test", "Lobby", "lobby.png")]
+        await b.dress_all()
+        assert len(t.renamed) == 1  # once only
+        room = await b._new_chat("a", None)
+        assert s.chats[room].picture  # chats never get the lobby's picture
+        assert t.looks[-1][2] != "lobby.png"
+
+    asyncio.run(go())

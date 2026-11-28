@@ -7,6 +7,7 @@
   order so open chats don't share one, and Claude takes the chat's name inside it, so "typing" shows the chat's
   name instead of the bot's. Renaming a chat renames Claude in it too. Chats from before get theirs on the next
   start. `chat_pictures = false` turns this off.
+- **The lobby is called Lobby** and has its own picture, a front-desk bell, so it isn't mistaken for a chat.
 
 ### Fixes
 - **Mirror chats have the session's own name**, the one you gave it with `/rename` (or else the title Claude gave

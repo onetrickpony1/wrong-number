@@ -77,6 +77,7 @@ class Transport(Protocol):
 
 
 PICTURES = Path(__file__).resolve().parent / "pictures"
+LOBBY_LOOK = 1  # raise to give existing lobbies a new name or picture on the next start
 
 
 def find_session_cwd(session_id: str, projects: Path | None = None) -> str | None:
@@ -573,7 +574,7 @@ class Bridge:
 
     def _pick_picture(self) -> int:
         """The next chat picture: they go round in a shuffled order, skipping ones open chats have."""
-        files = sorted(PICTURES.glob("*.png"))
+        files = sorted(PICTURES.glob("[0-9][0-9].png"))
         count = len(files)
         if not count:
             return 0
@@ -606,7 +607,19 @@ class Bridge:
         self._save()  # keeps the uploaded picture's address
 
     async def dress_all(self) -> None:
-        """Chats from before pictures existed get theirs."""
+        """Chats from before pictures existed get theirs, and the lobby is named Lobby with its bell."""
+        if self.state.lobby and self.cfg.chat_pictures and self.state.lobby_look < LOBBY_LOOK:
+            rename = getattr(self.t, "rename_room", None)
+            set_look = getattr(self.t, "set_look", None)
+            try:
+                if rename is not None:
+                    await rename(self.state.lobby, "Lobby")
+                if set_look is not None:
+                    await set_look(self.state.lobby, "Lobby", PICTURES / "lobby.png")
+                self.state.lobby_look = LOBBY_LOOK
+                self._save()
+            except Exception:
+                log.exception("naming the lobby failed")
         for chat in self.state.open_chats():
             if not chat.picture:
                 await self.dress(chat.room_id, chat.name, chat)
