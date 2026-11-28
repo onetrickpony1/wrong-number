@@ -271,8 +271,10 @@ class SubagentChats:
         if view.finished:
             return
         view.finished = True
-        if view.rec is not None and not view.rec.done:
-            view.rec.done = True  # saved now, so a restart before it is all posted doesn't call it stopped
+        # Saved now, so a restart before it is all posted doesn't call it stopped. Not when wrong-number is
+        # shutting down and stopped it: then the restart says it stopped.
+        if view.rec is not None and not view.rec.done and not (self.closed and view.agent.status == "stopped"):
+            view.rec.done = True
             self.b._save()
         view.close_steps()
         a = view.agent
@@ -294,7 +296,13 @@ class SubagentChats:
 
     # closing
 
-    def _close_room(self, room_id: str, note: str) -> None:
+    def close_room(self, room_id: str, note: str) -> None:
+        """Close one subagent chat: post the note, then leave marked as closed. The room is kept (marked closing)
+        until the bot is out, and leaving is tried again, also after a restart."""
+        rec = self.state.subrooms.get(room_id)
+        if rec is not None and not rec.closing:
+            rec.closing = True
+            self.b._save()
         view = self._view_of_room(room_id)
         if view is not None:
             view.closing = note
@@ -310,26 +318,31 @@ class SubagentChats:
                 self.views.pop(v.agent.tool_use_id, None)
         note = f"Closed with **{render.plain(name, 80)}**."
         for rec in [r for r in self.state.subrooms.values() if r.chat_room == chat_room]:
-            self._close_room(rec.room_id, note)
+            self.close_room(rec.room_id, note)
         self._full.discard(chat_room)
 
-    def close_finished(self, chat_room: str) -> tuple[int, int]:
-        """`!agents close`: close the chat's subagent chats whose subagent finished. Returns (closed, running)."""
-        closed = running = 0
+    def close_finished(self, chat_room: str) -> tuple[int, int, int]:
+        """`!agents close`: close the chat's subagent chats whose subagent finished.
+        Returns (closed, still running, finished but still posting)."""
+        closed = running = posting = 0
         for rec in [r for r in self.state.subrooms.values() if r.chat_room == chat_room]:
             view = self._view_of_room(rec.room_id)
-            if (view is not None and view.closing is not None) or any(c[0] == rec.room_id for c in self._chores):
+            if rec.closing or (view is not None and view.closing is not None) or rec.room_id in self._tries \
+                    or any(c[0] == rec.room_id for c in self._chores):
                 continue  # already being closed
             if view is not None and not view.flushed():
-                running += 1  # its report is still being posted
+                if view.finished:
+                    posting += 1  # its report is still being posted
+                else:
+                    running += 1
             elif rec.done:
-                self._close_room(rec.room_id, "Closed with `!agents close`.")
+                self.close_room(rec.room_id, "Closed with `!agents close`.")
                 closed += 1
             else:
                 running += 1
         if closed:
             self._full.discard(chat_room)
-        return closed, running
+        return closed, running, posting
 
     def forget(self, room_id: str) -> None:
         """The room is gone for us (you left it): drop it without posting there."""
@@ -348,6 +361,8 @@ class SubagentChats:
             chat = self.state.chats.get(rec.chat_room)
             if chat is None or chat.closed:
                 self._chores.append((rec.room_id, "Closed with its chat.", True))
+            elif rec.closing:
+                self._chores.append((rec.room_id, "", True))  # leaving failed before the restart: try again
             elif not rec.done:
                 rec.done = True
                 changed = True
@@ -385,7 +400,7 @@ class SubagentChats:
             else:
                 await self.b.side_question(self.b._live(chat), question, event_id, room=room_id, about=rec)
         elif render.is_exit(text) or text.strip().casefold() == "!close":
-            self._close_room(room_id, "Closed.")
+            self.close_room(room_id, "Closed.")
         else:
             await self.b.t.send(room_id, self.view_only_note(rec), notice=True)
         return True
@@ -493,7 +508,8 @@ class SubagentChats:
             return CREATE_GAP
         a = view.agent
         view.rec = SubRoom(room_id=room, chat_room=view.chat_room, name=view.name, tool_use_id=a.tool_use_id,
-                           number=view.number, kind=a.kind, description=a.description, done=view.finished)
+                           number=view.number, kind=a.kind, description=a.description,
+                           done=view.finished and not (self.closed and a.status == "stopped"))
         self.state.subrooms[room] = view.rec
         self.b._save()
         chat = self.state.chats.get(view.chat_room)

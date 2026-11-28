@@ -231,7 +231,8 @@ class SubRoom:
     number: int = 0  # as in the chat's !agents
     kind: str = ""
     description: str = ""
-    done: bool = False  # its finish was posted
+    done: bool = False  # its subagent ended (saved when it ends, before everything is posted)
+    closing: bool = False  # being closed: the bot is leaving it (tried again after a restart)
 
 
 def _int(value: Any, default: int = 0) -> int:
