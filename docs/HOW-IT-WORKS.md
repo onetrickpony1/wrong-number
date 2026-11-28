@@ -36,7 +36,8 @@ Claude's questions, Claude stopping, a mirror chat's "waiting for you", `wrong-n
 With `buzz_after_seconds` above 0, Claude's text during a turn is sent quietly, because only the end of the turn
 says whether it was a long one. When a turn that took at least that long ends, one short normal message follows,
 `✓ Done after 4 min 10 s: ` and the start of Claude's last reply, so the phone's notification shows what came of
-it. Quick turns, which you are probably watching anyway, don't buzz at all. Mute and quiet hours win over this.
+it. Quick turns, which you are probably watching anyway, don't buzz at all. Time spent waiting for your answer to a question doesn't count towards a long turn, since you were there for it;
+the time in the message is the whole turn. Mute and quiet hours win over this.
 Mute is kept per chat and quiet hours for all chats in `state.json`. Chat help and `!status` show how a chat
 stands.
 
@@ -85,6 +86,7 @@ Which message answers a question:
   misheard "Okay.", is a no with the words as the reason, and "always" can't be said.
 - `wrong-number notify` messages are marked as coming from a program on your computer, so one can't pass for a
   question.
+- Lines typed in `wrong-number open` never answer a question (see Terminal and phone).
 
 wrong-number starts Claude with `--permission-prompt-tool stdio`, so anything Claude Code would ask about in a
 terminal comes to wrong-number as a `can_use_tool` request. wrong-number sends the question to the chat and waits for
@@ -111,12 +113,27 @@ ran. These are always asked as usual, trusted or not:
   `..` or hidden characters in it
 - any request with hidden or direction-changing characters, or a command padded with blank lines or long runs of
   spaces
+- file changes (Write, Edit, MultiEdit, NotebookEdit) that could outlive the trust: any outside the chat's folder
+  (after `~`, `..` and links are resolved), and any to settings or start-up files even inside it: `~/.claude`,
+  `~/.claude.json`, `~/.config` (wrong-number's own settings, systemd user units and fish among them), wrong-number's
+  settings folder wherever it is, shell start-up files (`~/.bashrc`, `~/.profile`, `~/.zshrc` and the like),
+  `~/.ssh`, `~/.gnupg`, `~/.local/bin`, `~/.local/share/systemd`, `~/.gitconfig`, and a `.claude` or `.git` folder
+  anywhere (project settings and hooks)
+- Bash commands that mention `wrong-number`, `wrongnumber`, `.claude`, `sudo`, `doas`, `pkexec`, `crontab`,
+  `systemctl` or `systemd`, `~/.ssh`, shell start-up files, fish's settings or `~/.local/bin`. Quotes and
+  backslashes are taken out before the check, but it is a list of words, not a reading of what the command does:
+  a command can still reach these places in a way the list doesn't spot. Trust lets through only what Claude Code
+  would have asked you about, so it is as safe as answering yes to each of those prompts, no safer.
+
+Everything else is let through, including other Bash commands, file changes inside the chat's folder, web
+fetches and searches (WebFetch, WebSearch) and MCP tools.
 
 Trust is kept in memory only. It ends when its time runs out (with a short note in the chat), with `!trust off`,
 when the chat is closed, or when wrong-number restarts. A chat going to sleep keeps it, because the time limit is
 what you agreed to. The end is checked against the clock, so a computer that was asleep wakes with trust already
 over. A question that was already waiting when you sent `!trust` still needs your answer. `!status` and `!help`
-show how long trust has left. Like every command, only your account can set it.
+show how long trust has left. Only messages from your account in the chat app can set it: `!trust` typed in
+`wrong-number open` is refused (see Terminal and phone), though `!trust off` from there works.
 
 ## Sleeping chats
 
@@ -139,6 +156,10 @@ background tasks, so Claude is told to start long watchers as detached processes
 - A `claude` process that writes garbage, a line over 64 MB, or leaves a helper holding its output open is
   stopped and reported; it never freezes the chat.
 - The sync position is saved as soon as anything arrives, so nothing is handled twice after a crash.
+- `/exit`, `/close` or `!close` closes a chat even while a question waits, and the question is answered no.
+- Closing a chat yourself removes you from its room, so Element files it with your old chats
+  (`archive_closed`). That is only done for rooms the bot made; a room you made and invited the bot to is yours,
+  so the bot just leaves it.
 - If anyone other than you and the bot joins or is invited to a chat's room, the chat is closed and the bot
   leaves: they would see everything in it. The bot also won't use a room someone else is already in.
 
@@ -189,11 +210,35 @@ session another program started. `!take` turns the chat into a normal one that c
 where it stopped, or as a copy (`--fork-session`) while the original still runs, so two processes never write
 into one session. When the session stops, the chat says so; it is closed a day later unless you `!take` it.
 
+`!close` (or `/exit`) in a mirror chat, or leaving its room, closes it for good: that session doesn't get a new
+chat, even while it keeps running. Its ID is kept in `state.json` until it hasn't run for a day, so a session you
+resume much later gets a chat again.
+
 ## Terminal and phone
 
 `wrong-number open` asks the running bridge to open a chat for the current folder, then follows it in the
 terminal: everything the chat shows is printed, and lines you type go in as your messages (shown in the chat as
-"You, on the computer"). Questions can be answered from either side. Leaving with Ctrl+D keeps the chat open.
+"You, on the computer"). Leaving with Ctrl+D keeps the chat open.
+
+The terminal talks to the bridge through the local control port, and any program running as you can do the same,
+Claude sessions included: a session can read `state.json` and run `wrong-number open --chat NAME`. So lines from
+the terminal don't carry your authority:
+
+- They never answer a question: not a permission prompt (yes, no, always, a number or a reason), not a plan, not
+  one of Claude's questions. A line sent while a question waits goes to Claude as a message, with a note in the
+  chat and the terminal saying it wasn't taken as the answer. Answer from your phone.
+- Only harmless commands run: `!stop` (which only ever says no), `!status`, `!help`, `!agents`, `!agent N`,
+  `!usage`, `!model` and `!mode` without a name (showing them), and `!trust off`. Everything else that changes
+  permissions, settings or the chat (`!trust`, `!mode NAME`, `!model NAME`, `!mute`, `!unmute`, `!restart`,
+  `!screen`, `!close`, `/exit` and the other exit words) is refused with a note.
+- Plain messages still go to Claude: that is what the terminal is for.
+
+`terminal_answers = true` in `config.toml` brings back the old way, where terminal lines answer questions and run
+every command. **That lets any Claude session on the computer answer its own permission prompts** (or turn on
+`!trust` or `bypassPermissions`) through `wrong-number open`, so leave it off unless nothing else runs as you.
+
+`wrong-number notify --wake` also hands text to Claude, by design, marked `[notification]` as coming from a
+program. It can't answer a question either.
 
 ## Encryption
 
@@ -252,7 +297,8 @@ shortened chat. Case doesn't matter, and the text needs at least 3 characters.
 The reply lists the newest 10 matches with the chat's name, the time and a few words either side, and says how
 many there are in all. Transcripts can be hundreds of megabytes, so they are read line by line in a background
 thread, newest file first. Each line is checked for the text as bytes before it is read as JSON, lines over 8 MB
-are skipped, and the search stops after 20 seconds, saying how many chats it didn't finish.
+are skipped, and the search stops after 20 seconds (checked on every line), saying how many chats it didn't
+finish.
 
 ## Notifications
 

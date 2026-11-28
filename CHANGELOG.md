@@ -9,8 +9,10 @@
   start. `chat_pictures = false` turns this off.
 - **Trust a chat for a while.** `!trust 30m` (up to 2 hours, `!trust` alone is 10 minutes) lets permission prompts
   in that chat through by themselves. Each one is still posted quietly, marked "→ Allowed (trusted until 14:32)",
-  so there is a record. Plans, Claude's questions and prompts with a ⚠ warning (such as running outside the
-  sandbox) are still asked. Trust ends by itself with a note, with `!trust off`, when the chat closes or when
+  so there is a record. Plans, Claude's questions, prompts with a ⚠ warning (such as running outside the
+  sandbox), file changes outside the chat's folder or to settings and start-up files (`~/.claude`, `~/.config`,
+  `~/.bashrc`, `~/.ssh`, `~/.local/bin`, a `.claude` or `.git` folder), and Bash commands that mention
+  wrong-number, `.claude`, sudo and the like are still asked. Web fetches and MCP tools are let through. Trust ends by itself with a note, with `!trust off`, when the chat closes or when
   wrong-number restarts, and `!status` shows how long it has left.
 - **Screenshots from your phone.** `!screen` in a chat, or `screen` in the lobby, sends a screenshot of the
   computer's screen, and `!screen window` the active window. It uses spectacle, grim, gnome-screenshot, scrot or
@@ -19,8 +21,8 @@
 - **Search all your chats.** `find TEXT` in the lobby searches what you and Claude said in every chat (closed ones
   too) and mirror chat, and shows the newest 10 matches with the chat, the time and the words around each.
 - **`/exit` closes a chat**, as in Claude Code (`/quit` and `/close` too), and closing a chat yourself takes it
-  off your chat list: the bot removes you from the room, so Element files it with your old chats. Turn this off
-  with `archive_closed = false`.
+  off your chat list: the bot removes you from the room, so Element files it with your old chats. Only rooms the
+  bot made: from a room you made and invited it to, it just leaves. Turn this off with `archive_closed = false`.
 - **New chats without an invite to accept (Linux).** `sudo wrong-number auto-join setup` installs a small helper
   that accepts the bot's invites to you. It runs as its own system user from root-owned code, and its sign-in for
   your account is readable by that user only, so Claude sessions can't use it, as long as they can't become root.
@@ -37,6 +39,20 @@
   step and how long the turn has run, model, mode, and whether it is muted, with quiet hours at the top.
 
 ### Fixes
+- **Lines typed in `wrong-number open` no longer count as you.** Any Claude session on the computer could type
+  into a chat that way and answer its own permission prompts (`always`), or send `!trust`, `!mode
+  bypassPermissions` or `/exit`. Now a terminal line never answers a question (it goes to Claude as a message,
+  with a note), and only harmless commands run from there: `!stop`, `!status`, `!help`, `!agents`, `!agent`,
+  `!usage`, and `!trust off`. `terminal_answers = true` brings back the old way, at that risk.
+- **Closing a mirror chat keeps it closed.** Before, closing the chat of a session that was still running opened
+  a new one 10 seconds later. The session is remembered until it hasn't run for a day.
+- **Chats you invite the bot to get their picture at once**, instead of on the next restart.
+- **Two waits in a row each get their "waiting for you" alert**, also when Claude Code doesn't say when the wait
+  started.
+- **`buzz_after_seconds` doesn't count time spent waiting for your answer**, so a quick turn that waited on a
+  question no longer buzzes as a long one.
+- **`find` keeps to its 20 seconds** on transcripts with very long lines.
+- **A hand-edited `state.json` with a word where a number goes** no longer stops wrong-number starting.
 - **Mirror chats have the session's own name**, the one you gave it with `/rename` (or else the title Claude gave
   it), instead of the made-up name in Claude's session list, and they follow a later `/rename`.
 - **Mirror chats no longer post the summary Claude writes when a long session is shortened.** It showed up as

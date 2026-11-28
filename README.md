@@ -29,8 +29,9 @@ Claude:             Fixed: the handler was attached twice. Tests pass. Want me t
   and Claude gets your words as the reason. Claude's multiple-choice questions arrive as numbered lists you can
   tap. Long edits come with the whole change attached as a `.diff` file.
 - **Trust a chat for a while.** `!trust 30m` lets permission prompts in one chat through by themselves, for up
-  to 2 hours. Each one is still posted quietly as a record. Plans, Claude's questions and prompts with a ⚠ warning
-  are still asked.
+  to 2 hours. Each one is still posted quietly as a record. Plans, Claude's questions, prompts with a ⚠ warning,
+  file changes outside the chat's folder or to settings and start-up files, and commands that mention
+  wrong-number, Claude's settings or sudo are still asked.
 - **One progress message per turn.** Claude's steps show in a single message that updates as it works, and it
   doesn't buzz your phone. Replies and questions do.
 - **You decide what buzzes.** `!mute` stops a chat's replies buzzing your phone (questions still do), and
@@ -53,7 +54,8 @@ Claude:             Fixed: the handler was attached twice. Tests pass. Want me t
 - **Carry on anywhere.** Sessions are saved as usual: `claude --resume` opens a chat's session in a terminal, and
   `resume SESSION-ID` in the lobby opens a terminal session as a chat.
 - **Terminal and phone together.** `wrong-number open` starts a chat you can type into from the terminal and from
-  your phone at once.
+  your phone at once. Questions are answered from your phone: any Claude session on the computer could type into
+  the terminal side, so lines from there go to Claude as messages but never answer a question or change a setting.
 - **See your other sessions.** Claude sessions you start on the computer yourself, in a terminal or with Remote
   Control, each get a read-only chat that follows what they do. When one stops at a permission prompt or a
   question, its chat buzzes you, with a link that opens the session in the Claude app if Remote Control is on.
