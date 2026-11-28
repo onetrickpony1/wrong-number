@@ -148,6 +148,30 @@ config file.
 
 Use Task Scheduler: a task that runs `wrong-number run` "At log on", with "Restart if the task fails" turned on.
 
+## Join new chats without accepting an invite (Linux, optional)
+
+Matrix never puts you in a room without your say, so each new chat arrives as an invite to accept. To skip
+that, a small helper can accept the bot's invites for you:
+
+```sh
+sudo wrong-number auto-join setup     # asks for your own Matrix password once
+wrong-number auto-join status
+sudo wrong-number auto-join remove    # undo: signs the helper out and deletes it
+```
+
+The helper needs a sign-in for your own account, and anything holding that could post as you, including answering
+Claude's questions. So it is kept away from your user account, and from every Claude session, which runs as you:
+
+- it runs as its own system user, `wrong-number-joiner`, and its sign-in is in `/var/lib/wrong-number-joiner`,
+  readable by that user only;
+- its code is a root-owned copy in `/usr/local/lib/wrong-number`, run by the system's Python, so your account
+  can't change what runs with the key;
+- it only joins rooms the bot invited you to. It never sends a message.
+
+**This only helps if Claude can't become root.** If your account can use `sudo` without a password (a
+`NOPASSWD` rule), any Claude session can read the key through root, and you're better off without auto-join.
+Check with `sudo -n -l`. It shows up in Element's sessions list as "wrong-number auto-join".
+
 ## Sessions you start on the computer
 
 Every Claude Code session running on the computer (in a terminal, with Remote Control, or in the background) gets

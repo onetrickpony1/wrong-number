@@ -355,6 +355,16 @@ def cmd_chats(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_auto_join(args: argparse.Namespace) -> int:
+    from . import autojoin
+
+    if args.action == "setup":
+        return autojoin.setup(args.config or "", args.password_stdin)
+    if args.action == "remove":
+        return autojoin.remove()
+    return autojoin.status()
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="wrong-number", description="Talk to Claude Code sessions on this computer through Matrix chats.")
     p.add_argument("--version", action="version", version=f"wrong-number {__version__}")
@@ -391,6 +401,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     c = sub.add_parser("chats", help="list open chats")
     c.set_defaults(func=cmd_chats)
+
+    a = sub.add_parser("auto-join", help="join new chats without accepting an invite (Linux, run with sudo)")
+    a.add_argument("action", choices=["setup", "remove", "status"])
+    a.add_argument("--config", help="wrong-number's config.toml; default: that of the account that ran sudo")
+    a.add_argument("--password-stdin", action="store_true", help="read your Matrix password from standard input")
+    a.set_defaults(func=cmd_auto_join)
     return p
 
 
