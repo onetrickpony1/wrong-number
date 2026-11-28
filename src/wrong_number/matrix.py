@@ -34,7 +34,12 @@ from nio import (
     RoomLeaveResponse,
     RoomMemberEvent,
     RoomMessageAudio,
+    RoomMessageEmote,
     RoomMessageFile,
+    RoomMessageNotice,
+    RoomMessageUnknown,
+    StickerEvent,
+    UnknownEvent,
     RoomMessageImage,
     RoomMessageText,
     RoomMessageVideo,
@@ -49,7 +54,7 @@ from nio import (
     SyncResponse,
 )
 
-from . import render
+from . import polls, render
 from .config import Config, State, private_dir, write_new
 
 log = logging.getLogger(__name__)
@@ -113,6 +118,45 @@ class MatrixTransport:
         content["m.new_content"] = new
         content["m.relates_to"] = {"rel_type": "m.replace", "event_id": event_id}
         return bool(await self._room_send(room_id, "m.room.message", content))
+
+    async def send_poll(self, room_id: str, question: str, answers: list[str]) -> str:
+        """Post a single-choice poll (the unstable MSC3381 kind, which Element and Element X show). Answer IDs
+        are "1", "2", ... Returns its event ID."""
+        fallback = question + "".join(f"\n{n}. {a}" for n, a in enumerate(answers, 1))
+        content = {
+            "org.matrix.msc3381.poll.start": {
+                "question": {"org.matrix.msc1767.text": question},
+                "kind": "org.matrix.msc3381.poll.disclosed",
+                "max_selections": 1,
+                "answers": [{"id": str(n), "org.matrix.msc1767.text": a} for n, a in enumerate(answers, 1)],
+            },
+            "org.matrix.msc1767.text": fallback,
+            "body": fallback,
+        }
+        return await self._room_send(room_id, polls.START[1], content)
+
+    async def end_poll(self, room_id: str, poll_id: str, text: str = "The poll has ended.") -> None:
+        await self._room_send(room_id, polls.END[1], {
+            "org.matrix.msc3381.poll.end": {}, "org.matrix.msc1767.text": text, "body": text,
+            "m.relates_to": {"rel_type": "m.reference", "event_id": poll_id}})
+
+    async def vote(self, room_id: str, poll_id: str, answer_ids: list[str], unstable: bool) -> bool:
+        """Vote in a poll: m.poll.response, plus the unstable form when the poll was the unstable kind."""
+        relates = {"rel_type": "m.reference", "event_id": poll_id}
+        ok = True
+        if unstable:
+            ok = bool(await self._room_send(room_id, polls.RESPONSE[1], {
+                "org.matrix.msc3381.poll.response": {"answers": answer_ids}, "m.relates_to": relates}))
+        ok = bool(await self._room_send(room_id, polls.RESPONSE[0], {
+            "m.selections": answer_ids, "m.relates_to": relates})) and ok
+        return ok
+
+    async def mark_read(self, room_id: str, event_id: str) -> None:
+        """A read receipt, so a message the bot handles without replying doesn't look undelivered."""
+        try:
+            await self.client.room_read_markers(room_id, fully_read_event=event_id, read_event=event_id)
+        except Exception:
+            log.debug("read receipt failed", exc_info=True)
 
     async def react(self, room_id: str, event_id: str, key: str) -> None:
         await self._room_send(room_id, "m.reaction", {"m.relates_to": {"rel_type": "m.annotation", "event_id": event_id, "key": key}})
@@ -257,6 +301,8 @@ class MatrixTransport:
         c.add_event_callback(self._event(self._on_media), (RoomMessageImage, RoomMessageAudio, RoomMessageVideo, RoomMessageFile))
         c.add_event_callback(self._event(self._on_reaction), ReactionEvent)
         c.add_event_callback(self._event(self._on_bot_other), Event)
+        c.add_event_callback(self._event(self._on_owner_other),
+                             (UnknownEvent, StickerEvent, RoomMessageUnknown, RoomMessageEmote, RoomMessageNotice))
         c.add_event_callback(self._event(self._on_invite, backlog=True), InviteMemberEvent)
         c.add_event_callback(self._event(self._on_member), RoomMemberEvent)
         c.add_event_callback(self._event(self._on_name), RoomNameEvent)
@@ -405,6 +451,45 @@ class MatrixTransport:
                 or isinstance(event, (BadEvent, UnknownBadEvent))):
             return
         await self.bridge.on_impostor_post(room.room_id, str(source.get("type") or type(event).__name__))
+
+    async def _on_owner_other(self, room: MatrixRoom, event) -> None:
+        """Polls, votes and the kinds of message the bridge doesn't read (stickers, locations and the like)
+        from you. Each gets a read receipt, so it doesn't look undelivered in your app."""
+        if event.sender != self.cfg.owner:
+            return
+        source = getattr(event, "source", None) or {}
+        if "state_key" in source:
+            return
+        kind = str(source.get("type") or "")
+        content = source.get("content") if isinstance(source.get("content"), dict) else {}
+        if isinstance(content.get("m.relates_to"), dict) and content["m.relates_to"].get("rel_type") == "m.replace":
+            return  # an edit
+        event_id = getattr(event, "event_id", "") or ""
+        if isinstance(event, RoomMessageEmote):
+            await self.bridge.on_message(room.room_id, event.sender, f"* {event.body}", event_id=event_id)
+            return
+        if kind in ("m.reaction", "m.room.redaction", "m.room.encrypted") or (
+                kind.startswith(("m.call.", "org.matrix.msc3401.")) and kind != "m.call.invite"):
+            return  # handled elsewhere, or call signalling after the invite
+        if event_id:
+            await self.mark_read(room.room_id, event_id)
+        poll = polls.parse_start(kind, content, event_id)
+        if poll is not None:
+            await self.bridge.on_poll(room.room_id, event.sender, poll)
+            return
+        vote = polls.parse_response(kind, content)
+        if vote is not None:
+            await self.bridge.on_poll_vote(room.room_id, event.sender, vote[0], vote[1])
+            return
+        if kind in polls.END or kind in polls.START or kind in polls.RESPONSE:
+            return  # a poll ended, or one that can't be read: nothing to tell
+        what = {"m.sticker": "stickers", "m.call.invite": "calls"}.get(kind)
+        if what is None and isinstance(event, (RoomMessageUnknown, RoomMessageNotice)):
+            msgtype = str(content.get("msgtype") or "")
+            what = {"m.location": "locations", "m.notice": "notices"}.get(msgtype, f"`{render.plain(msgtype, 40)}` messages")
+        if what is None:
+            what = f"`{render.plain(kind, 60)}` events"
+        await self.bridge.on_unreadable(room.room_id, event.sender, what)
 
     async def _on_reaction(self, room: MatrixRoom, event: ReactionEvent) -> None:
         if event.sender != self.cfg.user_id:
