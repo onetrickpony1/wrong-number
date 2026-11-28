@@ -38,6 +38,8 @@ MAX_OPEN = 20  # subagent chats one chat may have open; later subagents only sho
 MAX_LINES = 12  # steps shown in one steps message; older ones are counted
 PART = 6000  # characters per notice for a long task or report
 MAX_SHOWN = 24000  # beyond this a task or report is saved on the computer instead of posted in full
+LEAVE_TRIES = 3  # tries at leaving a subagent chat before it is forgotten anyway
+LEAVE_RETRY = 60.0  # seconds between them
 NAME_MAX = 60  # characters in a subagent chat's name, so it fits a phone's chat list
 
 
@@ -171,6 +173,8 @@ class SubagentChats:
         self._chores: list[tuple[str, str, bool]] = []  # (room, note, then leave) for rooms without a view
         self._full: set[str] = set()  # chats told they have MAX_OPEN subagent chats open
         self._wake = asyncio.Event()
+        self.closed = False  # shutting down
+        self._tries: dict[str, int] = {}  # rooms the bot couldn't leave yet
         self._worker: asyncio.Task | None = None
         self._turn = 0
 
@@ -267,6 +271,9 @@ class SubagentChats:
         if view.finished:
             return
         view.finished = True
+        if view.rec is not None and not view.rec.done:
+            view.rec.done = True  # saved now, so a restart before it is all posted doesn't call it stopped
+            self.b._save()
         view.close_steps()
         a = view.agent
         if a.result:
@@ -311,9 +318,11 @@ class SubagentChats:
         closed = running = 0
         for rec in [r for r in self.state.subrooms.values() if r.chat_room == chat_room]:
             view = self._view_of_room(rec.room_id)
-            if view is not None and view.closing is not None:
-                continue
-            if rec.done:
+            if (view is not None and view.closing is not None) or any(c[0] == rec.room_id for c in self._chores):
+                continue  # already being closed
+            if view is not None and not view.flushed():
+                running += 1  # its report is still being posted
+            elif rec.done:
                 self._close_room(rec.room_id, "Closed with `!agents close`.")
                 closed += 1
             else:
@@ -349,6 +358,7 @@ class SubagentChats:
             self._kick()
 
     def shutdown(self) -> None:
+        self.closed = True  # nothing more is written, not even what stopping the chats queues
         if self._worker is not None:
             self._worker.cancel()
             self._worker = None
@@ -383,6 +393,8 @@ class SubagentChats:
     # the worker that writes to the rooms, paced
 
     def _kick(self) -> None:
+        if self.closed:
+            return
         if self._worker is None or self._worker.done():
             try:
                 self._worker = asyncio.get_running_loop().create_task(self._run())
@@ -481,7 +493,7 @@ class SubagentChats:
             return CREATE_GAP
         a = view.agent
         view.rec = SubRoom(room_id=room, chat_room=view.chat_room, name=view.name, tool_use_id=a.tool_use_id,
-                           number=view.number, kind=a.kind, description=a.description)
+                           number=view.number, kind=a.kind, description=a.description, done=view.finished)
         self.state.subrooms[room] = view.rec
         self.b._save()
         chat = self.state.chats.get(view.chat_room)
@@ -540,7 +552,24 @@ class SubagentChats:
             except Exception:
                 log.debug("posting in a subagent chat failed", exc_info=True)
         if leave:
-            self.state.subrooms.pop(room, None)
-            self.b._save()
-            await self.b.archive_room(room)  # marked as closed: with auto-join it leaves your list too
+            # marked as closed: with auto-join it leaves your list too. Forgotten only once the bot is out
+            if await self.b.archive_room(room):
+                self._tries.pop(room, None)
+                self.state.subrooms.pop(room, None)
+                self.b._save()
+            else:
+                tries = self._tries[room] = self._tries.get(room, 0) + 1
+                if tries < LEAVE_TRIES:
+                    self.b._spawn(self._retry_leave(room))
+                else:
+                    log.warning("giving up leaving the subagent chat %s", room)
+                    self._tries.pop(room, None)
+                    self.state.subrooms.pop(room, None)
+                    self.b._save()
         return 0.0
+
+    async def _retry_leave(self, room: str) -> None:
+        await asyncio.sleep(LEAVE_RETRY)
+        if room in self.state.subrooms and not any(c[0] == room for c in self._chores):
+            self._chores.append((room, "", True))
+            self._kick()
