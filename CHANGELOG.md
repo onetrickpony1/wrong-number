@@ -42,6 +42,11 @@
   step and how long the turn has run, model, mode, and whether it is muted, with quiet hours at the top.
 
 ### Fixes
+- **A question changed after it was asked is answered no.** The bot's token is in `config.toml`, which Claude
+  sessions can read, so a session could edit the waiting question to look harmless, or delete it, and have your
+  yes answer the real request. Now an edit or deletion the bridge didn't make answers it no, marks it and says so
+  in the chat. A message posted with the bot's token under a waiting question makes a typed answer ask it again
+  at the bottom first.
 - **Lines typed in `wrong-number open` no longer count as you.** Any Claude session on the computer could type
   into a chat that way and answer its own permission prompts (`always`), or send `!trust`, `!mode
   bypassPermissions` or `/exit`. Now a terminal line never answers a question (it goes to Claude as a message,

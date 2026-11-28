@@ -92,6 +92,14 @@ class Stopped(Exception):
     """The owner or the bridge stopped a waiting question. It is answered no."""
 
 
+class Tampered(Stopped):
+    """Someone else changed or deleted the waiting question after it was asked. It is answered no."""
+
+
+TAMPERED_NOTE = "Someone changed this question after it was asked, so I said no. Ask Claude again."
+TAMPERED_MARK = "■ Changed after it was asked, so I said no."
+
+
 def _stop_reply(live: "Live") -> None:
     if live.waiting:
         live.reply.set_exception(Stopped())
@@ -166,6 +174,7 @@ class Live:
     prompt_buried: bool = False  # something was posted below it since
     user_stopped_at: float = 0.0  # your last !stop: messages queued before it are dropped
     prompt_kind: str = ""  # permission, plan or question
+    prompt_files: set[str] = field(default_factory=set)  # files posted with the waiting question (diffs, plans)
     turn_text: list[str] = field(default_factory=list)
     last_prompt: tuple[str, str] = ("", "")  # (event ID, text) of the question answered last
     voice_turn: bool = False  # the turn was started by a voice message
@@ -465,6 +474,32 @@ class Bridge(NotifyControls):
             return None
         await self.t.send(room_id, f"🎤 {text}", notice=True, quiet=True)
         return text
+
+    async def on_tampered(self, room_id: str, event_id: str, how: str = "edit") -> None:
+        """Someone other than the bridge edited or deleted a message in a chat (the transport checks that
+        the bridge didn't send it). The bot's access token is in config.toml, which any program running as
+        you can read, so a Claude session could make the waiting question look harmless while your yes
+        answers the real request. When the message is the waiting question or a file posted with it, the
+        request is answered no and the chat is told."""
+        live = self.live.get(room_id)
+        if live is None or not live.waiting or not event_id:
+            return
+        if event_id != live.prompt_event and event_id not in live.prompt_files:
+            return
+        log.warning("the waiting question in %s was changed by someone else (%s), answering no", room_id, how)
+        live.reply.set_exception(Tampered())
+        try:
+            await self.t.send(room_id, TAMPERED_NOTE, notice=True, quiet=True)
+        except Exception:
+            log.debug("posting the tampering note failed", exc_info=True)
+
+    async def on_impostor_post(self, room_id: str) -> None:
+        """A message from the bot's account that the bridge didn't send. While a question waits it counts
+        as burying the question, so a typed answer asks it again at the bottom first, and a lookalike
+        question posted below the real one can't collect your yes."""
+        live = self.live.get(room_id)
+        if live is not None and live.waiting:
+            live.prompt_buried = True
 
     async def on_reaction(self, room_id: str, sender: str, event_id: str, key: str) -> None:
         """A reaction: answers a waiting question when it is on that question."""
@@ -1198,6 +1233,7 @@ class Bridge(NotifyControls):
         event_id = ""
         answered = False
         asked = 0.0
+        mark = "■ No longer waiting."
         try:
             await self._set_typing(live, False)
             event_id = await self.t.send(live.chat.room_id, prompt, notice=not self.buzzes(live.chat, "question"))
@@ -1227,6 +1263,10 @@ class Bridge(NotifyControls):
             event_id = live.prompt_event or event_id  # it may have been asked again lower down
             live.last_prompt = (event_id, prompt)
             return result
+        except Tampered:
+            mark = TAMPERED_MARK
+            event_id = live.prompt_event or event_id
+            raise
         finally:
             if fut is not None and asked:
                 live.waited += time.monotonic() - asked  # a long wait for you doesn't make a long turn
@@ -1234,7 +1274,7 @@ class Bridge(NotifyControls):
                 live.reply = None
             if event_id and not answered:
                 # Withdrawn or stopped: say so on the question, so it doesn't look open
-                self._spawn(self._mark_prompt(live, event_id, prompt, "■ No longer waiting."))
+                self._spawn(self._mark_prompt(live, event_id, prompt, mark))
             if live.session and live.session.running and live.session.busy:
                 await self._set_typing(live, True)
 
@@ -1254,8 +1294,12 @@ class Bridge(NotifyControls):
                 return Decision(False, "The chat was stopped.")
             if asked_at and asked_at <= live.stopped_at:
                 return Decision(False, "The user stopped this.")
+            live.prompt_files = set()
             try:
                 return await self._ask_permission_locked(live, name, tool_input)
+            except Tampered:
+                return Decision(False, "The question shown to the user was changed by someone else after it was "
+                                "asked, so it was refused. Ask again if it is still needed.")
             except Stopped:
                 return Decision(False, "The user stopped this.")
 
@@ -1311,7 +1355,9 @@ class Bridge(NotifyControls):
     async def _attach(self, live: Live, filename: str, text: str, caption: str) -> None:
         path = self._outgoing(live, filename)
         await asyncio.to_thread(write_new, path, text.encode("utf-8"))
-        await self.t.send_file(live.chat.room_id, str(path), caption)
+        event_id = await self.t.send_file(live.chat.room_id, str(path), caption)
+        if isinstance(event_id, str) and event_id:
+            live.prompt_files.add(event_id)  # changing it while the question waits answers no
 
     def _schedule_progress(self, live: Live) -> None:
         """Update the progress message now, or within 2 seconds if it changed just now."""

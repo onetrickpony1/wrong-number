@@ -137,3 +137,139 @@ def test_terminal_tricks_change_nothing(make_bridge):
         task.cancel()
         await b.shutdown()
     run(go())
+
+
+# 2. someone with the bot's token changes or deletes the waiting question
+
+
+def test_edited_question_is_answered_no(make_bridge):
+    """The reviewer's attack: edit (m.replace) the bot's live prompt to look harmless, so your yes answers the
+    real request. The bridge sees an edit it didn't send and says no."""
+    from wrong_number.core import TAMPERED_MARK, TAMPERED_NOTE
+
+    async def go():
+        b, t, s = make_bridge()
+        room = await chat(b, s)
+        live, task = await waiting_prompt(b, t, room)
+        prompt = live.prompt_event
+        await b.on_tampered(room, prompt, "edit")
+        decision = await asyncio.wait_for(task, 5)
+        assert not decision.allow and "changed by someone else" in decision.message
+        assert TAMPERED_NOTE in t.texts(room)
+        await t.until(lambda: any(e[1] == prompt and TAMPERED_MARK in e[2] for e in t.edits))
+        # a yes sent afterwards answers nothing
+        await b.on_message(room, OWNER, "yes")
+        assert not live.waiting
+        await b.shutdown()
+    run(go())
+
+
+def test_deleted_question_or_its_file_is_answered_no(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        room = await chat(b, s)
+        live, task = await waiting_prompt(b, t, room)
+        await b.on_tampered(room, live.prompt_event, "redaction")
+        assert not (await asyncio.wait_for(task, 5)).allow
+        live, task = await waiting_prompt(b, t, room)
+        live.prompt_files.add("$diff")
+        await b.on_tampered(room, "$diff", "edit")
+        assert not (await asyncio.wait_for(task, 5)).allow
+        await b.shutdown()
+    run(go())
+
+
+def test_edits_of_other_messages_change_nothing(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        room = await chat(b, s)
+        live, task = await waiting_prompt(b, t, room)
+        await b.on_tampered(room, "$something-else", "edit")
+        await b.on_tampered("!other:test", live.prompt_event, "edit")
+        assert live.waiting and not task.done()
+        await b.on_message(room, OWNER, "yes")
+        assert (await asyncio.wait_for(task, 5)).allow
+        await b.shutdown()
+    run(go())
+
+
+def test_a_lookalike_post_from_the_bot_buries_the_question(make_bridge):
+    """A message posted with the bot's token below the real question: a typed yes asks again first."""
+    async def go():
+        b, t, s = make_bridge()
+        room = await chat(b, s)
+        live, task = await waiting_prompt(b, t, room)
+        first = live.prompt_event
+        await b.on_impostor_post(room)
+        await b.on_message(room, OWNER, "yes")
+        assert live.waiting and live.prompt_event != first  # asked again at the bottom
+        await b.on_message(room, OWNER, "yes")
+        assert (await asyncio.wait_for(task, 5)).allow
+        await b.shutdown()
+    run(go())
+
+
+class _Recorder:
+    def __init__(self):
+        self.calls = []
+
+    async def on_tampered(self, room, event_id, how):
+        self.calls.append(("tampered", room, event_id, how))
+
+    async def on_impostor_post(self, room):
+        self.calls.append(("post", room))
+
+
+def _event(kind, **source):
+    import nio
+
+    base = {"event_id": source.pop("event_id", "$e"), "sender": "@bot:test", "origin_server_ts": 1}
+    return nio.Event.parse_event(dict(base, type=kind, **source))
+
+
+def test_matrix_transport_tells_its_own_edits_from_others(cfg, tmp_path):
+    from types import SimpleNamespace
+
+    from wrong_number.config import State
+    from wrong_number.matrix import MatrixTransport
+
+    async def go():
+        tr = MatrixTransport(cfg, State(tmp_path / "state.json"))
+        tr.bridge = rec = _Recorder()
+        sent = []
+
+        async def room_send(room_id, kind, content, tx_id=None, ignore_unverified_devices=False):
+            sent.append(tx_id)
+            return SimpleNamespace(event_id=f"$mine{len(sent)}")
+
+        tr.client.room_send = room_send
+        room = SimpleNamespace(room_id="!r:test")
+        assert await tr.edit("!r:test", "$prompt", "marked")
+        edit = {"body": "* x", "msgtype": "m.notice", "m.new_content": {"body": "x", "msgtype": "m.notice"},
+                "m.relates_to": {"rel_type": "m.replace", "event_id": "$prompt"}}
+        # our own edit, known by its event ID or by our transaction ID (when the sync is quicker than the send)
+        await tr._on_bot_message(room, _event("m.room.message", event_id="$mine1", content=edit))
+        await tr._on_bot_message(room, _event("m.room.message", event_id="$early", content=edit,
+                                              unsigned={"transaction_id": sent[0]}))
+        assert rec.calls == []
+        # someone else's edit with the bot's token
+        await tr._on_bot_message(room, _event("m.room.message", event_id="$evil", content=edit,
+                                              unsigned={"transaction_id": "theirs"}))
+        assert rec.calls == [("tampered", "!r:test", "$prompt", "edit")]
+        # a plain post from the bot's account that we didn't send
+        await tr._on_bot_message(room, _event("m.room.message", event_id="$evil2",
+                                              content={"body": "Claude wants to run ls", "msgtype": "m.text"}))
+        assert rec.calls[-1] == ("post", "!r:test")
+        # your own messages aren't the bot's
+        n = len(rec.calls)
+        ev = _event("m.room.message", event_id="$you", content=edit)
+        ev.sender = "@me:test"
+        await tr._on_bot_message(room, ev)
+        assert len(rec.calls) == n
+        # deleting the question, in old and new room versions
+        await tr._on_redaction(room, _event("m.room.redaction", event_id="$r1", redacts="$prompt", content={}))
+        bad = _event("m.room.redaction", event_id="$r2", content={"redacts": "$prompt"})
+        await tr._on_bad_event(room, bad)
+        assert rec.calls[-2:] == [("tampered", "!r:test", "$prompt", "redaction")] * 2
+        await tr.client.close()
+    run(go())

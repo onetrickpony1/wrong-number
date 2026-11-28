@@ -250,6 +250,23 @@ every command. **That lets any Claude session on the computer answer its own per
 `wrong-number notify --wake` also hands text to Claude, by design, marked `[notification]` as coming from a
 program. It can't answer a question either.
 
+### The bot's token
+
+The bot's Matrix access token is in `config.toml`. The file is private to your user, but Claude sessions run as
+your user, so a session can read it. With it, a session can do anything the bot can: read every chat and the
+lobby (what you and Claude wrote there), post as the bot, react, rename rooms, and edit or delete the bot's
+messages. It can't post as you, so it can't answer a question itself: only messages, reactions and replies from
+your own account count.
+
+What it could try is to make the waiting question look harmless (an edit), or take it away, so that your yes
+answers the real request. That is caught: the bridge keeps the IDs (and transaction IDs) of the messages and
+edits it sends itself, and when an edit or deletion it didn't make touches the waiting question, or a file posted
+with it, the request is answered no, the question is marked "■ Changed after it was asked, so I said no." and the
+chat gets the notice "Someone changed this question after it was asked, so I said no. Ask Claude again." A message
+from the bot's account that the bridge didn't send counts as burying the question, so a lookalike question posted
+under the real one can't collect a typed yes: the real question is asked again at the bottom first. Taps only
+count on the real question.
+
 ## Encryption
 
 wrong-number doesn't read end-to-end encrypted messages. Chats it opens are unencrypted. If you invite it to an

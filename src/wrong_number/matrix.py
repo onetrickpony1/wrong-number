@@ -13,6 +13,8 @@ import mimetypes
 import os
 import re
 import time
+import uuid
+from collections import deque
 from datetime import datetime
 from pathlib import Path
 
@@ -22,6 +24,7 @@ from nio import (
     Api,
     AsyncClient,
     AsyncClientConfig,
+    BadEvent,
     InviteMemberEvent,
     JoinResponse,
     MatrixRoom,
@@ -35,8 +38,11 @@ from nio import (
     RoomMessageImage,
     RoomMessageText,
     RoomMessageVideo,
+    UnknownBadEvent,
     UploadResponse,
     ReactionEvent,
+    RedactionEvent,
+    RoomMessage,
     RoomNameEvent,
     RoomPreset,
     SyncError,
@@ -77,6 +83,10 @@ class MatrixTransport:
         self._tasks: set[asyncio.Task] = set()
         self._backoff = 0.0
         self._saved_at = 0.0
+        # What the bridge itself sent, to tell its own edits and posts from ones made with its token by
+        # someone else (the token is in config.toml, which every program running as you can read).
+        self._own_events: deque[str] = deque(maxlen=5000)
+        self._own_txns: deque[str] = deque(maxlen=5000)
 
     # Transport protocol
 
@@ -105,15 +115,29 @@ class MatrixTransport:
         await self._room_send(room_id, "m.reaction", {"m.relates_to": {"rel_type": "m.annotation", "event_id": event_id, "key": key}})
 
     async def _room_send(self, room_id: str, kind: str, content: dict) -> str:
+        # Our own transaction ID comes back with the event in the sync (to this device only), so the
+        # bridge knows its own events even when the sync brings them before the send has returned.
+        tx_id = uuid.uuid4().hex
+        self._own_txns.append(tx_id)
         try:
-            resp = await self.client.room_send(room_id, kind, content, ignore_unverified_devices=True)
+            resp = await self.client.room_send(room_id, kind, content, tx_id=tx_id, ignore_unverified_devices=True)
         except Exception:
             log.exception("send to %s failed", room_id)
             return ""
         event_id = getattr(resp, "event_id", "")
         if not event_id:
             log.warning("send to %s failed: %s", room_id, resp)
+        else:
+            self._own_events.append(event_id)
         return event_id
+
+    def _ours(self, event) -> bool:
+        """Whether the bridge itself sent this event."""
+        if getattr(event, "event_id", "") in self._own_events:
+            return True
+        unsigned = (getattr(event, "source", None) or {}).get("unsigned") or {}
+        tx_id = unsigned.get("transaction_id") or getattr(event, "transaction_id", None)
+        return bool(tx_id) and tx_id in self._own_txns
 
     async def send_file(self, room_id: str, path: str, caption: str = "", voice_seconds: float | None = None,
                         fileobj=None) -> str:
@@ -228,6 +252,9 @@ class MatrixTransport:
         self.bridge = bridge
         c = self.client
         c.add_event_callback(self._event(self._on_message), RoomMessageText)
+        c.add_event_callback(self._event(self._on_bot_message), RoomMessage)
+        c.add_event_callback(self._event(self._on_redaction), RedactionEvent)
+        c.add_event_callback(self._event(self._on_bad_event), (BadEvent, UnknownBadEvent))
         c.add_event_callback(self._event(self._on_media), (RoomMessageImage, RoomMessageAudio, RoomMessageVideo, RoomMessageFile))
         c.add_event_callback(self._event(self._on_reaction), ReactionEvent)
         c.add_event_callback(self._event(self._on_invite, backlog=True), InviteMemberEvent)
@@ -316,6 +343,38 @@ class MatrixTransport:
         if reply_to:
             body = render.strip_reply_fallback(body)
         await self.bridge.on_message(room.room_id, event.sender, body, reply_to=reply_to)
+
+    async def _on_bot_message(self, room: MatrixRoom, event) -> None:
+        """A message or edit from the bot's own account that the bridge didn't send: someone used its token."""
+        if event.sender != self.cfg.user_id or self._ours(event):
+            return
+        content = event.source.get("content") or {}
+        relates = content.get("m.relates_to") or {}
+        if isinstance(relates, dict) and relates.get("rel_type") == "m.replace":
+            await self.bridge.on_tampered(room.room_id, str(relates.get("event_id") or ""), "edit")
+        else:
+            await self.bridge.on_impostor_post(room.room_id)
+
+    async def _on_redaction(self, room: MatrixRoom, event: RedactionEvent) -> None:
+        """A message deleted. The bridge never deletes its own, so deleting the waiting question is tampering."""
+        if self._ours(event):
+            return
+        await self.bridge.on_tampered(room.room_id, event.redacts or "", "redaction")
+
+    async def _on_bad_event(self, room: MatrixRoom, event) -> None:
+        """Events nio couldn't read: a redaction with `redacts` only in its content (newer rooms), or an
+        odd-looking edit, still count when they touch the waiting question."""
+        source = getattr(event, "source", None) or {}
+        content = source.get("content") or {}
+        if not isinstance(content, dict) or self._ours(event):
+            return
+        if source.get("type") == "m.room.redaction":
+            target = source.get("redacts") or content.get("redacts") or ""
+            await self.bridge.on_tampered(room.room_id, str(target), "redaction")
+        elif source.get("type") == "m.room.message" and source.get("sender") == self.cfg.user_id:
+            relates = content.get("m.relates_to") or {}
+            if isinstance(relates, dict) and relates.get("rel_type") == "m.replace":
+                await self.bridge.on_tampered(room.room_id, str(relates.get("event_id") or ""), "edit")
 
     async def _on_reaction(self, room: MatrixRoom, event: ReactionEvent) -> None:
         if event.sender != self.cfg.user_id:
