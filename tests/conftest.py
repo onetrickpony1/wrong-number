@@ -23,6 +23,9 @@ class FakeTransport:
         self.looks: list[tuple[str, str, str]] = []  # (room, Claude's name there, picture file)
         self.replies: list[tuple[str, str, str]] = []  # (room, the reply's event, the event it replies to)
         self.created: list[tuple[str, str, str]] = []  # (room, name, topic)
+        self.polls: list[tuple[str, str, list]] = []  # polls the bot posted
+        self.ended: list[tuple[str, str]] = []
+        self.votes: list[tuple[str, str, list, bool]] = []
         self.event = asyncio.Event()
 
     async def send(self, room_id, text, *, notice=False, reply_to=""):
@@ -34,6 +37,20 @@ class FakeTransport:
 
     async def edit(self, room_id, event_id, text, *, notice=True):
         self.edits.append((room_id, event_id, text))
+        self.event.set()
+        return True
+
+    async def send_poll(self, room_id, question, answers):
+        self.polls.append((room_id, question, list(answers)))
+        self.event.set()
+        return f"$poll{len(self.polls)}"
+
+    async def end_poll(self, room_id, poll_id, text=""):
+        self.ended.append((room_id, poll_id))
+        self.event.set()
+
+    async def vote(self, room_id, poll_id, answer_ids, unstable):
+        self.votes.append((room_id, poll_id, list(answer_ids), unstable))
         self.event.set()
         return True
 

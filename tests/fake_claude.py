@@ -103,7 +103,11 @@ for line in sys.stdin:
         text(f"blocks:{kinds}|{texts}")
         result()
         continue
-    if body.startswith("ask"):
+    if body.startswith("[The user posted a poll"):
+        question = body.split("Poll: ", 1)[1].split("\n", 1)[0]
+        text({"pick2": "2", "reason": "1 - it is the cheapest\nAnd quick.", "words": "I can't choose.",
+              "many": "1, 3", "named": "2. Blue"}.get(question, question))
+    elif body.startswith("ask"):
         out({"type": "assistant", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": "rm x"}}]}})
         r = control({"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "rm x"}})
         text(f"{r['behavior']}:{r.get('message', '')}")
