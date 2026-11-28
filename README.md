@@ -30,8 +30,9 @@ Claude:             Fixed: the handler was attached twice. Tests pass. Want me t
   tap. Long edits come with the whole change attached as a `.diff` file.
 - **Trust a chat for a while.** `!trust 30m` lets permission prompts in one chat through by themselves, for up
   to 2 hours. Each one is still posted quietly as a record. Plans, Claude's questions, prompts with a ⚠ warning,
-  file changes outside the chat's folder or to settings and start-up files, and commands that mention
-  wrong-number, Claude's settings or sudo are still asked.
+  file changes outside the chat's folder or to settings and start-up files (every file change when the chat
+  works in your home folder), and commands that mention wrong-number, Claude's settings or sudo are still asked.
+  Other commands are let through, and they can change anything you can.
 - **One progress message per turn.** Claude's steps show in a single message that updates as it works, and it
   doesn't buzz your phone. Replies and questions do.
 - **You decide what buzzes.** `!mute` stops a chat's replies buzzing your phone (questions still do), and

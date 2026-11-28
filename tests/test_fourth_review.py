@@ -213,7 +213,7 @@ def test_trust_asks_about_writes_outside_the_folder_and_to_settings(tmp_path, mo
     assert needs_asking("Write", {"file_path": str(project / "innocent.txt"), "content": "x"}, cwd)
     # a chat whose folder is your home: start-up files and settings are still asked
     home_cwd = str(home)
-    assert not needs_asking("Write", {"file_path": str(home / "notes.txt"), "content": "x"}, home_cwd)
+    assert needs_asking("Write", {"file_path": str(home / "notes.txt"), "content": "x"}, home_cwd)  # every change
     for rel in (".bashrc", ".profile", ".zshrc", ".config/fish/config.fish", ".ssh/authorized_keys",
                 ".local/bin/ls", ".claude/settings.json", ".config/systemd/user/x.service",
                 ".local/share/systemd/user/x.service", "wn-settings/config.toml", ".config/anything"):

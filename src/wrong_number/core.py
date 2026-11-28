@@ -51,7 +51,7 @@ CHAT_HELP = """**Chat commands.**
 - `!mute` stops Claude's replies here buzzing your phone (questions still do). `!mute all` silences everything, `!unmute` undoes it.
 - `!restart` restarts Claude in this chat. The conversation carries on.
 - `!status` shows the folder, session ID and state.
-- `!trust 10m` allows permission prompts here by themselves for 10 minutes (up to 2 hours), posting each as a record. Plans, questions, ⚠ prompts, changes outside this folder or to settings, and commands naming wrong-number, `.claude` or sudo are still asked. `!trust off` ends it.
+- `!trust 10m` allows permission prompts here by themselves for 10 minutes (up to 2 hours), posting each as a record. Plans, questions, ⚠ prompts, changes outside this folder or to settings (every change, when the folder is your home), and commands naming wrong-number, `.claude` or sudo are still asked. Other commands are let through and can change anything you can. `!trust off` ends it.
 - `!screen` sends a screenshot of this computer's screen. `!screen window` sends the active window.
 - `!close` or `/exit` ends this chat and takes it off your chat list.
 Anything else goes to Claude."""

@@ -117,16 +117,26 @@ ran. These are always asked as usual, trusted or not:
   (after `~`, `..` and links are resolved), and any to settings or start-up files even inside it: `~/.claude`,
   `~/.claude.json`, `~/.config` (wrong-number's own settings, systemd user units and fish among them), wrong-number's
   settings folder wherever it is, shell start-up files (`~/.bashrc`, `~/.profile`, `~/.zshrc` and the like),
-  `~/.ssh`, `~/.gnupg`, `~/.local/bin`, `~/.local/share/systemd`, `~/.gitconfig`, and a `.claude` or `.git` folder
-  anywhere (project settings and hooks)
+  `~/.ssh`, `~/.gnupg`, `~/.local/bin`, `~/.local/share/systemd`, `~/.gitconfig`, anything hidden directly in
+  your home folder (`~/.vimrc`, `~/.tmux.conf`, `~/.cargo` and every other `~/.*`), installed tools and libraries
+  (`~/.local/share/uv`, `~/.local/lib`), your own commands (`~/bin`, `~/.cargo/bin`), menu entries
+  (`~/.local/share/applications`), wrong-number's own code and the Python it runs in, and a `.claude`, `.git`,
+  `.vscode` or `.idea` folder or `.envrc` file anywhere (project settings, hooks, tasks and start-up code). On
+  macOS and Windows the names are matched in any case, so `.GIT` and `.Claude` count
+- every file change when the chat's folder is your home folder (the default for `new` without `in` and for rooms
+  you invite the bot to), `/`, or any folder holding your home folder: "inside the chat's folder" would cover
+  nearly everything there, other projects' code and wrong-number's own included. `!trust` says so when you start
+  it. Give a chat its own project folder (`new NAME in ~/Apps/site`) for trust to let file changes through
 - Bash commands that mention `wrong-number`, `wrongnumber`, `.claude`, `sudo`, `doas`, `pkexec`, `crontab`,
   `systemctl` or `systemd`, `~/.ssh`, shell start-up files, fish's settings or `~/.local/bin`. Quotes and
   backslashes are taken out before the check, but it is a list of words, not a reading of what the command does:
   a command can still reach these places in a way the list doesn't spot. Trust lets through only what Claude Code
   would have asked you about, so it is as safe as answering yes to each of those prompts, no safer.
 
-Everything else is let through, including other Bash commands, file changes inside the chat's folder, web
-fetches and searches (WebFetch, WebSearch) and MCP tools.
+Everything else is let through, including other Bash (and PowerShell) commands, file changes inside the chat's
+folder, web fetches and searches (WebFetch, WebSearch) and MCP tools. A command that is let through can change
+anything you can change on the computer, the places above included, as long as it doesn't name one of the listed
+words. `!trust` and `!help` say this too.
 
 Trust is kept in memory only. It ends when its time runs out (with a short note in the chat), with `!trust off`,
 when the chat is closed, or when wrong-number restarts. A chat going to sleep keeps it, because the time limit is

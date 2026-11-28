@@ -13,7 +13,12 @@ that holds settings or start-up code (``~/.claude``, ``~/.config``, shell
 start-up files, ``~/.ssh``, ``~/.local/bin``, a ``.claude`` or ``.git``
 folder), and a Bash command that mentions wrong-number, Claude's settings,
 sudo or those places. The Bash check is a list of words, not a reading of
-what the command does, so it is a safety net, not a wall.
+what the command does, so it is a safety net, not a wall: any other command
+is let through and can change anything you can.
+
+When the chat's folder is your home folder (the default), `/`, or any folder
+holding your home folder, "inside the chat's folder" would cover nearly
+everything, so there every file change is asked.
 """
 
 from __future__ import annotations
@@ -22,6 +27,7 @@ import asyncio
 import logging
 import os
 import re
+import sys
 import time
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -74,8 +80,13 @@ HOME_PLACES = (".claude", ".claude.json", ".config", ".ssh", ".local/bin", ".loc
                ".bash_profile", ".bash_login", ".bash_logout", ".profile", ".zshrc", ".zprofile", ".zshenv",
                ".zlogin", ".zlogout", ".cshrc", ".tcshrc", ".kshrc", ".inputrc", ".xprofile", ".xinitrc",
                ".xsessionrc", ".pam_environment", ".gitconfig", ".npmrc", ".pypirc", ".gnupg", ".netrc")
-# Folders that hold settings or hooks wherever they are, also inside the chat's own folder
-NEVER_FOLDERS = {".claude", ".git"}
+# More places under your home that hold code that runs later: installed tools and libraries, your own
+# commands, menu entries. Anything hidden directly in your home folder (~/.*) is asked too.
+HOME_CODE = (".local/share/uv", ".local/lib", ".local/share/applications", "bin", ".cargo/bin")
+# Folders and files that hold settings, hooks or tasks wherever they are, also inside the chat's own folder
+NEVER_FOLDERS = {".claude", ".git", ".vscode", ".idea", ".envrc"}
+# Paths are compared without regard to case where the file system usually ignores it, so .GIT counts
+FOLD_CASE = sys.platform in ("darwin", "win32")
 # Words that make a Bash command always asked. Quotes and backslashes are taken out first, so `s\udo` counts.
 BASH_WORDS = ("wrong-number", "wrongnumber", "wrong_number", ".claude", "sudo", "doas", "pkexec", "su -",
               "crontab", "systemctl", "systemd", ".ssh", "authorized_keys", ".bashrc", ".bash_profile",
@@ -91,17 +102,42 @@ def _real(path: str, cwd: str) -> str:
     return os.path.realpath(path)
 
 
+def _fold(path: str) -> str:
+    return os.path.normcase(path).casefold() if FOLD_CASE else path
+
+
 def _inside(path: str, folder: str) -> bool:
+    path, folder = _fold(path), _fold(folder)
     try:
         return os.path.commonpath([path, folder]) == folder
     except ValueError:  # different drives on Windows
         return False
 
 
+def _home() -> str:
+    return os.path.realpath(os.path.expanduser("~"))
+
+
+def holds_home(cwd: str) -> bool:
+    """True when the chat's folder is your home folder, `/`, or another folder that holds your home
+    folder: there "inside the chat's folder" covers nearly everything, so every file change is asked."""
+    if not cwd:
+        return True
+    return _inside(_home(), os.path.realpath(os.path.expanduser(cwd)))
+
+
+def _own_places() -> list[str]:
+    """wrong-number's own code and the Python it runs in: a change there runs at the next start."""
+    import wrong_number
+
+    places = [os.path.dirname(os.path.realpath(wrong_number.__file__)), os.path.realpath(sys.prefix)]
+    return [p for p in places if p and _fold(p) != _fold(os.path.realpath(os.sep))]
+
+
 def risky_path(path: str, cwd: str) -> bool:
     """True for a file edit that could outlive trust: outside the chat's folder, or somewhere that holds
     settings or start-up code (wrong-number's and Claude's own settings, shell start-up files and so on)."""
-    if not cwd:
+    if holds_home(cwd):
         return True
     real = _real(path, cwd)
     folder = os.path.realpath(os.path.expanduser(cwd))
@@ -109,12 +145,17 @@ def risky_path(path: str, cwd: str) -> bool:
         return True
     from .config import config_dir
 
-    home = os.path.realpath(os.path.expanduser("~"))
-    places = [os.path.join(home, p) for p in HOME_PLACES] + [os.path.realpath(config_dir())]
+    home = _home()
+    places = ([os.path.join(home, p) for p in HOME_PLACES + HOME_CODE] + [os.path.realpath(config_dir())]
+              + _own_places())
     if any(_inside(real, p) for p in places):
         return True
-    parts = set(os.path.relpath(real, folder).split(os.sep))
-    return bool(parts & NEVER_FOLDERS)
+    if _inside(real, home):
+        first = os.path.relpath(real, home).split(os.sep)[0]
+        if first.startswith("."):
+            return True  # a hidden file or folder directly in your home folder
+    parts = {_fold(p) for p in os.path.relpath(real, folder).split(os.sep)}
+    return bool(parts & {_fold(p) for p in NEVER_FOLDERS})
 
 
 def risky_command(command: str) -> bool:
@@ -132,7 +173,7 @@ def needs_asking(name: str, tool_input: dict[str, Any], cwd: str = "") -> bool:
         path = tool_input.get(FILE_TOOLS[name]) or tool_input.get("file_path") or tool_input.get("notebook_path")
         if not isinstance(path, str) or not path.strip() or risky_path(path, cwd):
             return True
-    if name == "Bash" and risky_command(str(tool_input.get("command", ""))):
+    if name in ("Bash", "PowerShell") and risky_command(str(tool_input.get("command", ""))):
         return True
     warned = [key for key, text in render.WARNINGS.items() if "⚠" in text]
     if any(tool_input.get(key) for key in warned):
@@ -229,7 +270,13 @@ class Trust:
         text = (f"Trusted for {left(minutes * 60)}, until {clock(end)}: permission prompts in this chat are allowed "
                 "by themselves and posted quietly as a record. Still asked: plans, Claude's questions, prompts "
                 "with a ⚠ warning, file changes outside this chat's folder or to settings and start-up files, and "
-                "commands that mention wrong-number, Claude's settings or sudo. `!trust off` ends it.")
+                "commands that mention wrong-number, Claude's settings or sudo. Other commands are let through, "
+                "and a command can change anything on this computer that you can. `!trust off` ends it.")
+        if holds_home(live.chat.cwd):
+            if os.path.realpath(os.path.expanduser(live.chat.cwd or "~")) == _home():
+                text += "\n\nThis chat works in your home folder, so file changes are still asked."
+            else:
+                text += "\n\nThis chat works in a folder that holds your home folder, so file changes are still asked."
         if capped:
             text = "That's longer than 2 hours, so it's 2 hours. " + text
         if live.waiting:
