@@ -21,6 +21,7 @@ from typing import Any, Callable, Protocol
 from . import render
 from .activity import Activity
 from .config import Chat, Config, State, private_dir, write_new
+from .notifying import NOTIFY_COMMANDS, NotifyControls
 from .session import ClaudeSession, Decision, Handlers
 
 log = logging.getLogger(__name__)
@@ -31,6 +32,8 @@ LOBBY_HELP = """**wrong-number lobby.** Each chat with me is its own Claude sess
 - `resume SESSION-ID [NAME]` opens a chat on a session you started in a terminal.
 - `list` shows your chats and what each is doing.
 - `usage` shows how much of your Claude limits is used.
+- `status` shows every chat at once: what each is doing, for how long, and whether it's muted.
+- `quiet 23-08` keeps every chat from buzzing your phone between those hours, questions included. `quiet off` ends it.
 - `close NAME` ends a chat. Its session stays on disk, so `claude --resume` still finds it.
 - `help` shows this.
 
@@ -42,12 +45,14 @@ CHAT_HELP = """**Chat commands.**
 - `!model NAME` switches model for this chat (`opus`, `sonnet`, `haiku` or a full name). `!model` shows it.
 - `!mode NAME` switches permission mode: `default`, `acceptEdits`, `plan`, `auto`. `!mode` shows it.
 - `!usage` shows how much of your Claude limits is used.
+- `!mute` stops Claude's replies here buzzing your phone (questions still do). `!mute all` silences everything, `!unmute` undoes it.
 - `!restart` restarts Claude in this chat. The conversation carries on.
 - `!status` shows the folder, session ID and state.
 - `!close` ends this chat.
 Anything else goes to Claude."""
 
 CHAT_COMMANDS = {"stop", "restart", "status", "close", "help", "agents", "agent", "model", "mode", "usage"}
+CHAT_COMMANDS |= NOTIFY_COMMANDS
 MODES = ("default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions")
 
 
@@ -206,7 +211,7 @@ ANSWER_GAP = 1.5  # seconds a question is up before a typed answer counts
 SessionFactory = Callable[..., ClaudeSession]
 
 
-class Bridge:
+class Bridge(NotifyControls):
     def __init__(
         self,
         cfg: Config,
@@ -313,7 +318,8 @@ class Bridge:
         room = live.chat.room_id
         old = live.prompt_event
         event_id = await self.t.send(room, "Other messages arrived below the waiting question, so here it is again. "
-                                     "Answer this one:\n\n" + live.prompt_text, quiet=True)
+                                     "Answer this one:\n\n" + live.prompt_text, quiet=True,
+                                     notice=not self.buzzes(live.chat, "question"))
         if not event_id:
             return
         self._spawn(self._mark_prompt(live, old, live.prompt_text, "■ Asked again below."))
@@ -626,8 +632,9 @@ class Bridge:
         live = self.live.get(room)
         if live and live.waiting:
             shown += "\n\n_A question above is still waiting for your answer._"
+        notice = not self.buzzes(chat, "question")
         for part in render.split_message(shown):
-            if not await self.t.send(room, part):
+            if not await self.t.send(room, part, notice=notice):
                 raise RuntimeError("the chat server didn't take the message")
         if wake and chat and not chat.closed:
             if wait_wake:
@@ -699,6 +706,8 @@ class Bridge:
         if not words:
             return
         cmd, args = words[0].casefold().lstrip("/!"), words[1:]
+        if await self.lobby_more(cmd, args):
+            return
         if cmd == "new":
             name, cwd = _split_in(args)
             await self._new_chat(name or self._next_name(), cwd)
@@ -838,6 +847,8 @@ class Bridge:
     async def _chat_command(self, live: Live, cmd: str, args: list[str] | None = None) -> None:
         args = args or []
         room = live.chat.room_id
+        if await self.notify_command(live, cmd, args):
+            return
         if cmd == "stop":
             answered = live.waiting
             live.stopped_at = live.user_stopped_at = time.monotonic()
@@ -853,7 +864,8 @@ class Bridge:
         elif cmd == "status":
             s = live.session
             sid = (s.session_id if s else live.chat.session_id) or "not started yet"
-            await self.t.send(room, f"`{live.chat.cwd}`, session `{sid}`, {self._status(live)}.", notice=True)
+            await self.t.send(room, f"`{live.chat.cwd}`, session `{sid}`, {self._status(live)}.\n"
+                              + self.notify_line(live.chat), notice=True)
         elif cmd == "close":
             await self._close(live.chat, leave=True, tell_lobby=True)
         elif cmd == "agents":
@@ -901,7 +913,7 @@ class Bridge:
         elif cmd == "usage":
             await self.t.send(room, self.usage_text(), notice=True)
         else:
-            await self.t.send(room, CHAT_HELP, notice=True)
+            await self.t.send(room, CHAT_HELP + "\n\n" + self.notify_line(live.chat), notice=True)
 
     async def _send_long(self, live: Live, head: str, body: str, filename: str) -> None:
         """Send a heading and text. Long text goes as a file, with the start shown."""
@@ -1007,8 +1019,9 @@ class Bridge:
                 live.segment += 1
                 live.progress_event = ""
             live.turn_text.append(t)
+            notice = self.reply_notice(live)
             for part in render.split_message(t):
-                await self.t.send(room, part)
+                await self.t.send(room, part, notice=notice)
 
         async def tool(name: str, tool_input: dict[str, Any]) -> None:
             pass  # shown through the progress message (raw events)
@@ -1080,7 +1093,7 @@ class Bridge:
                 msg = f"Claude stopped (exit code {code}). Your next message starts it again."
                 if stderr:
                     msg += "\n\n" + render.code_block(stderr[-1500:])
-                await self.t.send(room, msg)
+                await self.t.send(room, msg, notice=not self.buzzes(live.chat, "question"))
 
         async def error(detail: str) -> None:
             await self.t.send(room, f"Claude reported an error: {detail[:2000]}", notice=True)
@@ -1109,7 +1122,7 @@ class Bridge:
         answered = False
         try:
             await self._set_typing(live, False)
-            event_id = await self.t.send(live.chat.room_id, prompt)
+            event_id = await self.t.send(live.chat.room_id, prompt, notice=not self.buzzes(live.chat, "question"))
             if not event_id:
                 raise RuntimeError("the question couldn't be sent to the chat")
             # Only now, so a message sent before the question appeared isn't taken as
@@ -1295,6 +1308,7 @@ class Bridge:
             "turn_text": list(live.turn_text),
             "voice": live.voice_turn,
             "task": live.progress_task,
+            "started": live.activity.turn_started,
         }
 
     async def _end_turn(self, live: Live, end: dict[str, Any]) -> None:
@@ -1308,8 +1322,7 @@ class Bridge:
                 await self._write_progress(live, event_id, end["text"])
                 if live.progress_event == event_id:
                     live.progress_event = ""
-        if not end["turn_text"] and end["tools"]:
-            await self.t.send(live.chat.room_id, "✓ Done.")  # a normal message, so the phone buzzes
+        await self.finish_note(live, end)  # "✓ Done.", and the buzz for a long turn (notifying.py)
         if end["voice"] and end["turn_text"] and self.speaker and self.cfg.voice_replies:
             self._spawn(self._speak(live, "\n\n".join(end["turn_text"])))
 
