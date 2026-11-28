@@ -28,6 +28,9 @@ Claude:             Fixed: the handler was attached twice. Tests pass. Want me t
 - **Permission prompts in the chat.** Tap 👍 or 👎, or reply `yes`, `no` or `always`. Any other reply is a no,
   and Claude gets your words as the reason. Claude's multiple-choice questions arrive as numbered lists you can
   tap. Long edits come with the whole change attached as a `.diff` file.
+- **Trust a chat for a while.** `!trust 30m` lets permission prompts in one chat through by themselves, for up
+  to 2 hours. Each one is still posted quietly as a record. Plans, Claude's questions and prompts with a ⚠ warning
+  are still asked.
 - **One progress message per turn.** Claude's steps show in a single message that updates as it works, and it
   doesn't buzz your phone. Replies and questions do.
 - **See the subagents.** Subagents Claude starts show in the progress message with what each is doing. `!agents`
@@ -36,6 +39,10 @@ Claude:             Fixed: the handler was attached twice. Tests pass. Want me t
   computer, as well as in text.
 - **Per-chat model and mode.** `!model opus` or `!mode plan` changes one chat without a restart. `!usage`
   shows how much of your Claude limits is used.
+- **See the screen.** `!screen` sends a screenshot of the computer's screen into the chat, and `!screen window`
+  the active window.
+- **Search your chats.** `find contact form` in the lobby searches what you and Claude said in every chat and
+  mirror chat, newest first.
 - **Messages at set points.** `wrong-number notify "PR #12 is ready"` posts into a chat from any script, cron job or
   Claude itself. `--wake` also hands the message to Claude, so it can act on it.
 - **Carry on anywhere.** Sessions are saved as usual: `claude --resume` opens a chat's session in a terminal, and
@@ -93,6 +100,8 @@ In the lobby:
 | `new NAME` | opens a new chat; add `in FOLDER` to start in that folder |
 | `resume SESSION-ID [NAME]` | opens a chat on an existing session |
 | `list` | shows your chats and what each is doing |
+| `find TEXT` | searches what you and Claude said in all chats, newest first |
+| `screen`, `screen window` | sends a screenshot of the whole screen, or of the active window |
 | `close NAME` | ends a chat; its session stays on disk |
 
 In a terminal on the computer:
@@ -115,6 +124,8 @@ In a chat:
 | `!model NAME`, `!mode NAME` | switches model or permission mode for this chat |
 | `!usage` | shows how much of your Claude limits is used |
 | `!restart` | restarts Claude with the conversation intact |
+| `!trust 10m`, `!trust off` | allows permission prompts here by themselves for a while (up to 2 hours), each posted as a record |
+| `!screen`, `!screen window` | sends a screenshot of the whole screen, or of the active window |
 | `!status`, `!close` | shows the folder and session ID, ends the chat (also: leave the room in your app) |
 
 Everything else goes to Claude.

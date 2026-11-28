@@ -72,6 +72,7 @@ class Config:
     voice_replies: bool = True
     tts_voice: str = "en_GB-jenny_dioco-medium"
     announce_online: bool = True
+    screenshots: bool = True
     extra: dict[str, Any] = field(default_factory=dict)
 
     @property
