@@ -131,7 +131,8 @@ without a restart. Both are saved per chat and used when the chat starts again. 
 ## Permissions
 
 Questions come with ready-made reactions: 👍 and 👎 on permission prompts, and number reactions on
-multiple-choice questions. Tapping one answers, as does typing. For an edit too long to read in the prompt, the
+multiple-choice questions. Tapping one answers, as does typing. With `question_polls` on (the default), a
+single-choice question from Claude also comes as a poll just below it (see Polls). For an edit too long to read in the prompt, the
 whole change is attached as a `.diff` file just before it (for a huge edit, the old and new text in full). A
 Write prompt says whether it replaces an existing file and how big it is, but never shows that file's current
 contents: those would reach the chat before you had approved anything.
@@ -361,6 +362,29 @@ round trip on every answer would slow answers down for nothing.
 wrong-number doesn't read end-to-end encrypted messages. Chats it opens are unencrypted. If you invite it to an
 encrypted room, or turn encryption on in a chat, it says why and leaves.
 
+## Polls
+
+**Your polls.** A poll you post in a chat (`m.poll.start`, or `org.matrix.msc3381.poll.start`, the unstable
+kind Element and Element X send) gets a read receipt and goes to Claude as a message: the question, the numbered
+answers, how many may be picked, and a request to reply with only the number of its choice. When the reply
+starts with valid numbers (no more than the poll allows), the bot votes with them: an `m.poll.response`, and also
+an `org.matrix.msc3381.poll.response` when your poll was the unstable kind. A plain pick is the vote alone. A
+reason after the number comes as a short reply to the poll. A reply that isn't a valid pick ("3 files changed"
+isn't taken as a vote) is posted as a reply to the poll instead. Once the turn ends, no vote is waited for any
+more. Votes on your own polls, and polls you end, get a read receipt and nothing else. Polls in the lobby, a
+mirror chat or a subagent chat get a short note.
+
+**Claude's questions.** A single-choice AskUserQuestion question with 2 to 20 answers also comes as a poll below
+the question. A vote in it answers the question as tapping a number does, with the same rules: only your account,
+only that poll, only while the question waits. Changing or deleting the poll while it waits answers no, as for
+the question itself. Once the question is answered any way (a vote, a tap, typing, `!stop`, or Claude withdrawing
+it), the bot ends the poll. Questions with several answers allowed stay number lists to type into: a poll sends
+a vote on every tap, so the first tap would answer.
+
+**Other things you send.** Stickers, locations, calls and other kinds of event wrong-number can't read get a
+read receipt and a short note saying Claude didn't see them, so they don't look undelivered. An emote (`/me
+waves`) goes to Claude as `* waves`.
+
 ## Photos, files and voice
 
 Files you send are downloaded into `files/<chat name>/` in the config folder (see `files_dir`). Then:
@@ -436,6 +460,7 @@ is also sent to Claude as a message starting with `[notification]`.
 - `render.py`: message text, splitting, and reading your replies
 - `activity.py`: the progress message and subagent tracking
 - `subchats.py`: each subagent's own view-only chat, and the paced queue that writes to them
+- `polls.py`: reading polls and votes, and Claude's vote from its reply
 - `voice.py`: speech to text for voice messages
 - `speech.py`: spoken replies
 - `control.py`: the local control port and the run lock

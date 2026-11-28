@@ -27,7 +27,9 @@ Claude:             Fixed: the handler was attached twice. Tests pass. Want me t
   inline.
 - **Permission prompts in the chat.** Tap 👍 or 👎, or reply `yes`, `no` or `always`. Any other reply is a no,
   and Claude gets your words as the reason. Claude's multiple-choice questions arrive as numbered lists you can
-  tap. Long edits come with the whole change attached as a `.diff` file.
+  tap, and single-choice ones also as a poll you can vote in. Long edits come with the whole change attached as
+  a `.diff` file.
+- **Polls.** Post a poll in a chat and Claude votes in it. If it has a reason, it adds one short reply.
 - **Trust a chat for a while.** `!trust 30m` lets permission prompts in one chat through by themselves, for up
   to 2 hours. Each one is still posted quietly as a record. Plans, Claude's questions, prompts with a ⚠ warning,
   file changes outside the chat's folder or to settings and start-up files (every file change when the chat

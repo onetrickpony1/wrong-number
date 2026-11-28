@@ -13,6 +13,13 @@
   or adding to the conversation, as in Claude Code. It works while a turn runs or a permission question waits,
   never answers that question, wakes a sleeping chat, and the answer comes as a reply to your message. In a
   subagent chat it asks the chat's Claude about that subagent. Mirror chats refuse it with a note.
+- **Polls.** A poll you post in a chat goes to Claude, and Claude votes in it, with a short reply when it has a
+  reason. Claude's single-choice questions also come as a poll, and voting answers them (`question_polls =
+  false` turns that off). Both the stable and the unstable (MSC3381) poll events are read.
+
+### Fixes
+- Polls, stickers, locations and other things the bridge can't read no longer look undelivered: they get a read
+  receipt, and the ones Claude can't see get a short note saying so.
 
 ## 0.2.0 - 2026-11-28
 
