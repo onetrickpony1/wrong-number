@@ -24,9 +24,7 @@ from typing import TYPE_CHECKING, Any
 
 from . import registry, render
 from .config import Chat, Mirror
-from .render import tool_summary
-
-EXIT_WORDS = {"/exit", "/quit", "/close", "!exit", "!quit"}  # same as core.EXIT_WORDS
+from .render import EXIT_WORDS, tool_summary
 
 if TYPE_CHECKING:  # pragma: no cover
     from .core import Bridge
@@ -184,11 +182,19 @@ class Mirrors:
             return
         ours, our_pids = self._ours()
         running = {}
+        now = time.time()
+        changed = False
         for s in sessions:
             if s["sessionId"] in ours or s.get("pid") in our_pids:
                 continue
+            if s["sessionId"] in self.state.dismissed and s["sessionId"] not in self.state.mirrors:
+                # You closed its chat while it ran: no new one. Remembered until it hasn't run for a day.
+                if now - self.state.dismissed[s["sessionId"]] > 600:
+                    changed = True  # saved now and then, not every poll
+                self.state.dismissed[s["sessionId"]] = now
+                continue
             running[s["sessionId"]] = s
-        changed = False
+        changed = self.state.prune_dismissed(now) or changed
         # A new session is followed from its second sighting (10 s later): by then a
         # session wrong-number itself just started has reported its ID.
         seen_before, self._seen = self._seen, set(running)
@@ -211,7 +217,6 @@ class Mirrors:
             await self._follow(mirror)
             changed = changed or mirror.offset != before  # saved, so nothing is posted twice after a restart
             changed = await self._check_waiting(mirror, s) or changed
-        now = time.time()
         for sid, mirror in list(self.state.mirrors.items()):
             if sid in running:
                 continue
@@ -356,8 +361,16 @@ class Mirrors:
                 await self._say(mirror, self._remote_text(mirror))
         if why is None:
             return await self._end_wait(mirror) or changed
-        wait = f"{entry.get('statusUpdatedAt', '')}|{why}"
-        if mirror.waiting_key == wait:
+        stamp = entry.get("statusUpdatedAt") or s.get("statusUpdatedAt")
+        if stamp:
+            wait = f"{stamp}|{why}"
+            same = mirror.waiting_key == wait
+        else:
+            # No time to tell waits apart: one that is still up (same reason) is the same wait, and a new
+            # one gets its own key from the clock, so two waits never share one.
+            wait = f"~{time.time_ns()}|{why}"
+            same = mirror.waiting_key.startswith("~") and mirror.waiting_key.endswith(f"|{why}")
+        if same:
             return changed  # the same wait: said already (or the message couldn't be sent; no retry every poll)
         await self._end_wait(mirror)
         what = registry.describe_wait(why)
@@ -404,7 +417,9 @@ class Mirrors:
             # Only the "waiting for you" alerts ever buzz here, so `!mute` silences them as `!mute all` does
             await self._say(mirror, self.bridge.set_mute(mirror, ["all"], unmute=parts[0] == "unmute"))
         elif word == "!close" or word in EXIT_WORDS:
-            await self._remove(mirror, "Closed. The session itself carries on on the computer.", archive=True)
+            self.state.dismiss(mirror.session_id)  # or the next poll would open a new chat for it
+            await self._remove(mirror, "Closed. The session itself carries on on the computer, and it won't get "
+                               "a chat here again.", archive=True)
             self.bridge._save()
         else:
             await self._say(mirror, "This chat only shows a session running on your computer: messages here can't "
@@ -418,6 +433,7 @@ class Mirrors:
         if mirror is None:
             return False
         self.state.mirrors.pop(mirror.session_id, None)
+        self.state.dismiss(mirror.session_id)  # you left it, or someone else came in: no new chat for it
         self._steps.pop(mirror.session_id, None)
         try:
             await self.bridge.t.leave(room_id)

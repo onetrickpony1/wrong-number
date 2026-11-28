@@ -208,10 +208,13 @@ def test_terminal_and_phone_see_each_other(make_bridge, tmp_path):
         kinds = [(k, x) for _, k, x, _ in await feed.after(0, wait=0)]
         assert ("you", "and from the phone") in kinds and ("terminal", "hello from the terminal") in kinds
         assert ("message", "echo:hello from the terminal") in kinds
-        # answering a question from the terminal
+        # a question can't be answered from the terminal (any Claude session could type there), only from the phone
         await b.from_terminal(room, "ask")
         await t.wait_for(lambda: any("Allow Bash?" in x for x in t.texts(room)))
         await b.from_terminal(room, "yes")
+        await t.wait_for(lambda: any("not as the answer" in x for x in t.texts(room)))
+        assert b.live[room].waiting
+        await b.on_message(room, OWNER, "yes")
         await t.wait_for(lambda: "allow:" in t.texts(room))
         await b.shutdown()
     run(go())

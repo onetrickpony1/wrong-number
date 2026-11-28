@@ -74,6 +74,7 @@ class Config:
     announce_online: bool = True
     screenshots: bool = True
     buzz_after_seconds: int = 0  # 0: every reply buzzes; more: only turns that took this long
+    terminal_answers: bool = False  # lines typed in `wrong-number open` may answer questions and change settings
     extra: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -193,6 +194,7 @@ class Chat:
     fork: bool = False  # the next start copies session_id into a new conversation (--fork-session)
     picture: int = 0  # which of the chat pictures this chat has (0: none yet)
     mute: str = ""  # "": replies and questions buzz, "replies": only questions do, "all": nothing does
+    invited: bool = False  # you made the room and invited the bot: closing it never removes you from it
 
 
 @dataclass
@@ -215,6 +217,18 @@ class Mirror:
     waiting_key: str = ""  # which wait it was posted for, so one wait is posted once
 
 
+def _int(value: Any, default: int = 0) -> int:
+    """A number from state.json, or the default when a hand edit left something else there."""
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+DISMISSED_KEEP = 24 * 3600  # a closed mirror's session is remembered this long after it was last seen running
+DISMISSED_MAX = 500
+
+
 class State:
     """Chats, the Matrix sync position and the local control port."""
 
@@ -231,32 +245,67 @@ class State:
         self.lobby_look: int = 0  # which version of the lobby's name and picture it has
         self.picture_urls: dict[str, str] = {}  # picture file name -> its mxc:// address once uploaded
         self.quiet: str = ""  # quiet hours, "HH:MM-HH:MM" on the computer's clock ("": none)
+        # sessions whose mirror chat you closed while they ran -> when last seen running (time.time())
+        self.dismissed: dict[str, float] = {}
         self._extra: dict[str, Any] = {}
         if self.path.exists():
             self._load()
 
     def _load(self) -> None:
         data = json.loads(self.path.read_text(encoding="utf-8"))
-        self.lobby = data.pop("lobby", "")
-        self.since = data.pop("since", "")
-        self.control_port = data.pop("control_port", 0)
-        self.control_token = data.pop("control_token", "")
-        self.picture_order = [n for n in data.pop("picture_order", []) if isinstance(n, int)]
-        self.picture_next = int(data.pop("picture_next", 0) or 0)
-        self.lobby_look = int(data.pop("lobby_look", 0) or 0)
-        quiet = data.pop("quiet", "")
-        self.quiet = quiet if isinstance(quiet, str) else ""
+        if not isinstance(data, dict):
+            data = {}
+        text = lambda v: v if isinstance(v, str) else ""  # noqa: E731
+        self.lobby = text(data.pop("lobby", ""))
+        self.since = text(data.pop("since", ""))
+        self.control_port = _int(data.pop("control_port", 0))
+        self.control_token = text(data.pop("control_token", ""))
+        order = data.pop("picture_order", [])
+        self.picture_order = [n for n in order if isinstance(n, int)] if isinstance(order, list) else []
+        self.picture_next = _int(data.pop("picture_next", 0))
+        self.lobby_look = _int(data.pop("lobby_look", 0))
+        self.quiet = text(data.pop("quiet", ""))
         urls = data.pop("picture_urls", {})
         self.picture_urls = {str(k): str(v) for k, v in urls.items()} if isinstance(urls, dict) else {}
-        for raw in data.pop("mirrors", []):
+        dismissed = data.pop("dismissed_mirrors", {})
+        if isinstance(dismissed, dict):
+            for sid, seen in dismissed.items():
+                try:
+                    self.dismissed[str(sid)] = float(seen)
+                except (TypeError, ValueError):
+                    continue
+        mirrors = data.pop("mirrors", [])
+        for raw in mirrors if isinstance(mirrors, list) else []:
             known = {f.name for f in fields(Mirror)}
-            mirror = Mirror(**{k: v for k, v in raw.items() if k in known})
+            try:
+                mirror = Mirror(**{k: v for k, v in raw.items() if k in known})
+            except (AttributeError, TypeError):
+                continue  # a hand-edited entry missing its IDs
             self.mirrors[mirror.session_id] = mirror
-        for raw in data.pop("chats", []):
+        chats = data.pop("chats", [])
+        for raw in chats if isinstance(chats, list) else []:
             known = {f.name for f in fields(Chat)}
-            chat = Chat(**{k: v for k, v in raw.items() if k in known})
+            try:
+                chat = Chat(**{k: v for k, v in raw.items() if k in known})
+            except (AttributeError, TypeError):
+                continue
             self.chats[chat.room_id] = chat
         self._extra = data
+
+    def dismiss(self, session_id: str, now: float | None = None) -> None:
+        """Remember that you closed this session's mirror chat, so it doesn't get a new one."""
+        self.dismissed[session_id] = time.time() if now is None else now
+        self.prune_dismissed(now)
+
+    def prune_dismissed(self, now: float | None = None) -> bool:
+        """Forget sessions not seen running for a day, and keep the list bounded. True when it changed."""
+        now = time.time() if now is None else now
+        before = len(self.dismissed)
+        self.dismissed = {sid: seen for sid, seen in self.dismissed.items() if now - seen <= DISMISSED_KEEP}
+        if len(self.dismissed) > DISMISSED_MAX:
+            newest = sorted(self.dismissed.items(), key=lambda item: item[1])[-DISMISSED_MAX:]
+            self.dismissed = dict(newest)
+        return len(self.dismissed) != before
 
     def save(self) -> None:
         private_dir(self.path.parent)
@@ -271,6 +320,7 @@ class State:
             lobby_look=self.lobby_look,
             picture_urls=self.picture_urls,
             quiet=self.quiet,
+            dismissed_mirrors=self.dismissed,
             chats=[vars(c) for c in self.chats.values()],
             mirrors=[vars(m) for m in self.mirrors.values()],
         )

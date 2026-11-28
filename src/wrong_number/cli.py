@@ -279,8 +279,18 @@ def cmd_open(args: argparse.Namespace) -> int:
         return 1
     room = info["room"]
     print(f"Chat {info['name']!r} in {info['cwd']}. It is also in your chat app: type here or there.")
-    print("Answer questions with yes, no or always. Commands: !stop, !status, !agents, !close. Ctrl+D leaves "
-          "(the chat stays open).\n")
+    try:
+        from .config import load_config
+
+        answers = load_config().terminal_answers
+    except Exception:
+        answers = False
+    if answers:
+        print("Answer questions with yes, no or always (terminal_answers is on). Commands: !stop, !status, "
+              "!agents, !close. Ctrl+D leaves (the chat stays open).\n")
+    else:
+        print("Answer questions from your phone: lines typed here go to Claude as messages, never as answers. "
+              "Commands here: !stop, !status, !agents, !help. Ctrl+D leaves (the chat stays open).\n")
     done = threading.Event()
 
     def typing() -> None:

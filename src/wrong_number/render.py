@@ -8,6 +8,13 @@ from typing import Any
 
 MAX_MESSAGE = 8000  # characters; the transport splits again by encoded size
 
+# Words that close a chat or a mirror chat, as Claude Code's own /exit does. Shared by core.py and mirror.py.
+EXIT_WORDS = frozenset({"/exit", "/quit", "/close", "!exit", "!quit"})
+
+
+def is_exit(text: str) -> bool:
+    return text.strip().casefold() in EXIT_WORDS
+
 
 def split_message(text: str, limit: int = MAX_MESSAGE) -> list[str]:
     """Split long text on paragraph or line breaks, never inside a code fence if avoidable."""

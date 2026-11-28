@@ -51,21 +51,40 @@ CHAT_HELP = """**Chat commands.**
 - `!mute` stops Claude's replies here buzzing your phone (questions still do). `!mute all` silences everything, `!unmute` undoes it.
 - `!restart` restarts Claude in this chat. The conversation carries on.
 - `!status` shows the folder, session ID and state.
-- `!trust 10m` allows permission prompts here by themselves for 10 minutes (up to 2 hours), posting each as a record. Plans, questions and prompts with a ⚠ warning are still asked. `!trust off` ends it.
+- `!trust 10m` allows permission prompts here by themselves for 10 minutes (up to 2 hours), posting each as a record. Plans, questions, ⚠ prompts, changes outside this folder or to settings, and commands naming wrong-number, `.claude` or sudo are still asked. `!trust off` ends it.
 - `!screen` sends a screenshot of this computer's screen. `!screen window` sends the active window.
 - `!close` or `/exit` ends this chat and takes it off your chat list.
 Anything else goes to Claude."""
 
-EXIT_WORDS = {"/exit", "/quit", "/close", "!exit", "!quit"}  # Claude Code's own /exit works too
-
-
-def is_exit(text: str) -> bool:
-    return text.strip().casefold() in EXIT_WORDS
+EXIT_WORDS = render.EXIT_WORDS  # Claude Code's own /exit works too
+is_exit = render.is_exit
 
 
 CHAT_COMMANDS = {"stop", "restart", "status", "close", "help", "agents", "agent", "model", "mode", "usage",
                  "trust", "screen"}
 CHAT_COMMANDS |= NOTIFY_COMMANDS
+# What a line typed in `wrong-number open` may run (unless terminal_answers is on). Any Claude session on the
+# computer can type there as you, so nothing that answers a question or changes permissions, settings or the
+# chat's life is taken from it. !stop only ever says no, so it stays.
+TERMINAL_COMMANDS = {"stop", "status", "help", "agents", "agent", "usage"}
+TERMINAL_REFUSED = ("came from the computer, so I didn't run it. Answers to questions, and commands that change "
+                    "permissions, settings or the chat itself, only count from your phone.")
+TERMINAL_NOT_ANSWER = ("That came from the computer, so it went to Claude as a message, not as the answer to the "
+                       "waiting question. Answers only count from your phone.")
+
+
+def terminal_may(word: str, args: list[str]) -> bool:
+    """Whether a chat command typed in `wrong-number open` runs: harmless ones, showing the
+    model or mode without changing it, and turning trust off."""
+    if word in TERMINAL_COMMANDS:
+        return True
+    if word in ("model", "mode") and not args:
+        return True
+    if word == "trust" and args:
+        from .trust import parse_minutes
+
+        return parse_minutes(args) == 0
+    return False
 MODES = ("default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions")
 
 
@@ -150,6 +169,7 @@ class Live:
     turn_text: list[str] = field(default_factory=list)
     last_prompt: tuple[str, str] = ("", "")  # (event ID, text) of the question answered last
     voice_turn: bool = False  # the turn was started by a voice message
+    waited: float = 0.0  # seconds this turn spent waiting for your answers (not counted as a long turn)
 
     @property
     def waiting(self) -> bool:
@@ -253,14 +273,22 @@ class Bridge(NotifyControls):
 
     # entry points called by the transport
 
-    async def on_message(self, room_id: str, sender: str, text: str, reply_to: str = "") -> None:
-        """A text message. reply_to: the event it replies to, when it is a reply."""
+    async def on_message(self, room_id: str, sender: str, text: str, reply_to: str = "",
+                         origin: str = "") -> None:
+        """A text message. reply_to: the event it replies to, when it is a reply.
+
+        origin "terminal": a line typed in `wrong-number open`, which reached the bridge through the
+        local control port. Any program running as you can send those, Claude sessions included, so
+        unless terminal_answers is on it never answers a question and only runs harmless commands."""
         if sender != self.cfg.owner:
             return
         arrived = time.monotonic()
         text = text.strip()
         if not text:
             return
+        terminal = origin == "terminal" and not self.cfg.terminal_answers
+        if origin == "terminal" and (room_id == self.state.lobby or (self.mirrors is not None and self.mirrors.by_room(room_id))):
+            return  # the terminal only types into chats
         if self.mirrors is not None and await self.mirrors.on_message(room_id, text):
             return
         if room_id in self.feeds and not (self.feeds[room_id].items and self.feeds[room_id].items[-1][1:3] == ("terminal", text)):
@@ -275,7 +303,12 @@ class Bridge(NotifyControls):
             if word == "stop":
                 await self._chat_command(live, "stop")
                 return
-            if word not in CHAT_COMMANDS and await self._answer(live, text, arrived, reply_to):
+            if terminal and word in CHAT_COMMANDS and not terminal_may(word, [] if word == "close" else parts[1:]):
+                await self.t.send(room_id, f"`{render.plain(text, 60)}` {TERMINAL_REFUSED}", notice=True, quiet=True)
+                return
+            if terminal and word not in CHAT_COMMANDS and live.waiting:
+                await self.t.send(room_id, TERMINAL_NOT_ANSWER, notice=True, quiet=True)
+            elif not terminal and word not in CHAT_COMMANDS and await self._answer(live, text, arrived, reply_to):
                 return
         # One message at a time per room, in order, without holding up other rooms.
         async with self._inbox.setdefault(room_id, asyncio.Lock()):
@@ -289,9 +322,11 @@ class Bridge(NotifyControls):
             parts = text[1:].split() if text.startswith("!") and len(text) > 1 else []
             word = "close" if is_exit(text) else parts[0].casefold() if parts else ""
             if word in CHAT_COMMANDS:
+                if terminal and not terminal_may(word, [] if word == "close" else parts[1:]):
+                    return  # refused above
                 await self._chat_command(live, word, [] if word == "close" else parts[1:])
                 return
-            if await self._answer(live, text, arrived, reply_to):
+            if not terminal and await self._answer(live, text, arrived, reply_to):
                 return
             await self._to_claude(live, text, arrived=arrived)
 
@@ -516,7 +551,7 @@ class Bridge(NotifyControls):
                 self._save()
             return True
         name = self._unique_name(room_name or self._next_name(), room_id)
-        self.state.chats[room_id] = Chat(room_id=room_id, name=name, cwd=self.cfg.cwd)
+        self.state.chats[room_id] = Chat(room_id=room_id, name=name, cwd=self.cfg.cwd, invited=True)
         self._save()
         return True
 
@@ -552,6 +587,7 @@ class Bridge(NotifyControls):
         """The bot finished joining a room the owner invited it to."""
         chat = self.state.chats.get(room_id)
         if chat and not chat.closed and chat.room_id not in self.live:
+            await self.dress(room_id, chat.name, chat)  # its picture and Claude's name in it, as new chats get
             await self._greet(room_id)
 
     async def on_encrypted(self, room_id: str, sender: str = "") -> None:
@@ -822,7 +858,7 @@ class Bridge(NotifyControls):
         self.feed(room_id).add("terminal", text)
         # quiet: your own words don't bury a waiting question
         await self.t.send(room_id, f"💻 **You, on the computer:** {render.plain(text, 4000)}", notice=True, quiet=True)
-        await self.on_message(room_id, self.cfg.owner, text)
+        await self.on_message(room_id, self.cfg.owner, text, origin="terminal")
 
     def feed(self, room_id: str) -> "Feed":
         f = self.feeds.get(room_id)
@@ -1103,6 +1139,7 @@ class Bridge(NotifyControls):
                 live.activity.reset_turn()
                 live.progress_event = ""
                 live.turn_text = []
+                live.waited = 0.0
             ending = not on and current()  # decided now: a stop during the await below doesn't cancel it
             if ending:
                 end = self._turn_snapshot(live)
@@ -1160,6 +1197,7 @@ class Bridge(NotifyControls):
         fut: asyncio.Future | None = None
         event_id = ""
         answered = False
+        asked = 0.0
         try:
             await self._set_typing(live, False)
             event_id = await self.t.send(live.chat.room_id, prompt, notice=not self.buzzes(live.chat, "question"))
@@ -1175,6 +1213,7 @@ class Bridge(NotifyControls):
             live.prompt_at = time.monotonic()
             live.prompt_text = prompt
             live.prompt_buried = False
+            asked = live.prompt_at
             if live.prompt_event:
                 for key in reactions:  # ready-made reactions to tap
                     if fut.done():
@@ -1189,6 +1228,8 @@ class Bridge(NotifyControls):
             live.last_prompt = (event_id, prompt)
             return result
         finally:
+            if fut is not None and asked:
+                live.waited += time.monotonic() - asked  # a long wait for you doesn't make a long turn
             if fut is not None and live.reply is fut:
                 live.reply = None
             if event_id and not answered:
@@ -1351,6 +1392,7 @@ class Bridge(NotifyControls):
             "voice": live.voice_turn,
             "task": live.progress_task,
             "started": live.activity.turn_started,
+            "waited": live.waited,
         }
 
     async def _end_turn(self, live: Live, end: dict[str, Any]) -> None:
@@ -1448,7 +1490,8 @@ class Bridge(NotifyControls):
         if leave:
             try:
                 await self.t.send(chat.room_id, "Chat closed. The session is saved, so `claude --resume` can open it in a terminal.", notice=True)
-                if archive:
+                if archive and not chat.invited:
+                    # Only from rooms the bot made. A room you made and invited it to is yours: it just leaves.
                     await self.archive_room(chat.room_id)
                 await self.t.leave(chat.room_id)
             except Exception:

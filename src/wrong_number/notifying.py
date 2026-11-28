@@ -10,7 +10,8 @@ message is sent as a notice whenever it shouldn't buzz. Three things decide:
 - ``buzz_after_seconds`` (config): when above 0, Claude's replies arrive
   quietly, and a turn that took at least that long ends with one short
   message that buzzes ("✓ Done after 4 min: ..."). Quick turns, which you are
-  probably watching, don't buzz at all.
+  probably watching, don't buzz at all. Time spent waiting for your answer to
+  a question doesn't count towards "long".
 
 ``NotifyControls`` is mixed into the Bridge, so these stay out of core.py.
 """
@@ -96,7 +97,9 @@ class NotifyControls:
         room = live.chat.room_id
         after = self.cfg.buzz_after_seconds
         took = time.monotonic() - end.get("started", time.monotonic())
-        long_enough = after <= 0 or took >= after
+        # Time spent waiting for your answer to a question doesn't make a turn long: you were there
+        working = took - end.get("waited", 0.0)
+        long_enough = after <= 0 or working >= after
         if end["turn_text"]:
             if after > 0 and long_enough and self.buzzes(live.chat, "reply"):
                 preview = render.plain(end["turn_text"][-1], 150)

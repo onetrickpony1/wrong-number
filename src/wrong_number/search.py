@@ -111,8 +111,8 @@ def search(sources: list[tuple[str, Path]], needle: str, show: int = SHOW,
             unfinished += len(ordered) - i
             break
         try:
-            for n, line in enumerate(_lines(path)):
-                if n % 2000 == 0 and time.monotonic() > deadline:
+            for line in _lines(path):
+                if time.monotonic() > deadline:  # every line: one can take a while to read as JSON
                     unfinished += 1
                     break
                 if quick and quick not in line.lower():
