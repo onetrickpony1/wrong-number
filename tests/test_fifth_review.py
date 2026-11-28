@@ -273,3 +273,77 @@ def test_matrix_transport_tells_its_own_edits_from_others(cfg, tmp_path):
         assert rec.calls[-2:] == [("tampered", "!r:test", "$prompt", "redaction")] * 2
         await tr.client.close()
     run(go())
+
+
+# 6. smaller fixes
+
+
+def test_open_from_the_control_port_needs_a_real_folder_and_not_the_root(make_bridge, tmp_path, fake_home):
+    async def go():
+        b, t, s = make_bridge()
+        for bad in ("/", "", str(tmp_path / "missing"), "/.."):
+            with pytest.raises(LookupError):
+                await b.open_from_terminal("x", bad)
+        assert not s.chats
+        info = await b.open_from_terminal("", str(fake_home))  # your home folder is fine
+        assert info["cwd"] == str(fake_home)
+        await b.shutdown()
+    run(go())
+
+
+def test_a_dismissed_running_session_is_saved_now_and_then(make_bridge, tmp_path, monkeypatch):
+    """The save condition never fired: the time was moved on every poll, so it was never 10 minutes old."""
+    import time as time_mod
+
+    from wrong_number.config import State
+    from test_mirror_waiting import setup
+
+    async def go():
+        b, t, s, m, write, _ = setup(make_bridge, tmp_path, monkeypatch)
+        s.dismiss("sid-1", time_mod.time() - 700)
+        s.save()
+        now = [time_mod.time()]
+        monkeypatch.setattr("wrong_number.mirror.time.time", lambda: now[0])
+        await m.poll()
+        saved = State(s.path).dismissed["sid-1"]
+        assert abs(saved - now[0]) < 1  # moved on and saved
+        now[0] += 30
+        await m.poll()
+        assert s.dismissed["sid-1"] == saved  # not moved every poll
+        now[0] += 700
+        await m.poll()
+        assert abs(State(s.path).dismissed["sid-1"] - now[0]) < 1
+        assert "sid-1" not in s.mirrors
+    run(go())
+
+
+def test_archiving_your_own_room_is_skipped_quietly(cfg, tmp_path):
+    from types import SimpleNamespace
+
+    import nio
+
+    from wrong_number.config import State
+    from wrong_number.matrix import MatrixTransport
+
+    async def go():
+        tr = MatrixTransport(cfg, State(tmp_path / "state.json"))
+        kicks = []
+
+        async def room_kick(room_id, user, reason=None):
+            kicks.append(room_id)
+            return nio.RoomKickError("forbidden", status_code="M_FORBIDDEN")
+
+        tr.client.room_kick = room_kick
+        own = nio.MatrixRoom("!own:test", cfg.user_id)
+        own.power_levels.users.update({cfg.owner: 100, cfg.user_id: 0})
+        tr.client.rooms["!own:test"] = own
+        await tr.remove_owner("!own:test", "Chat closed")
+        assert kicks == []  # you're above the bot there: not even tried
+        made = nio.MatrixRoom("!made:test", cfg.user_id)
+        made.power_levels.users.update({cfg.owner: 50, cfg.user_id: 100})
+        tr.client.rooms["!made:test"] = made
+        await tr.remove_owner("!made:test", "Chat closed")
+        await tr.remove_owner("!unknown:test", "Chat closed")  # fails on the server: logged, no error
+        assert kicks == ["!made:test", "!unknown:test"]
+        await tr.client.close()
+    run(go())

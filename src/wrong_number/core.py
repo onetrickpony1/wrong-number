@@ -878,8 +878,15 @@ class Bridge(NotifyControls):
             if found is None:
                 raise LookupError(f"no open chat called {chat!r}")
             return {"room": found.room_id, "name": found.name, "cwd": found.cwd}
-        name = self._unique_name(name or os.path.basename(cwd.rstrip("/\\")) or self._next_name(), "")
-        room = await self._new_chat(name, cwd, raise_errors=True, where=" from the computer")
+        # The control port takes any text, so the folder is checked here: it must exist, and a chat in the
+        # whole computer's root folder is refused (your home folder is fine).
+        folder = os.path.realpath(os.path.expanduser(cwd)) if cwd.strip() else ""
+        if not folder or not os.path.isdir(folder):
+            raise LookupError(f"the folder {cwd!r} doesn't exist" if cwd.strip() else "no folder given")
+        if os.path.dirname(folder) == folder:
+            raise LookupError(f"a chat can't work in {folder}, the top of the whole disk. Pick a folder inside it")
+        name = self._unique_name(name or os.path.basename(folder.rstrip("/\\")) or self._next_name(), "")
+        room = await self._new_chat(name, folder, raise_errors=True, where=" from the computer")
         return {"room": room, "name": name, "cwd": self.state.chats[room].cwd}
 
     async def from_terminal(self, room_id: str, text: str) -> None:

@@ -189,9 +189,10 @@ class Mirrors:
                 continue
             if s["sessionId"] in self.state.dismissed and s["sessionId"] not in self.state.mirrors:
                 # You closed its chat while it ran: no new one. Remembered until it hasn't run for a day.
+                # The time it was last seen is moved on (and saved) every 10 minutes, not every poll
                 if now - self.state.dismissed[s["sessionId"]] > 600:
-                    changed = True  # saved now and then, not every poll
-                self.state.dismissed[s["sessionId"]] = now
+                    self.state.dismissed[s["sessionId"]] = now
+                    changed = True
                 continue
             running[s["sessionId"]] = s
         changed = self.state.prune_dismissed(now) or changed

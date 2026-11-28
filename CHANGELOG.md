@@ -60,7 +60,12 @@
   with a note), and only harmless commands run from there: `!stop`, `!status`, `!help`, `!agents`, `!agent`,
   `!usage`, and `!trust off`. `terminal_answers = true` brings back the old way, at that risk.
 - **Closing a mirror chat keeps it closed.** Before, closing the chat of a session that was still running opened
-  a new one 10 seconds later. The session is remembered until it hasn't run for a day.
+  a new one 10 seconds later. The session is remembered until it hasn't run for a day, and the time it was last
+  seen is saved every 10 minutes while it runs.
+- **`wrong-number open` needs a real folder.** The control port opened a chat in any folder it was sent; now the
+  folder must exist and can't be `/`.
+- **Closing an old chat in a room you made no longer tries to remove you.** Chats from before `invited` was
+  kept could try; now the bot sees it can't and just leaves.
 - **Chats you invite the bot to get their picture at once**, instead of on the next restart.
 - **Two waits in a row each get their "waiting for you" alert**, also when Claude Code doesn't say when the wait
   started.

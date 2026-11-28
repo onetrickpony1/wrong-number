@@ -229,7 +229,8 @@ resume much later gets a chat again.
 
 `wrong-number open` asks the running bridge to open a chat for the current folder, then follows it in the
 terminal: everything the chat shows is printed, and lines you type go in as your messages (shown in the chat as
-"You, on the computer"). Leaving with Ctrl+D keeps the chat open.
+"You, on the computer"). Leaving with Ctrl+D keeps the chat open. The folder must exist, and a chat in `/` (or
+a drive's root on Windows) is refused; your home folder is fine.
 
 The terminal talks to the bridge through the local control port, and any program running as you can do the same,
 Claude sessions included: a session can read `state.json` and run `wrong-number open --chat NAME`. So lines from

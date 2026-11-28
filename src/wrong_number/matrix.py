@@ -196,10 +196,21 @@ class MatrixTransport:
         await self.room_leave(room_id)
 
     async def remove_owner(self, room_id: str, reason: str) -> None:
-        """Remove the owner from a room (a kick), which moves it to their archive."""
+        """Remove the owner from a room (a kick), which moves it to their archive.
+
+        A room you made yourself (chats from before 0.2 that don't know they were invited) has you at a
+        higher or equal power level, so the kick can't work: it is skipped quietly, and the bot just leaves."""
+        room = self.client.rooms.get(room_id)
+        levels = getattr(room, "power_levels", None) if room is not None else None
+        if levels is not None and levels.users and not levels.can_user_kick(self.cfg.user_id, self.cfg.owner):
+            log.info("not removing the owner from %s: the bot's power level is too low (your own room?)", room_id)
+            return
         resp = await self.client.room_kick(room_id, self.cfg.owner, reason=reason)
         if not isinstance(resp, RoomKickResponse):
-            log.warning("removing the owner from %s failed: %s", room_id, resp)
+            if getattr(resp, "status_code", "") == "M_FORBIDDEN":
+                log.info("not removing the owner from %s: the server says the bot may not (%s)", room_id, resp)
+            else:
+                log.warning("removing the owner from %s failed: %s", room_id, resp)
 
     async def rename_room(self, room_id: str, name: str) -> None:
         resp = await self.client.room_put_state(room_id, "m.room.name", {"name": name})
