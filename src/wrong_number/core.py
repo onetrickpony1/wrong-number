@@ -103,6 +103,7 @@ TAMPERED_MARK = "■ Changed after it was asked, so I said no."
 GAP_NOTE = "I may have missed changes to this question, so I said no. Ask again."
 GAP_MARK = "■ I may have missed changes to it, so I said no."
 TOUCHED_KEEP = 2000  # edited or deleted messages remembered, so a change made before a question is up counts
+UNREADABLE_EVERY = 600  # seconds before the same "can't read that" note is posted again in a chat
 BTW_TIMEOUT = 90  # seconds to wait for a side answer (/btw)
 BTW_KEEP = 5  # earlier side questions and answers passed along with a new one
 BTW_TEXT = 2000  # characters of each earlier question and answer passed along
@@ -339,6 +340,7 @@ class Bridge(NotifyControls):
         # changed while the prompt is still being sent) is still caught when it is asked and answered.
         self._touched: dict[tuple[str, str], None] = {}
         self.subchats = SubagentChats(self)  # each subagent's own view-only chat
+        self._unreadable_said: dict[tuple[str, str], float] = {}
 
     # entry points called by the transport
 
@@ -670,15 +672,19 @@ class Bridge(NotifyControls):
             live = self._live(chat)
             if room_id in self.feeds:
                 self.feeds[room_id].add("you", f"(poll) {poll.question}")
+            poll.message = polls.for_claude(poll)
             live.polls.append(poll)
-            await self._to_claude(live, polls.for_claude(poll), arrived=arrived)
+            await self._to_claude(live, poll.message, arrived=arrived)
 
     async def _poll_reply(self, live: Live, text: str) -> bool:
         """Claude's text while your poll waits for its vote. A valid pick is sent as its vote (with a reason
         after it as a short reply to the poll); anything else is posted as a reply to the poll. Returns True
         when the text was dealt with here."""
         room = live.chat.room_id
-        poll = live.polls[0]
+        poll = next((p for p in live.polls if p.taken), None)
+        if poll is None:
+            return False  # text from before the CLI took the poll: not its vote
+        live.polls.remove(poll)  # only the first text after it counts
         vote = polls.parse_vote(text, poll)
         voter = getattr(self.t, "vote", None)
         if vote is not None and voter is not None:
@@ -689,7 +695,6 @@ class Bridge(NotifyControls):
                 log.exception("voting in a poll failed")
                 ok = False
             if ok:
-                live.polls.pop(0)
                 if reason:
                     live.turn_text.append(reason)
                     await self.t.send(room, reason, notice=self.reply_notice(live), reply_to=poll.event_id)
@@ -712,8 +717,13 @@ class Bridge(NotifyControls):
         chat = self.state.chats.get(room_id)
         if chat is not None and chat.closed:
             return
+        now = time.monotonic()
+        if now - self._unreadable_said.get((room_id, what), -1e9) < UNREADABLE_EVERY:
+            return  # said a moment ago: once is enough
+        self._unreadable_said[(room_id, what)] = now
+        # quiet: a fixed note of ours, which can't pass for a question
         await self.t.send(room_id, f"I can't read {what} yet, so Claude didn't see that. Send it as text, a "
-                          "photo or a file instead.", notice=True)
+                          "photo or a file instead.", notice=True, quiet=True)
 
     async def announce(self, text: str) -> None:
         if self.cfg.announce_online and self.state.lobby:
@@ -1213,6 +1223,7 @@ class Bridge(NotifyControls):
         live = self.live.get(chat.room_id)
         if live is None:
             live = self.live[chat.room_id] = Live(chat)
+            live.activity.count = max(0, int(chat.subagents or 0)) if isinstance(chat.subagents, int) else 0
         return live
 
     async def _chat_command(self, live: Live, cmd: str, args: list[str] | None = None) -> None:
@@ -1494,7 +1505,17 @@ class Bridge(NotifyControls):
                     self._save()
             if not current():
                 return
+            if event.get("type") == "user" and event.get("isReplay") and live.polls:
+                # The CLI took one of our messages: if it is a poll, Claude's next text is its vote
+                body = (event.get("message") or {}).get("content")
+                for p in live.polls:
+                    if not p.taken and body == p.message:
+                        p.taken = True
+                        break
             changed = live.activity.feed(event)
+            if live.activity.count != live.chat.subagents:
+                live.chat.subagents = live.activity.count
+                self._save()
             self.subchats.feed(live, event)  # each subagent's own chat
             while live.activity.finished_in_background:
                 agent = live.activity.finished_in_background.pop(0)
@@ -1547,6 +1568,7 @@ class Bridge(NotifyControls):
             # session that stays tracked, not one this handler then overwrites.
             live.session = None
             live.always = False
+            live.polls.clear()  # no vote comes from a process that stopped
             _stop_reply(live)
             self.subchats.parent_stopped(room)
             await self._abandon_progress(live, "■ Claude stopped")
@@ -1888,6 +1910,7 @@ class Bridge(NotifyControls):
         was_busy = bool(live.session and live.session.busy)
         session, live.session = live.session, None
         live.always = False
+        live.polls.clear()
         live.stopped_at = time.monotonic()
         _stop_reply(live)
         if session is not None:
@@ -1934,15 +1957,17 @@ class Bridge(NotifyControls):
         if tell_lobby and self.state.lobby:
             await self.t.send(self.state.lobby, f"Closed **{chat.name}**.", notice=True)
 
-    async def archive_room(self, room_id: str) -> None:
+    async def archive_room(self, room_id: str) -> bool:
         """The bot leaves a chat you closed, marked as closed. The bot can't change your chat list, so the
         auto-join helper (which holds a sign-in for your account) sees the mark and leaves it for you, which
         takes it off your list. Without the helper, you leave it yourself. archive_closed = false: no mark."""
         reason = CLOSED_REASON if self.cfg.archive_closed else ""
         try:
             await self.t.leave(room_id, reason=reason)
+            return True
         except Exception:
             log.exception("leaving %s failed", room_id)
+            return False
 
     def _closing_note(self, yours: bool = False) -> str:
         """yours: a room you made and invited the bot to, which the helper never leaves for you."""
