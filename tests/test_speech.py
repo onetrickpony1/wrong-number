@@ -1,0 +1,82 @@
+from wrong_number.speech import Speaker, sentences, speakable
+
+
+def test_list_items_and_headings_become_sentences():
+    out = speakable("## What I changed\n\n- Skips blank lines\n- Added a test\n\nAll 214 tests pass")
+    assert out == "What I changed.\n\nSkips blank lines. Added a test.\n\nAll 214 tests pass."
+
+
+def test_numbered_items_keep_their_number():
+    out = speakable("Options:\n1. Clear the cache\n2. Move old builds")
+    assert out == "Options. 1, Clear the cache. 2, Move old builds."
+
+
+def test_code_blocks_and_links_are_left_to_the_chat():
+    out = speakable("Here's the fix:\n\n```python\nx = 1\n```\n\nSee https://example.org/a for more.")
+    assert "x = 1" not in out and "https" not in out
+    assert "There's some code in the chat." in out and "See a link for more." in out
+
+
+def test_symbols_and_abbreviations_are_said_in_words():
+    out = speakable("Sigrieti → episode 65, e.g. the new one, about 10% done & OK")
+    assert out == "Sigrieti to episode 65, for example the new one, about 10 percent done and okay."
+
+
+def test_units_and_times_are_said_in_words():
+    assert speakable("Only 1.2 GB free, it took 300 s") == "Only 1.2 gigabytes free, it took 300 seconds."
+    assert speakable("The arch is 1 m high") == "The arch is 1 metre high."
+    assert speakable("Runs at 18:00 and 9:30") == "Runs at 18 hundred and 9 30."
+    assert speakable("Builds at 00:00") == "Builds at midnight."
+
+
+def test_paths_and_code_names_read_as_words():
+    assert speakable("The cache in `~/.gradle/caches` is big") == "The cache in home slash gradle slash caches is big."
+    assert speakable("See tests/test_load.py") == "See tests slash test load.py."
+    assert speakable("Only 1 GB is free on `/`") == "Only 1 gigabyte is free on the root folder."
+    assert speakable("`parse_sections()` now skips them") == "parse sections now skips them."
+    assert "the command in the chat" in speakable("Run `journalctl --user -u wrong-number -n 50 --no-pager` and see")
+
+
+def test_word_slash_word_is_or():
+    assert speakable("Read/write it, and/or not") == "Read or write it, and or not."
+
+
+def test_emoji_are_dropped():
+    assert speakable("Sure 👍 I've added it 🎉") == "Sure, I've added it."
+
+
+def test_small_tables_are_read_row_by_row_and_big_ones_left_out():
+    table = "| Model | Size |\n|---|---|\n| small.en | 466 MB |\n| medium.en | 1.5 GB |"
+    assert speakable(table) == "small.en, Size 466 megabytes. medium.en, Size 1.5 gigabytes."
+    big = "| a | b |\n|---|---|\n" + "| 1 | 2 |\n" * 10
+    assert speakable(big) == "There's a table in the chat."
+
+
+def test_bold_and_italics_lose_their_marks():
+    assert speakable("**Summary** of _the_ day") == "Summary of the day."
+
+
+def test_long_replies_are_cut_at_a_sentence():
+    out = speakable("This is one sentence. " * 200)
+    assert len(out) < 1600 and out.endswith("This is one sentence. The rest is in the chat.")
+
+
+def test_sentences_split_at_full_stops_only():
+    assert sentences("It took 1.2 hours. Is it done? Yes!") == ["It took 1.2 hours.", "Is it done?", "Yes!"]
+    assert sentences("Ask (it's fine.) Then go.") == ["Ask (it's fine.)", "Then go."]
+
+
+def test_old_piper_voice_names_still_use_piper():
+    assert Speaker("en_GB-jenny_dioco-medium").engine == "piper"
+    assert Speaker("en_US-lessac-medium").engine == "piper"
+
+
+def test_kokoro_voices_use_kokoro_or_fall_back_to_piper(monkeypatch):
+    from wrong_number import speech
+
+    monkeypatch.setattr(speech, "_kokoro_installed", lambda: True)
+    assert Speaker("bf_alice").engine == "kokoro"
+    assert Speaker().engine == "kokoro"
+    monkeypatch.setattr(speech, "_kokoro_installed", lambda: False)
+    s = Speaker("bf_alice")
+    assert s.engine == "piper" and s.voice_name == speech.FALLBACK_VOICE

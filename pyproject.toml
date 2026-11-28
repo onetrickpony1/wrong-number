@@ -17,7 +17,10 @@ classifiers = [
 
 [project.optional-dependencies]
 test = ["pytest>=7"]
-voice = ["faster-whisper>=1.1,<2", "av>=11,<16", "piper-tts>=1.3,<2", "huggingface-hub>=0.20,<2"]
+voice = [
+    "faster-whisper>=1.1,<2", "av>=11,<16", "piper-tts>=1.3,<2", "huggingface-hub>=0.20,<2",
+    "kokoro-onnx>=0.6.1,<0.7; python_version < '3.14'",
+]
 
 [project.scripts]
 wrong-number = "wrong_number.cli:main"

@@ -70,7 +70,7 @@ class Config:
     chat_pictures: bool = True
     archive_closed: bool = True
     voice_replies: bool = True
-    tts_voice: str = "en_GB-jenny_dioco-medium"
+    tts_voice: str = "bf_alice"
     announce_online: bool = True
     screenshots: bool = True
     buzz_after_seconds: int = 0  # 0: every reply buzzes; more: only turns that took this long
