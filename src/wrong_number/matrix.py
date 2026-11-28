@@ -24,6 +24,7 @@ from nio import (
     AsyncClient,
     AsyncClientConfig,
     BadEvent,
+    CallInviteEvent,
     Event,
     InviteMemberEvent,
     JoinResponse,
@@ -242,7 +243,13 @@ class MatrixTransport:
         return resp.room_id
 
     async def leave(self, room_id: str, reason: str = "") -> None:
-        await self.room_leave(room_id, reason)
+        """Leave a room. Raises when the server didn't take it (not when the bot is already out)."""
+        resp = await self.room_leave(room_id, reason)
+        if not isinstance(resp, RoomLeaveResponse):
+            code = getattr(resp, "status_code", "") or ""
+            if code in ("M_FORBIDDEN", "M_NOT_FOUND"):
+                return  # not in the room any more: nothing left to leave
+            raise RuntimeError(f"leaving {room_id} failed: {getattr(resp, 'message', resp)}")
 
     async def rename_room(self, room_id: str, name: str) -> None:
         resp = await self.client.room_put_state(room_id, "m.room.name", {"name": name})
@@ -302,7 +309,8 @@ class MatrixTransport:
         c.add_event_callback(self._event(self._on_reaction), ReactionEvent)
         c.add_event_callback(self._event(self._on_bot_other), Event)
         c.add_event_callback(self._event(self._on_owner_other),
-                             (UnknownEvent, StickerEvent, RoomMessageUnknown, RoomMessageEmote, RoomMessageNotice))
+                             (UnknownEvent, StickerEvent, RoomMessageUnknown, RoomMessageEmote, RoomMessageNotice,
+                              CallInviteEvent))
         c.add_event_callback(self._event(self._on_invite, backlog=True), InviteMemberEvent)
         c.add_event_callback(self._event(self._on_member), RoomMemberEvent)
         c.add_event_callback(self._event(self._on_name), RoomNameEvent)
@@ -435,8 +443,7 @@ class MatrixTransport:
             await self.bridge.on_tampered(room.room_id, str(target), "redaction")
         elif source.get("sender") == self.cfg.user_id and "state_key" not in source:
             relates = content.get("m.relates_to") or {}
-            if (source.get("type") == "m.room.message" and isinstance(relates, dict)
-                    and relates.get("rel_type") == "m.replace"):
+            if isinstance(relates, dict) and relates.get("rel_type") == "m.replace":  # an edit of any kind of event
                 await self.bridge.on_tampered(room.room_id, str(relates.get("event_id") or ""), "edit")
             else:
                 await self.bridge.on_impostor_post(room.room_id, str(source.get("type") or "event"))
@@ -449,6 +456,12 @@ class MatrixTransport:
         if (getattr(event, "sender", "") != self.cfg.user_id or "state_key" in source or self._ours(event)
                 or source.get("type") in ("m.room.message", "m.room.redaction", "m.reaction")
                 or isinstance(event, (BadEvent, UnknownBadEvent))):
+            return
+        content = source.get("content") if isinstance(source.get("content"), dict) else {}
+        relates = content.get("m.relates_to")
+        if isinstance(relates, dict) and relates.get("rel_type") == "m.replace":
+            # An edit of a poll or another non-message event (Claude's question poll among them)
+            await self.bridge.on_tampered(room.room_id, str(relates.get("event_id") or ""), "edit")
             return
         await self.bridge.on_impostor_post(room.room_id, str(source.get("type") or type(event).__name__))
 
@@ -473,6 +486,8 @@ class MatrixTransport:
             return  # handled elsewhere, or call signalling after the invite
         if event_id:
             await self.mark_read(room.room_id, event_id)
+        if kind.startswith(polls.QUIET):
+            return  # live location updates, device verification, call rings: read, nothing to say
         poll = polls.parse_start(kind, content, event_id)
         if poll is not None:
             await self.bridge.on_poll(room.room_id, event.sender, poll)
@@ -481,8 +496,11 @@ class MatrixTransport:
         if vote is not None:
             await self.bridge.on_poll_vote(room.room_id, event.sender, vote[0], vote[1])
             return
-        if kind in polls.END or kind in polls.START or kind in polls.RESPONSE:
-            return  # a poll ended, or one that can't be read: nothing to tell
+        if kind in polls.START:
+            await self.bridge.on_unreadable(room.room_id, event.sender, "this poll")
+            return
+        if kind in polls.END or kind in polls.RESPONSE:
+            return  # a poll ended, or a vote that can't be read: nothing to tell
         what = {"m.sticker": "stickers", "m.call.invite": "calls"}.get(kind)
         if what is None and isinstance(event, (RoomMessageUnknown, RoomMessageNotice)):
             msgtype = str(content.get("msgtype") or "")
