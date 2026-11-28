@@ -2,11 +2,15 @@
 writes and replaces the helper's sign-in."""
 import json
 import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+# The installer runs as root on Linux with systemd: these tests use user ids, pwd and O_NOFOLLOW
+pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"),
+                                reason="the auto-join installer runs as root on Linux with systemd only")
 
 
 def _toml(path, server="https://matrix.example"):

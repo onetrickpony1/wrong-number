@@ -1,6 +1,7 @@
 """!screen (screenshots into the chat) and the lobby's find (searching every chat's transcript)."""
 import asyncio
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -49,7 +50,9 @@ def test_screen_posts_a_png_from_the_files_folder(make_bridge, cfg, tmp_path, mo
             p = Path(path)
             assert p.parent == Path(cfg.files_dir) / "outgoing"
             assert re.match(r"^\d{4}-\d{2}-\d{2} \d{6} [0-9a-f]{6} (screen|window)\.png$", p.name)
-            assert p.read_bytes() == PNG and (p.stat().st_mode & 0o077) == 0
+            assert p.read_bytes() == PNG
+            if os.name == "posix":  # Windows has no mode bits for others: the files folder's own rights apply
+                assert (p.stat().st_mode & 0o077) == 0
         assert t.files[0][2].startswith("Screen at ") and t.files[1][2].startswith("Active window at ")
         await b.shutdown()
     run(go())
@@ -158,7 +161,8 @@ def transcript(projects, cwd, sid, lines):
 
 @pytest.fixture
 def projects(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))  # Python reads the home folder from USERPROFILE on Windows
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     p = tmp_path / "home" / ".claude" / "projects"
     p.mkdir(parents=True)
     return p

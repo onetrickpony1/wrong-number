@@ -194,7 +194,8 @@ def test_trust_asks_about_writes_outside_the_folder_and_to_settings(tmp_path, mo
     home = tmp_path / "home"
     project = home / "site"
     (project / "src").mkdir(parents=True)
-    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("HOME", str(home))  # Python reads the home folder from USERPROFILE on Windows
+    monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("WRONG_NUMBER_HOME", str(home / "wn-settings"))
     cwd = str(project)
     edit = lambda path: {"file_path": path, "old_string": "a", "new_string": "b"}  # noqa: E731

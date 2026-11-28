@@ -27,7 +27,8 @@ def write(path):
 def fake_home(tmp_path, monkeypatch):
     home = tmp_path / "home"
     (home / "Apps" / "proj").mkdir(parents=True)
-    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("HOME", str(home))  # Python reads the home folder from USERPROFILE on Windows
+    monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("WRONG_NUMBER_HOME", str(home / ".config" / "wrong-number"))
     return home
 
@@ -92,6 +93,22 @@ def test_case_is_ignored_where_the_file_system_ignores_it(fake_home, monkeypatch
 def test_powershell_commands_get_the_same_word_check(fake_home):
     assert needs_asking("PowerShell", {"command": "Set-Content $HOME\\.claude\\settings.json x"})
     assert not needs_asking("PowerShell", {"command": "Get-ChildItem"})
+
+
+def test_windows_places_that_run_code_later_are_asked(fake_home):
+    """On Windows the start-up folder, installed tools and PowerShell profiles live outside any dot folder."""
+    for folder, rel in (("AppData/Roaming", "Microsoft/Windows/Start Menu/Programs/Startup/x.cmd"),
+                        ("AppData/Roaming", "uv/tools/wrong-number/Lib/site-packages/evil.pth"),
+                        ("AppData/Local/Programs", "Python/Python313/Lib/site.py"),
+                        ("Documents/PowerShell", "Microsoft.PowerShell_profile.ps1"),
+                        ("Documents/WindowsPowerShell", "profile.ps1")):
+        place = fake_home / folder
+        place.mkdir(parents=True, exist_ok=True)
+        assert needs_asking("Write", write(place / rel), str(place)), rel
+    for command in ("schtasks /create /tn x /tr evil.exe", "Register-ScheduledTask -TaskName x",
+                    "Add-Content $PROFILE 'evil'", "Set-ItemProperty HKCU:\\Software\\Microsoft\\Windows\\"
+                    "CurrentVersion\\Run -Name x -Value evil", "copy x.exe $env:USERPROFILE\\.local\\bin\\git.exe"):
+        assert needs_asking("PowerShell", {"command": command}), command
 
 
 def test_trust_message_says_home_folder_chats_still_ask_and_commands_pass(make_bridge, cfg, fake_home):

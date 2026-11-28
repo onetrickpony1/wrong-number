@@ -10,8 +10,9 @@ would show with a ⚠ warning (running outside the sandbox, replacing every
 occurrence, an odd path) or with hidden characters in it, and changes that
 could outlive the trust: a file edit outside the chat's folder or in a place
 that holds settings or start-up code (``~/.claude``, ``~/.config``, shell
-start-up files, ``~/.ssh``, ``~/.local/bin``, a ``.claude`` or ``.git``
-folder), and a Bash command that mentions wrong-number, Claude's settings,
+start-up files, ``~/.ssh``, ``~/.local/bin``, ``AppData\\Roaming`` and the
+PowerShell profiles on Windows, a ``.claude`` or ``.git`` folder), and a Bash
+or PowerShell command that mentions wrong-number, Claude's settings,
 sudo or those places. The Bash check is a list of words, not a reading of
 what the command does, so it is a safety net, not a wall: any other command
 is let through and can change anything you can.
@@ -83,15 +84,22 @@ HOME_PLACES = (".claude", ".claude.json", ".config", ".ssh", ".local/bin", ".loc
 # More places under your home that hold code that runs later: installed tools and libraries, your own
 # commands, menu entries. Anything hidden directly in your home folder (~/.*) is asked too.
 HOME_CODE = (".local/share/uv", ".local/lib", ".local/share/applications", "bin", ".cargo/bin")
+# The same on Windows: AppData\Roaming holds settings, the Start-up folder and uv's tools, AppData\Local\Programs
+# installed programs (Python among them), and Documents holds the PowerShell profiles
+WINDOWS_PLACES = ("AppData/Roaming", "AppData/Local/Programs", "AppData/Local/Microsoft/WindowsApps",
+                  "Documents/PowerShell", "Documents/WindowsPowerShell", "OneDrive/Documents/PowerShell",
+                  "OneDrive/Documents/WindowsPowerShell")
 # Folders and files that hold settings, hooks or tasks wherever they are, also inside the chat's own folder
 NEVER_FOLDERS = {".claude", ".git", ".vscode", ".idea", ".envrc"}
 # Paths are compared without regard to case where the file system usually ignores it, so .GIT counts
 FOLD_CASE = sys.platform in ("darwin", "win32")
-# Words that make a Bash command always asked. Quotes and backslashes are taken out first, so `s\udo` counts.
+# Words that make a Bash command always asked. Quotes and backslashes are taken out first, so `s\udo` counts
+# (and a Windows path like .local\bin reads .localbin).
 BASH_WORDS = ("wrong-number", "wrongnumber", "wrong_number", ".claude", "sudo", "doas", "pkexec", "su -",
               "crontab", "systemctl", "systemd", ".ssh", "authorized_keys", ".bashrc", ".bash_profile",
               ".profile", ".zshrc", ".zprofile", ".zshenv", "config.fish", ".config/fish", ".local/bin",
-              ".config/autostart")
+              ".config/autostart", ".localbin", "schtasks", "scheduledtask", "$profile", "start menu",
+              "currentversionrun", "new-service", "sc create", "sc.exe")
 
 
 def _real(path: str, cwd: str) -> str:
@@ -146,7 +154,8 @@ def risky_path(path: str, cwd: str) -> bool:
     from .config import config_dir
 
     home = _home()
-    places = ([os.path.join(home, p) for p in HOME_PLACES + HOME_CODE] + [os.path.realpath(config_dir())]
+    places = ([os.path.join(home, p) for p in HOME_PLACES + HOME_CODE + WINDOWS_PLACES]
+              + [os.path.realpath(config_dir())]
               + _own_places())
     if any(_inside(real, p) for p in places):
         return True
@@ -273,7 +282,7 @@ class Trust:
                 "commands that mention wrong-number, Claude's settings or sudo. Other commands are let through, "
                 "and a command can change anything on this computer that you can. `!trust off` ends it.")
         if holds_home(live.chat.cwd):
-            if os.path.realpath(os.path.expanduser(live.chat.cwd or "~")) == _home():
+            if _fold(os.path.realpath(os.path.expanduser(live.chat.cwd or "~"))) == _fold(_home()):
                 text += "\n\nThis chat works in your home folder, so file changes are still asked."
             else:
                 text += "\n\nThis chat works in a folder that holds your home folder, so file changes are still asked."

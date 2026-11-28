@@ -130,7 +130,9 @@ ran. These are always asked as usual, trusted or not:
   `~/.ssh`, `~/.gnupg`, `~/.local/bin`, `~/.local/share/systemd`, `~/.gitconfig`, anything hidden directly in
   your home folder (`~/.vimrc`, `~/.tmux.conf`, `~/.cargo` and every other `~/.*`), installed tools and libraries
   (`~/.local/share/uv`, `~/.local/lib`), your own commands (`~/bin`, `~/.cargo/bin`), menu entries
-  (`~/.local/share/applications`), wrong-number's own code and the Python it runs in, and a `.claude`, `.git`,
+  (`~/.local/share/applications`), on Windows `AppData\Roaming` (settings, the Start-up folder and uv's tools),
+  `AppData\Local\Programs` and the PowerShell profiles in `Documents`, wrong-number's own code and the Python it
+  runs in, and a `.claude`, `.git`,
   `.vscode` or `.idea` folder or `.envrc` file anywhere (project settings, hooks, tasks and start-up code). On
   macOS and Windows the names are matched in any case, so `.GIT` and `.Claude` count
 - every file change when the chat's folder is your home folder (the default for `new` without `in` and for rooms
@@ -138,7 +140,8 @@ ran. These are always asked as usual, trusted or not:
   nearly everything there, other projects' code and wrong-number's own included. `!trust` says so when you start
   it. Give a chat its own project folder (`new NAME in ~/Apps/site`) for trust to let file changes through
 - Bash commands that mention `wrong-number`, `wrongnumber`, `.claude`, `sudo`, `doas`, `pkexec`, `crontab`,
-  `systemctl` or `systemd`, `~/.ssh`, shell start-up files, fish's settings or `~/.local/bin`. Quotes and
+  `systemctl` or `systemd`, `~/.ssh`, shell start-up files, fish's settings or `~/.local/bin`, and on Windows
+  scheduled tasks, services, `$PROFILE`, the Start menu and the registry's Run key. Quotes and
   backslashes are taken out before the check, but it is a list of words, not a reading of what the command does:
   a command can still reach these places in a way the list doesn't spot. Trust lets through only what Claude Code
   would have asked you about, so it is as safe as answering yes to each of those prompts, no safer.

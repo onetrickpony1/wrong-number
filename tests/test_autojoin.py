@@ -1,9 +1,18 @@
 """The auto-join helper: which invites it accepts, and how it is installed."""
 
+import sys
+
+import pytest
+
 from wrong_number.autojoin import CODE, CONFIG, USER, unit_text
 from wrong_number.joiner import invites_to_accept
 
 OWNER, BOT = "@me:test", "@bot:test"
+
+# Installing auto-join needs Linux with systemd (root-owned files, a system user, POSIX paths), so the tests of
+# the installer itself only run there. Choosing which invites to accept is plain Python and is tested everywhere.
+linux_only = pytest.mark.skipif(not sys.platform.startswith("linux"),
+                                reason="auto-join is installed with systemd, so it runs on Linux only")
 
 
 def invite(room, sender, state_key=OWNER, membership="invite"):
@@ -24,6 +33,7 @@ def test_odd_sync_responses_accept_nothing():
         assert invites_to_accept(sync, OWNER, BOT) == []
 
 
+@linux_only
 def test_the_service_runs_as_its_own_user_from_root_owned_code():
     text = unit_text("/usr/bin/python3.14")
     assert f"User={USER}" in text and f"ExecStart=/usr/bin/python3.14 -I {CODE} {CONFIG}" in text
@@ -64,6 +74,7 @@ def test_the_installer_uses_only_the_standard_library():
             assert all(a.name.split(".")[0] in allowed for a in node.names)
 
 
+@linux_only
 def test_setup_prints_the_steps_and_does_no_root_work(monkeypatch, capsys, tmp_path):
     import hashlib
 
@@ -83,6 +94,7 @@ def test_setup_prints_the_steps_and_does_no_root_work(monkeypatch, capsys, tmp_p
     assert "release notes" in out
 
 
+@linux_only
 def test_setup_and_remove_refuse_to_run_as_root(monkeypatch):
     import pytest
 
@@ -96,6 +108,7 @@ def test_setup_and_remove_refuse_to_run_as_root(monkeypatch):
             action()
 
 
+@linux_only
 def test_the_root_step_refuses_a_copy_in_your_home_folder(monkeypatch):
     from types import SimpleNamespace
 
@@ -114,6 +127,20 @@ def test_the_root_step_refuses_a_copy_in_your_home_folder(monkeypatch):
         js.setup()  # this copy is in the project folder, owned by you
     with pytest.raises(SystemExit, match="root-owned copy"):
         js.remove()
+
+
+def test_other_systems_are_told_it_needs_linux(monkeypatch, capsys):
+    """On Windows and macOS `wrong-number auto-join` says so plainly, before anything that only Linux has."""
+    from wrong_number import autojoin, cli
+
+    for platform in ("win32", "darwin"):
+        monkeypatch.setattr(autojoin.sys, "platform", platform)
+        monkeypatch.delattr(autojoin.os, "geteuid", raising=False)
+        for action in ("setup", "remove"):
+            with pytest.raises(SystemExit, match="needs Linux with systemd"):
+                cli.main(["auto-join", action])
+        assert cli.main(["auto-join", "status"]) == 1
+        assert "needs Linux with systemd" in capsys.readouterr().out
 
 
 def test_root_owned_checks(tmp_path):

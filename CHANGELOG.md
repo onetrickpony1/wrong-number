@@ -12,7 +12,8 @@
   so there is a record. Plans, Claude's questions, prompts with a ⚠ warning (such as running outside the
   sandbox), file changes outside the chat's folder or to settings, start-up files and installed code (`~/.claude`,
   `~/.config`, every hidden file directly in your home folder, `~/.local/lib`, `~/.local/share/uv`, `~/bin`,
-  wrong-number's own code, a `.claude`, `.git`, `.vscode` or `.idea` folder or `.envrc` anywhere), every file
+  wrong-number's own code, on Windows `AppData\Roaming`, `AppData\Local\Programs` and the PowerShell profiles, a
+  `.claude`, `.git`, `.vscode` or `.idea` folder or `.envrc` anywhere), every file
   change when the chat works in your home folder or `/`, and Bash commands that mention wrong-number, `.claude`,
   sudo and the like are still asked. Other commands, web fetches and MCP tools are let through, and a command can
   change anything you can. Trust ends by itself with a note, with `!trust off`, when the chat closes or when
