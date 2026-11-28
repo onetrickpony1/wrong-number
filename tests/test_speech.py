@@ -248,3 +248,8 @@ def test_render_pauses_and_writes_an_ogg_voice_message(tmp_path, monkeypatch):
         assert f.format.name == "ogg" and f.streams.audio[0].codec_context.name == "opus"
         decoded = sum(frame.samples for frame in f.decode(audio=0)) / 48000
     assert abs(decoded - expected) < 0.1
+
+
+def test_etc_before_vs_and_done_with_a_tick():
+    assert speakable("Cats, etc. vs. dogs") == "Cats, and so on versus dogs."
+    assert speakable("All done ✅!") == "All done!"

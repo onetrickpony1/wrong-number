@@ -38,7 +38,7 @@ _KOKORO_LANGUAGES = {"a": "en-us", "b": "en-gb"}  # replies are cleaned for Engl
 _SAYINGS = [  # pattern, words, and whether the case matters
     (r"\be\.\s?g\.(?=\W|$)", "for example", False),
     (r"\bi\.\s?e\.(?=\W|$)", "that is", False),
-    (r"\betc\.(?=\s+[A-Z]|\s*$)", "and so on.", False),  # it often ends the sentence
+    (r"\b[Ee]tc\.(?=\s+[A-Z]|\s*$)", "and so on.", True),  # it often ends the sentence
     (r"\betc\.(?=\W|$)", "and so on", False),
     (r"\b(Mr|Mrs|Ms|Dr|St|Prof|Jr|Sr)\.(?=\s)", r"\1", True),  # not a sentence end
     (r"\b(?:[A-Z]\.){2,}(?=\s+[a-z])", lambda m: m.group(0).replace(".", ""), True),  # U.S. policy
@@ -198,6 +198,7 @@ def _say_line(t: str) -> str:
     t = _UNIT.sub(_say_unit, t)
     t = _say_slashes(t)
     t = re.sub(r"[*_|<>#\\^{}\[\]]", " ", t)
+    t = re.sub(r"\b(done|failed)\W+\1\b", r"\1", t, flags=re.IGNORECASE)  # all done ✅
     t = re.sub(r"\s+([,.;:!?])", r"\1", t)
     t = re.sub(r"([,;:])(?:\s*[,;:])+", r"\1", t)
     t = re.sub(r",(?=\s*[.!?])", "", t)
