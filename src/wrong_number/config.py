@@ -68,6 +68,7 @@ class Config:
     follow_account_switch: bool = True
     mirror_sessions: bool = True
     chat_pictures: bool = True
+    archive_closed: bool = True
     voice_replies: bool = True
     tts_voice: str = "en_GB-jenny_dioco-medium"
     announce_online: bool = True

@@ -31,6 +31,7 @@ restart wrong-number.
 | `tts_voice` | `en_GB-jenny_dioco-medium` | voice for spoken replies, any [Piper voice](https://huggingface.co/rhasspy/piper-voices) name, like `en_US-lessac-medium` |
 | `announce_online` | `true` | say in the lobby when wrong-number starts, and when the computer wakes from sleep |
 | `follow_account_switch` | `true` | when you sign Claude Code in to another account, move open chats to it (idle ones at once, busy ones after their turn) |
+| `archive_closed` | `true` | when you close a chat (`/exit`, `!close`, `close NAME`), remove you from its room so it leaves your chat list |
 | `chat_pictures` | `true` | give each chat its own picture and Claude the chat's name in it, so "typing" shows which chat it is |
 | `mirror_sessions` | `true` | give every Claude session started outside wrong-number on this computer a read-only chat (see SETUP.md) |
 

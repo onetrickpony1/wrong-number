@@ -7,6 +7,9 @@
   order so open chats don't share one, and Claude takes the chat's name inside it, so "typing" shows the chat's
   name instead of the bot's. Renaming a chat renames Claude in it too. Chats from before get theirs on the next
   start. `chat_pictures = false` turns this off.
+- **`/exit` closes a chat**, as in Claude Code (`/quit` and `/close` too), and closing a chat yourself takes it
+  off your chat list: the bot removes you from the room, so Element files it with your old chats. Turn this off
+  with `archive_closed = false`.
 - **The lobby is called Lobby** and has its own picture, a front-desk bell, so it isn't mistaken for a chat.
 
 ### Fixes

@@ -44,8 +44,15 @@ CHAT_HELP = """**Chat commands.**
 - `!usage` shows how much of your Claude limits is used.
 - `!restart` restarts Claude in this chat. The conversation carries on.
 - `!status` shows the folder, session ID and state.
-- `!close` ends this chat.
+- `!close` or `/exit` ends this chat and takes it off your chat list.
 Anything else goes to Claude."""
+
+EXIT_WORDS = {"/exit", "/quit", "/close", "!exit", "!quit"}  # Claude Code's own /exit works too
+
+
+def is_exit(text: str) -> bool:
+    return text.strip().casefold() in EXIT_WORDS
+
 
 CHAT_COMMANDS = {"stop", "restart", "status", "close", "help", "agents", "agent", "model", "mode", "usage"}
 MODES = ("default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions")
@@ -252,7 +259,7 @@ class Bridge:
         if chat and not chat.closed:
             live = self._live(chat)
             parts = text[1:].split() if text.startswith("!") and len(text) > 1 else []
-            word = parts[0].casefold() if parts else ""
+            word = "close" if is_exit(text) else parts[0].casefold() if parts else ""
             if word == "stop":
                 await self._chat_command(live, "stop")
                 return
@@ -268,9 +275,9 @@ class Bridge:
                 return
             live = self._live(chat)
             parts = text[1:].split() if text.startswith("!") and len(text) > 1 else []
-            word = parts[0].casefold() if parts else ""
+            word = "close" if is_exit(text) else parts[0].casefold() if parts else ""
             if word in CHAT_COMMANDS:
-                await self._chat_command(live, word, parts[1:])
+                await self._chat_command(live, word, [] if word == "close" else parts[1:])
                 return
             if await self._answer(live, text, arrived, reply_to):
                 return
@@ -737,7 +744,7 @@ class Bridge:
             if not chat:
                 await self.t.send(self.state.lobby, f"No open chat called {' '.join(args)!r}.", notice=True)
                 return
-            await self._close(chat, leave=True, tell_lobby=False)
+            await self._close(chat, leave=True, tell_lobby=False, archive=True)
             await self.t.send(self.state.lobby, f"Closed **{chat.name}**.", notice=True)
         else:
             await self.t.send(self.state.lobby, LOBBY_HELP, notice=True)
@@ -868,7 +875,7 @@ class Bridge:
             sid = (s.session_id if s else live.chat.session_id) or "not started yet"
             await self.t.send(room, f"`{live.chat.cwd}`, session `{sid}`, {self._status(live)}.", notice=True)
         elif cmd == "close":
-            await self._close(live.chat, leave=True, tell_lobby=True)
+            await self._close(live.chat, leave=True, tell_lobby=True, archive=True)
         elif cmd == "agents":
             await self.t.send(room, live.activity.agent_list(), notice=True)
         elif cmd == "agent":
@@ -1392,7 +1399,8 @@ class Bridge:
                 except Exception:
                     log.exception("stopping %s failed", live.chat.name)
 
-    async def _close(self, chat: Chat, *, leave: bool, tell_lobby: bool) -> None:
+    async def _close(self, chat: Chat, *, leave: bool, tell_lobby: bool, archive: bool = False) -> None:
+        """archive: you closed it yourself, so the room is also taken off your chat list (see archive_room)."""
         chat.closed = True
         feed = self.feeds.pop(chat.room_id, None)
         if feed is not None:
@@ -1404,11 +1412,24 @@ class Bridge:
         if leave:
             try:
                 await self.t.send(chat.room_id, "Chat closed. The session is saved, so `claude --resume` can open it in a terminal.", notice=True)
+                if archive:
+                    await self.archive_room(chat.room_id)
                 await self.t.leave(chat.room_id)
             except Exception:
                 log.exception("leaving %s failed", chat.room_id)
         if tell_lobby and self.state.lobby:
             await self.t.send(self.state.lobby, f"Closed **{chat.name}**.", notice=True)
+
+    async def archive_room(self, room_id: str) -> None:
+        """Take a closed chat off your chat list. The bot can't change your own list, so it removes you
+        from the room, which moves it to Element's archive (Historical). Turn off with archive_closed."""
+        archive = getattr(self.t, "remove_owner", None)
+        if archive is None or not self.cfg.archive_closed:
+            return
+        try:
+            await archive(room_id, "Chat closed")
+        except Exception:
+            log.exception("archiving %s failed", room_id)
 
     def _save(self) -> bool:
         """Save state.json. A failure (a full disk) is logged and reported in the lobby,

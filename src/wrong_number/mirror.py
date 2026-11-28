@@ -26,6 +26,8 @@ from . import render
 from .config import Chat, Mirror
 from .render import tool_summary
 
+EXIT_WORDS = {"/exit", "/quit", "/close", "!exit", "!quit"}  # same as core.EXIT_WORDS
+
 if TYPE_CHECKING:  # pragma: no cover
     from .core import Bridge
 
@@ -308,10 +310,12 @@ class Mirrors:
         except Exception:
             log.debug("posting to a mirror chat failed", exc_info=True)
 
-    async def _remove(self, mirror: Mirror, why: str) -> None:
+    async def _remove(self, mirror: Mirror, why: str, archive: bool = False) -> None:
         self.state.mirrors.pop(mirror.session_id, None)
         self._steps.pop(mirror.session_id, None)
         await self._say(mirror, why)
+        if archive:
+            await self.bridge.archive_room(mirror.room_id)
         try:
             await self.bridge.t.leave(mirror.room_id)
         except Exception:
@@ -327,8 +331,8 @@ class Mirrors:
         word = text.strip().casefold()
         if word == "!take":
             await self.take(mirror)
-        elif word == "!close":
-            await self._remove(mirror, "Closed. The session itself carries on on the computer.")
+        elif word == "!close" or word in EXIT_WORDS:
+            await self._remove(mirror, "Closed. The session itself carries on on the computer.", archive=True)
             self.bridge._save()
         else:
             await self._say(mirror, "This chat only shows a session running on your computer: messages here can't "

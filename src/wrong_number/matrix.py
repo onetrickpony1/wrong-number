@@ -17,6 +17,7 @@ from datetime import datetime
 from pathlib import Path
 
 from nio import (
+    RoomKickResponse,
     RoomPutStateResponse,
     Api,
     AsyncClient,
@@ -169,6 +170,12 @@ class MatrixTransport:
 
     async def leave(self, room_id: str) -> None:
         await self.room_leave(room_id)
+
+    async def remove_owner(self, room_id: str, reason: str) -> None:
+        """Remove the owner from a room (a kick), which moves it to their archive."""
+        resp = await self.client.room_kick(room_id, self.cfg.owner, reason=reason)
+        if not isinstance(resp, RoomKickResponse):
+            log.warning("removing the owner from %s failed: %s", room_id, resp)
 
     async def rename_room(self, room_id: str, name: str) -> None:
         resp = await self.client.room_put_state(room_id, "m.room.name", {"name": name})

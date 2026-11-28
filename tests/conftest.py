@@ -18,6 +18,7 @@ class FakeTransport:
         self.files: list[tuple[str, str, str]] = []
         self.edits: list[tuple[str, str, str]] = []
         self.reactions: list[tuple[str, str, str]] = []
+        self.archived: list[str] = []
         self.renamed: list[tuple[str, str]] = []
         self.looks: list[tuple[str, str, str]] = []  # (room, Claude's name there, picture file)
         self.event = asyncio.Event()
@@ -46,6 +47,9 @@ class FakeTransport:
     async def create_room(self, name, topic=""):
         self.rooms += 1
         return f"!room{self.rooms}:test"
+
+    async def remove_owner(self, room_id, reason):
+        self.archived.append(room_id)
 
     async def rename_room(self, room_id, name):
         self.renamed.append((room_id, name))
