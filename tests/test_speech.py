@@ -110,3 +110,13 @@ def test_durations_and_decades():
     assert speakable("Music from the 90s and the 2010s") == "Music from the 90s and the 2010s."
     assert speakable("A 30s timeout and a 10 m cable") == "A 30 seconds timeout and a 10 metres cable."
     assert speakable("Use 1x speed, 1,000 m") == "Use 1 time speed, 1,000 metres."
+
+
+def test_signs_are_said_before_emoji_are_dropped():
+    assert speakable("It's 21°C outside") == "It's 21 degrees Celsius outside."
+    assert speakable("✓ tests pass, ✗ lint") == "done, tests pass, failed, lint."
+    assert speakable("Step 1️⃣ first") == "Step 1 first."
+    assert speakable("It takes about ~5 minutes") == "It takes about 5 minutes."
+    assert speakable("Use it if x > 5 and y < 3, or a != b, a == b") == (
+        "Use it if x more than 5 and y less than 3, or a is not b, a equals b."
+    )

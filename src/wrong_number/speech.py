@@ -45,11 +45,13 @@ _SAYINGS = [  # pattern, words, and whether the case matters
     (r"\bPR\b", "pull request", True),
     (r"\bPRs\b", "pull requests", True),
 ]
-_SYMBOLS = {
+_SYMBOLS = {  # in order: the longer ones first
     "→": " to ", "⇒": " to ", "->": " to ", "=>": " to ", "←": " from ", "<-": " from ",
     "↔": " and ", "≈": " about ", "~": " about ", "≥": " at least ", ">=": " at least ",
-    "≤": " at most ", "<=": " at most ", "≠": " is not ", "×": " times ", "&": " and ",
-    "+": " plus ", "=": " equals ", "…": ".", "—": ", ", "–": ", ", "%": " percent", "°C": " degrees",
+    "≤": " at most ", "<=": " at most ", "≠": " is not ", "!=": " is not ", "==": " equals ", "×": " times ",
+    "&": " and ", "+": " plus ", "=": " equals ", "…": ".", "—": ", ", "–": ", ", "%": " percent",
+    "°C": " degrees Celsius", "°F": " degrees Fahrenheit", "°": " degrees", "©": " copyright ", "™": "", "®": "",
+    "✓": " done, ", "✔": " done, ", "✅": " done, ", "✗": " failed, ", "✘": " failed, ", "❌": " failed, ",
 }
 _UNITS = {
     "KB": "kilobytes", "MB": "megabytes", "GB": "gigabytes", "TB": "terabytes",
@@ -155,8 +157,14 @@ def _say_line(t: str) -> str:
     t = re.sub(r"(?<![\w/])_(?=\S)(.+?)(?<=\S)_(?!\w)", r"\1", t)
     # A bare path reads like inline code: tests/test_load.py, ~/.config, /etc/hosts
     t = _PATH.sub(lambda m: _say_code(m.group(0)), t)
+    t = re.sub(r"(?<=\d)–(?=\d)", " to ", t)  # 10–20; a spaced dash is a pause, below
+    t = re.sub(r"\babout\s*~\s*", "about ", t, flags=re.IGNORECASE)
+    t = re.sub(r"(?<!\S)>(?=\s*\d)|(?<=\s)>(?=\s)", " more than ", t)
+    t = re.sub(r"(?<!\S)<(?=\s*\d)|(?<=\s)<(?=\s)", " less than ", t)
+    for symbol, words in _SYMBOLS.items():
+        t = t.replace(symbol, words)
     # Emoji and other pictures say nothing useful, or their long names, but they often end a phrase
-    t = "".join(", " if unicodedata.category(c) in ("So", "Cs", "Co") else c for c in t if c not in "\ufe0f\u200d")
+    t = "".join(", " if unicodedata.category(c) in ("So", "Cs", "Co") else c for c in t if c not in "\ufe0f\u200d\u20e3")
     for pattern, words, case in _SAYINGS:
         t = re.sub(pattern, words, t, flags=0 if case else re.IGNORECASE)
     t = re.sub(r"\b([01]?\d|2[0-3]):([0-5]\d)\b", _say_time, t)
@@ -164,9 +172,6 @@ def _say_line(t: str) -> str:
     t = _DURATION.sub(_say_duration, t)
     t = _UNIT.sub(_say_unit, t)
     t = _say_slashes(t)
-    t = re.sub(r"(?<=\d)–(?=\d)", " to ", t)  # 10–20; a spaced dash is a pause, below
-    for symbol, words in _SYMBOLS.items():
-        t = t.replace(symbol, words)
     t = re.sub(r"[*_|<>#\\^{}\[\]]", " ", t)
     t = re.sub(r"\s+([,.;:!?])", r"\1", t)
     t = re.sub(r"([,;:])(?:\s*[,;:])+", r"\1", t)
