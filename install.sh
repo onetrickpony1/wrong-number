@@ -15,7 +15,7 @@
 
 main() {
     set -eu
-    VERSION="0.1.1"
+    VERSION="0.2.0"
     WHEEL="https://github.com/onetrickpony1/wrong-number/releases/download/v$VERSION/wrong_number-$VERSION-py3-none-any.whl"
     PYTHON="${WRONG_NUMBER_PYTHON:-3.12}"
 

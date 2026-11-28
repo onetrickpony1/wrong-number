@@ -12,7 +12,7 @@
 # "Continue": Windows PowerShell turns harmless messages from programs into errors under "Stop";
 # every step checks $LASTEXITCODE instead
 $ErrorActionPreference = "Continue"
-$Version = "0.1.1"
+$Version = "0.2.0"
 $Wheel = "https://github.com/onetrickpony1/wrong-number/releases/download/v$Version/wrong_number-$Version-py3-none-any.whl"
 $Python = if ($env:WRONG_NUMBER_PYTHON) { $env:WRONG_NUMBER_PYTHON } else { "3.12" }
 

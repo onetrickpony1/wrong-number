@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.0 - 2026-11-28
+
 ### Features
 - **Chats are easy to tell apart.** Each chat gets its own picture, one of 30 animals handed out in a shuffled
   order so open chats don't share one, and Claude takes the chat's name inside it, so "typing" shows the chat's
