@@ -238,3 +238,164 @@ def test_matrix_side_marks_read_and_routes(cfg, tmp_path):
         await tr._on_owner_other(room, ev("m.room.topic", {"topic": "x"}, state_key=""))
         assert calls == []
     run(go())
+
+
+def test_text_from_before_the_cli_took_the_poll_is_not_a_vote(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        room = await chat(b, s)
+        await b.on_message(room, OWNER, "numbered")
+        await t.until(lambda: b.live[room].session and b.live[room].session.busy)
+        await b.on_poll(room, OWNER, polls.parse_start(polls.START[1], UNSTABLE, "$poll"))
+        await t.wait_for(lambda: "1. I ran the tests\n2. They pass" in t.texts(room))
+        await t.until(lambda: not b.live[room].session.busy, timeout=15)
+        assert t.votes == []
+        assert not any(r[2] == "$poll" and "I ran the tests" in t.sent[int(r[1][3:]) - 1][1] for r in t.replies)
+        await b.shutdown()
+    run(go())
+
+
+def test_only_the_first_text_after_the_poll_is_read_for_the_vote(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        room = await chat(b, s)
+        live = b._live(s.chats[room])
+        poll = Poll("$poll", "q", [("a", "A"), ("b", "B")], taken=True)
+        live.polls.append(poll)
+        assert await b._poll_reply(live, "Let me think.")
+        assert t.replies[-1][2] == "$poll" and not live.polls
+        assert not t.votes  # a later "2" in the turn goes out as a normal message (the text handler checks live.polls)
+        await b.shutdown()
+    run(go())
+
+
+def test_a_crash_or_stop_forgets_the_poll(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        room = await chat(b, s)
+        await b.on_message(room, OWNER, "sleepcrash")
+        await t.until(lambda: b.live[room].session and b.live[room].session.busy)
+        await b.on_poll(room, OWNER, polls.parse_start(polls.START[1], UNSTABLE, "$poll"))
+        await t.wait_for(lambda: any("Claude stopped" in x for x in t.texts(room)), timeout=15)
+        assert not b.live[room].polls
+        await b.on_message(room, OWNER, "hello")
+        await t.wait_for(lambda: any("echo:hello" in x for x in t.texts(room)), timeout=15)
+        assert not any(r[2] == "$poll" for r in t.replies)
+        live = b.live[room]
+        live.polls.append(Poll("$p2", "q", [("a", "A")]))
+        await b._stop_session(live)
+        assert not live.polls
+        await b.shutdown()
+    run(go())
+
+
+def test_bad_polls_are_refused_not_crashed():
+    assert polls.parse_start(polls.START[1], {polls.START[1]: {"question": {"org.matrix.msc1767.text": "Q"}, "answers": 5}}) is None
+    p = polls.parse_start(polls.START[1], {polls.START[1]: {
+        "question": {"org.matrix.msc1767.text": "Q"}, "max_selections": float("inf"),
+        "answers": [{"id": "a", "org.matrix.msc1767.text": "A"}, {"id": "a", "org.matrix.msc1767.text": "dup"},
+                    {"id": "b", "org.matrix.msc1767.text": "B"}]}})
+    assert p.max_selections == 1 and p.answers == [("a", "A"), ("b", "B")]
+    q = polls.parse_start("m.poll.start", {"m.poll": {"question": {"m.text": [{"mimetype": "text/plain"}, {"body": "Real"}]},
+                                                      "answers": [{"m.id": "x", "m.text": [{"body": "X"}]}]}})
+    assert q.question == "Real"
+
+
+def test_vote_wording_nits():
+    p = Poll("$p", "Which?", [("a", "Red"), ("b", "Blue")])
+    for text in ("2 - calm", "2 \u2013 calm", "2 \u2014 calm"):
+        assert polls.parse_vote(text, p) == ([2], "calm"), text
+    assert polls.parse_vote("**2. Blue**", p) == ([2], "")
+    assert polls.parse_vote("2 (Blue)", p) == ([2], "")
+    assert polls.parse_vote("2 (it is calm)", p) == ([2], "(it is calm)")
+
+
+def test_an_edit_of_the_question_poll_by_the_bots_account_answers_no(cfg, tmp_path):
+    import nio
+
+    from wrong_number.config import State
+    from wrong_number.matrix import MatrixTransport
+
+    calls = []
+
+    class Rec:
+        def __getattr__(self, name):
+            async def f(*a, **k):
+                calls.append((name, a))
+            return f
+
+    tr = MatrixTransport(cfg, State(tmp_path / "state.json"))
+    tr.bridge = Rec()
+    room = nio.MatrixRoom("!r:test", cfg.user_id)
+    edit = nio.Event.parse_event({"type": polls.START[1], "event_id": "$x", "sender": cfg.user_id, "origin_server_ts": 1,
+                                  "content": {**UNSTABLE, "m.relates_to": {"rel_type": "m.replace", "event_id": "$poll"}}})
+
+    async def go():
+        await tr._on_bot_other(room, edit)
+        assert calls == [("on_tampered", ("!r:test", "$poll", "edit"))]
+        calls.clear()
+        bad = nio.UnknownBadEvent({"type": "org.matrix.msc3381.poll.start", "sender": cfg.user_id,
+                                   "content": {"m.relates_to": {"rel_type": "m.replace", "event_id": "$poll"}}}, "")
+        await tr._on_bad_event(room, bad)
+        assert calls == [("on_tampered", ("!r:test", "$poll", "edit"))]
+    run(go())
+
+
+def test_quiet_events_and_calls_from_you(cfg, tmp_path):
+    import nio
+
+    from wrong_number.config import State
+    from wrong_number.matrix import MatrixTransport
+
+    calls = []
+
+    class Rec:
+        def __getattr__(self, name):
+            async def f(*a, **k):
+                calls.append((name, a))
+            return f
+
+    tr = MatrixTransport(cfg, State(tmp_path / "state.json"))
+    tr.bridge = Rec()
+
+    async def read(room, event_id):
+        calls.append(("read", (room, event_id)))
+
+    tr.mark_read = read
+    room = nio.MatrixRoom("!r:test", cfg.user_id)
+
+    def ev(kind, content):
+        return nio.Event.parse_event({"type": kind, "event_id": "$e", "sender": OWNER, "origin_server_ts": 1, "content": content})
+
+    async def go():
+        for kind in ("m.beacon", "org.matrix.msc3672.beacon", "m.key.verification.request"):
+            calls.clear()
+            await tr._on_owner_other(room, ev(kind, {"m.relates_to": {"rel_type": "m.reference", "event_id": "$b"}}))
+            assert [c[0] for c in calls] == ["read"], kind
+        calls.clear()
+        invite = ev("m.call.invite", {"call_id": "c", "version": 0, "lifetime": 60000,
+                                      "offer": {"type": "offer", "sdp": "v=0"}})
+        assert isinstance(invite, nio.CallInviteEvent)
+        await tr._on_owner_other(room, invite)
+        assert calls[-1] == ("on_unreadable", ("!r:test", OWNER, "calls"))
+        calls.clear()
+        await tr._on_owner_other(room, ev(polls.START[1], {polls.START[1]: {"answers": 5}}))
+        assert calls[-1] == ("on_unreadable", ("!r:test", OWNER, "this poll"))
+    run(go())
+
+
+def test_the_same_note_isnt_repeated_and_doesnt_bury_a_question(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        room = await chat(b, s)
+        await b.on_message(room, OWNER, "ask")
+        await t.wait_for(lambda: any("Allow Bash?" in x for x in t.texts(room)))
+        for _ in range(3):
+            await b.on_unreadable(room, OWNER, "stickers")
+        assert sum("can't read stickers" in x for x in t.texts(room)) == 1
+        assert not b.live[room].prompt_buried
+        await b.on_unreadable(room, OWNER, "locations")
+        assert "can't read locations" in t.texts(room)[-1]
+        await b.on_reaction(room, OWNER, b.live[room].prompt_event, "👎")
+        await b.shutdown()
+    run(go())

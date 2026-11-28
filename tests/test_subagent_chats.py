@@ -48,7 +48,7 @@ def test_two_parallel_subagents_and_a_nested_one_get_their_own_chats(make_bridge
         room = await chat(b, s)
         await b.on_message(room, OWNER, "agents2")
         await t.wait_for(lambda: "both done" in t.texts(room))
-        await t.until(lambda: len(s.subrooms) == 3 and all(r.done for r in s.subrooms.values()))
+        await t.until(lambda: len(s.subrooms) == 3 and all(r.done for r in s.subrooms.values()) and not b.subchats.views)
         names = [name for _, name, _ in t.created[1:]]
         assert names == ["Site fix › 1. Find the auth code", "Site fix › 2. Check the tests",
                          "Site fix › 2. Check the tests › 3. Read the failing test"]
@@ -82,7 +82,7 @@ def test_background_subagent_finishes_after_task_notification(make_bridge):
         b, t, s = make_bridge()
         room = await chat(b, s)
         await b.on_message(room, OWNER, "bgagent")
-        await t.until(lambda: any(r.done for r in s.subrooms.values()))
+        await t.until(lambda: any(r.done for r in s.subrooms.values()) and not b.subchats.views)
         sub = next(iter(s.subrooms))
         shown = everything(t, sub)
         assert "in the background" in shown[0]
@@ -97,7 +97,7 @@ def test_closing_the_chat_closes_its_subagent_chats(make_bridge):
         b, t, s = make_bridge()
         room = await chat(b, s)
         await b.on_message(room, OWNER, "agents2")
-        await t.until(lambda: len(s.subrooms) == 3 and all(r.done for r in s.subrooms.values()))
+        await t.until(lambda: len(s.subrooms) == 3 and all(r.done for r in s.subrooms.values()) and not b.subchats.views)
         subs = list(s.subrooms)
         await b.on_message(room, OWNER, "!close")
         await t.until(lambda: not s.subrooms)
@@ -113,7 +113,7 @@ def test_agents_close_closes_only_finished_ones(make_bridge):
         b, t, s = make_bridge()
         room = await chat(b, s)
         await b.on_message(room, OWNER, "agents2")
-        await t.until(lambda: len(s.subrooms) == 3 and all(r.done for r in s.subrooms.values()))
+        await t.until(lambda: len(s.subrooms) == 3 and all(r.done for r in s.subrooms.values()) and not b.subchats.views)
         running = next(iter(s.subrooms.values()))
         running.done = False  # as if it were still working
         await b.on_message(room, OWNER, "!agents close")
@@ -130,7 +130,7 @@ def test_subagent_chats_are_view_only(make_bridge):
         b, t, s = make_bridge()
         room = await chat(b, s)
         await b.on_message(room, OWNER, "agents2")
-        await t.until(lambda: len(s.subrooms) == 3 and all(r.done for r in s.subrooms.values()))
+        await t.until(lambda: len(s.subrooms) == 3 and all(r.done for r in s.subrooms.values()) and not b.subchats.views)
         sub = room_named(t, "Site fix › 1.")
         before = len(t.texts(room))
         await b.on_message(sub, OWNER, "please also check x")
@@ -151,7 +151,7 @@ def test_someone_else_in_a_subagent_chat_closes_it(make_bridge):
         b, t, s = make_bridge()
         room = await chat(b, s)
         await b.on_message(room, OWNER, "agents2")
-        await t.until(lambda: len(s.subrooms) == 3 and all(r.done for r in s.subrooms.values()))
+        await t.until(lambda: len(s.subrooms) == 3 and all(r.done for r in s.subrooms.values()) and not b.subchats.views)
         sub = room_named(t, "Site fix › 1.")
         await b.on_stranger(sub, "@eve:x", "join")
         assert sub not in s.subrooms and sub in t.left and "@eve:x joined" in t.texts(sub)[-1]
@@ -181,7 +181,7 @@ def test_subagent_chats_survive_a_restart(make_bridge, tmp_path, cfg):
         b, t, s = make_bridge()
         room = await chat(b, s)
         await b.on_message(room, OWNER, "agents2")
-        await t.until(lambda: len(s.subrooms) == 3 and all(r.done for r in s.subrooms.values()))
+        await t.until(lambda: len(s.subrooms) == 3 and all(r.done for r in s.subrooms.values()) and not b.subchats.views)
         first = room_named(t, "Site fix › 1.")
         s.subrooms[first].done = False  # it was still running when wrong-number stopped
         s.save()
@@ -283,3 +283,125 @@ def test_reports_lose_the_hand_back_frame():
               "  The secret word is **pineapple**.\n  \n  - one\n")
     assert subchats.readable_report(framed) == "The secret word is **pineapple**.\n\n- one"
     assert subchats.readable_report("  plain report ") == "plain report"
+
+
+def agent_event(aid, description="d"):
+    return {"type": "assistant", "parent_tool_use_id": None, "message": {"content": [
+        {"type": "tool_use", "id": aid, "name": "Agent", "input": {"description": description, "subagent_type": "Explore", "prompt": "p"}}]}}
+
+
+def test_nothing_is_written_after_shutdown(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        room = await chat(b, s)
+        await b.on_message(room, OWNER, "hold")
+        live = b.live[room]
+        await t.until(lambda: live.session and live.session.busy)
+        b.subchats._kick = lambda: None  # no worker yet: the view waits for its room
+        ev = agent_event("toolu_x")
+        live.activity.feed(ev)
+        b.subchats.feed(live, ev)
+        del b.subchats._kick
+        await b.shutdown()
+        await asyncio.sleep(0.2)
+        assert b.subchats._worker is None or b.subchats._worker.done()
+        assert len(t.created) == 1  # only the chat itself
+    run(go())
+
+
+def test_finished_but_unposted_is_not_called_stopped_after_a_restart(make_bridge, cfg):
+    async def go():
+        b, t, s = make_bridge()
+        room = await chat(b, s)
+        live = b._live(s.chats[room])
+        ev = agent_event("toolu_y")
+        live.activity.feed(ev)
+        b.subchats.feed(live, ev)
+        await t.until(lambda: s.subrooms)
+        b.subchats.shutdown()  # the worker stops before the end is posted
+        agent = live.activity.agents["toolu_y"]
+        agent.status = "completed"
+        b.subchats._finish(b.subchats.views["toolu_y"])
+        assert next(iter(s.subrooms.values())).done  # saved when it ended, not when posted
+        from conftest import FakeTransport
+
+        state = State(s.path)
+        t2 = FakeTransport()
+        b2 = Bridge(cfg, state, t2)
+        b2.subchats.restore()
+        await asyncio.sleep(0.2)
+        assert not any("Stopped when wrong-number restarted" in x for x in t2.texts())
+        await b.shutdown()
+        await b2.shutdown()
+    run(go())
+
+
+def test_a_failed_leave_keeps_the_room_and_tries_again(make_bridge, monkeypatch):
+    monkeypatch.setattr(subchats, "LEAVE_RETRY", 0.05)
+
+    async def go():
+        b, t, s = make_bridge()
+        room = await chat(b, s)
+        await b.on_message(room, OWNER, "agents2")
+        await t.until(lambda: len(s.subrooms) == 3 and all(r.done for r in s.subrooms.values()) and not b.subchats.views)
+        sub = room_named(t, "Site fix › 1.")
+        real = t.leave
+        fails = {"n": 0}
+
+        async def leave(room_id, reason=""):
+            if room_id == sub and fails["n"] < 1:
+                fails["n"] += 1
+                raise RuntimeError("server said no")
+            await real(room_id, reason)
+
+        t.leave = leave
+        await b.on_message(sub, OWNER, "!close")
+        await t.until(lambda: fails["n"] == 1)
+        assert sub in s.subrooms  # kept while the bot is still in it
+        await t.until(lambda: sub not in s.subrooms)
+        assert sub in t.archived
+        await b.shutdown()
+    run(go())
+
+
+def test_numbers_stay_stable_and_go_on_after_a_restart(make_bridge, cfg):
+    async def go():
+        b, t, s = make_bridge()
+        room = await chat(b, s)
+        live = b._live(s.chats[room])
+        for i in range(55):  # past the 50 the list keeps
+            ev = agent_event(f"a{i}", f"job {i}")
+            live.activity.feed(ev)
+        assert live.activity.number_of(live.activity.agents["a54"]) == 55
+        assert live.activity.agent_detail(55)[0].startswith("**55. Explore: job 54**")
+        assert live.activity.agent_detail(1) is None  # dropped from the list
+        assert "55. 🤖 Explore: job 54" in live.activity.agent_list()
+        await b.on_message(room, OWNER, "agents2")  # numbering goes on from 55
+        await t.until(lambda: len(s.subrooms) == 3)
+        assert any(name == "Site fix › 56. Find the auth code" for _, name, _ in t.created)
+        assert s.chats[room].subagents == 58
+        await b.shutdown()
+        state = State(s.path)
+        assert state.chats[room].subagents == 58
+        from conftest import FakeTransport
+
+        b2 = Bridge(cfg, state, FakeTransport())
+        assert b2._live(state.chats[room]).activity.count == 58
+        await b2.shutdown()
+    run(go())
+
+
+def test_agents_close_doesnt_count_rooms_already_closing(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        room = await chat(b, s)
+        await b.on_message(room, OWNER, "agents2")
+        await t.until(lambda: len(s.subrooms) == 3 and all(r.done for r in s.subrooms.values()) and not b.subchats.views)
+        b.subchats._kick = lambda: None  # hold the queue
+        assert b.subchats.close_finished(room) == (3, 0)
+        assert b.subchats.close_finished(room) == (0, 0)
+        del b.subchats._kick
+        b.subchats._kick()
+        await t.until(lambda: not s.subrooms)
+        await b.shutdown()
+    run(go())

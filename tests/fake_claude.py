@@ -8,6 +8,8 @@ Each user message is answered according to its text:
 - "crash": exits with code 3
 - "hold": a turn that runs until the message "release" comes (side questions are answered meanwhile)
 - "agents2": two subagents at once, the second starting one of its own
+- "numbered": after a second, a numbered list (which must not count as a vote in a poll sent meanwhile)
+- "sleepcrash": exits with code 3 after a second
 - "bgagent": a subagent in the background, finished by task_updated and then task_notification
 - side_question control requests are answered at any time: "fail ..." gives an error, "busy" the CLI's
   side_question_busy, "silent" no answer at all, "null" a null response; otherwise "side:" + the question
@@ -194,6 +196,14 @@ for line in sys.stdin:
         out({"type": "system", "subtype": "task_updated", "task_id": "tg", "patch": {"status": "completed"}})
         out({"type": "system", "subtype": "task_notification", "task_id": "tg", "tool_use_id": g, "status": "completed", "summary": "The build passed."})
         continue
+    elif body == "numbered":
+        import time
+        time.sleep(1.0)  # still working: a poll sent now waits in stdin
+        text("1. I ran the tests\n2. They pass")
+    elif body == "sleepcrash":
+        import time
+        time.sleep(1.0)
+        sys.exit(3)
     elif body == "big":
         text("ħ" * 30000)
     elif body == "crash":

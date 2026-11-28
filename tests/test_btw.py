@@ -122,7 +122,7 @@ def test_btw_in_a_subagent_chat_asks_the_parent_about_it(make_bridge, monkeypatc
         b, t, s = make_bridge()
         room = await chat(b, s, "Site fix")
         await b.on_message(room, OWNER, "agents2")
-        await t.until(lambda: len(s.subrooms) == 3 and all(r.done for r in s.subrooms.values()))
+        await t.until(lambda: len(s.subrooms) == 3 and all(r.done for r in s.subrooms.values()) and not b.subchats.views)
         sub = next(r for r, name, _ in t.created if name == "Site fix › 2. Check the tests")
         await b.on_message(sub, OWNER, "/btw why did it fail?", event_id="$s")
         await t.wait_for(lambda: answers(t, sub))
