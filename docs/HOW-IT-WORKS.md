@@ -98,11 +98,12 @@ They close with their chat, however it closes (`!close`, `close NAME` in the lob
 encryption, you leaving): the bot leaves each one marked as closed, like a closed chat, so the auto-join helper
 leaves it for you. `!agents close` closes the ones whose subagent finished and whose report is posted. When
 Claude stops (a restart, a crash, `!restart`), subagents still running are marked stopped. If the server doesn't
-let the bot leave, the room stays in `state.json` and leaving is tried again a minute later, three times in all.
+let the bot leave, the room stays in `state.json` marked as closing and leaving is tried again a minute later,
+three times in all, and again after a restart. Someone else joining a subagent chat closes it the same way.
 
 The rooms are kept in `state.json` under `subagent_rooms`, each marked done as soon as its subagent ends. After
 wrong-number restarts, rooms of chats closed meanwhile are closed, and a room whose subagent was still running
-when wrong-number stopped gets "■ Stopped when wrong-number restarted." (one that had ended but whose report was
+when wrong-number stopped (shutting down stops it, which doesn't count as ending) gets "■ Stopped when wrong-number restarted." (one that had ended but whose report was
 still being posted just stays as it is; `!agent N` had the report). The rest stay until their chat closes or
 `!agents close`. Subagent numbers are counted per chat and kept in `state.json`, so they go on after a restart
 and room names never repeat a number.
@@ -371,12 +372,15 @@ encrypted room, or turn encryption on in a chat, it says why and leaves.
 
 **Your polls.** A poll you post in a chat (`m.poll.start`, or `org.matrix.msc3381.poll.start`, the unstable
 kind Element and Element X send) gets a read receipt and goes to Claude as a message: the question, the numbered
-answers, how many may be picked, and a request to reply with only the number of its choice. Only Claude's first
-text after the CLI has taken that message (it echoes each message it takes) is read as the vote, so text from a
-turn already running isn't. When that text starts with valid numbers (no more than the poll allows), the bot votes with them: an `m.poll.response`, and also
-an `org.matrix.msc3381.poll.response` when your poll was the unstable kind. A plain pick is the vote alone. A
-reason after the number comes as a short reply to the poll. A reply that isn't a valid pick ("3 files changed"
-isn't taken as a vote) is posted as a reply to the poll instead, and the rest of the turn comes as normal. Once
+answers, how many may be picked, and a request to put its pick on a line of its own, like `Poll: 2`. Only
+Claude's first text after the CLI has taken that message (it echoes each message it takes) is read for the vote,
+so text from a turn already running isn't. The vote is that text when it starts with valid numbers (no more than
+the poll allows), or a line in it that clearly gives the pick (`Poll: 2`, "I'll go with 2"); then the rest of the
+text comes as a normal message. The bot votes with an `m.poll.response`, and also an
+`org.matrix.msc3381.poll.response` when your poll was the unstable kind. A plain pick is the vote alone. A
+reason after the number comes as a short reply to the poll. A text with no valid pick ("3 files changed", a
+numbered list or "2.5 stars" isn't one) is posted as a reply to the poll instead, and the rest of the turn comes
+as normal. A poll still waiting to be sent to Claude (behind a start) isn't dropped when a turn ends. Once
 the turn ends, or Claude stops, no vote is waited for any more. A poll that can't be read (no answers, say) gets
 a short note. Votes on your own polls, and polls you end, get a read receipt and nothing else. Polls in the lobby, a
 mirror chat or a subagent chat get a short note.
@@ -390,8 +394,9 @@ a vote on every tap, so the first tap would answer.
 
 **Other things you send.** Stickers, locations, calls and other kinds of event wrong-number can't read get a
 read receipt and a short note saying Claude didn't see them, so they don't look undelivered. The note comes once
-per kind per chat in 10 minutes, and doesn't count as burying a waiting question. Live location updates,
-device verification and call rings get only the read receipt. An emote (`/me
+per kind per chat in 10 minutes, and doesn't count as burying a waiting question. Live location updates
+and device verification (also when it comes as a message) get only the read receipt. Call rings, including
+MatrixRTC ones from Element X, get the note that calls can't be taken. An emote (`/me
 waves`) goes to Claude as `* waves`.
 
 ## Photos, files and voice
