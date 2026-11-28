@@ -154,7 +154,8 @@ def test_someone_else_in_a_subagent_chat_closes_it(make_bridge):
         await t.until(lambda: len(s.subrooms) == 3 and all(r.done for r in s.subrooms.values()) and not b.subchats.views)
         sub = room_named(t, "Site fix › 1.")
         await b.on_stranger(sub, "@eve:x", "join")
-        assert sub not in s.subrooms and sub in t.left and "@eve:x joined" in t.texts(sub)[-1]
+        await t.until(lambda: sub not in s.subrooms)
+        assert sub in t.left and "@eve:x joined" in t.texts(sub)[-1]
         other = room_named(t, "Site fix › 2. Check the tests")
         await b.on_owner_left(other)
         assert other not in s.subrooms and other in t.left
@@ -182,10 +183,19 @@ def test_subagent_chats_survive_a_restart(make_bridge, tmp_path, cfg):
         room = await chat(b, s)
         await b.on_message(room, OWNER, "agents2")
         await t.until(lambda: len(s.subrooms) == 3 and all(r.done for r in s.subrooms.values()) and not b.subchats.views)
-        first = room_named(t, "Site fix › 1.")
-        s.subrooms[first].done = False  # it was still running when wrong-number stopped
-        s.save()
+        # One more is still running when wrong-number stops
+        await b.on_message(room, OWNER, "hold")
+        live = b.live[room]
+        await t.until(lambda: live.session and live.session.busy)
+        ev = agent_event("toolu_long", "long job")
+        live.activity.feed(ev)
+        b.subchats.feed(live, ev)
+        await t.until(lambda: len(s.subrooms) == 4)
+        first = room_named(t, "Site fix › 4. long job")
+        await asyncio.sleep(0.2)
+        assert not s.subrooms[first].done
         await b.shutdown()
+        assert not State(s.path).subrooms[first].done  # stopping it at shutdown doesn't count as done
 
         state = State(s.path)
         assert set(state.subrooms) == set(s.subrooms)
@@ -197,9 +207,10 @@ def test_subagent_chats_survive_a_restart(make_bridge, tmp_path, cfg):
         await t2.until(lambda: any("Stopped when wrong-number restarted" in x for x in t2.texts(first)))
         assert state.subrooms[first].done
         # Later the chat closes, and they close with it
+        assert not any("Stopped when" in x for r in state.subrooms if r != first for x in t2.texts(r))
         await b2.on_message(state.lobby, OWNER, "close Site fix")
         await t2.until(lambda: not state.subrooms)
-        assert len(t2.archived) >= 3
+        assert len(t2.archived) >= 4
         await b2.shutdown()
     run(go())
 
@@ -398,10 +409,87 @@ def test_agents_close_doesnt_count_rooms_already_closing(make_bridge):
         await b.on_message(room, OWNER, "agents2")
         await t.until(lambda: len(s.subrooms) == 3 and all(r.done for r in s.subrooms.values()) and not b.subchats.views)
         b.subchats._kick = lambda: None  # hold the queue
-        assert b.subchats.close_finished(room) == (3, 0)
-        assert b.subchats.close_finished(room) == (0, 0)
+        assert b.subchats.close_finished(room) == (3, 0, 0)
+        assert b.subchats.close_finished(room) == (0, 0, 0)
         del b.subchats._kick
         b.subchats._kick()
         await t.until(lambda: not s.subrooms)
+        await b.shutdown()
+    run(go())
+
+
+def test_someone_else_joining_keeps_the_room_until_the_bot_is_out(make_bridge, monkeypatch, cfg):
+    monkeypatch.setattr(subchats, "LEAVE_RETRY", 0.05)
+
+    async def go():
+        b, t, s = make_bridge()
+        room = await chat(b, s)
+        await b.on_message(room, OWNER, "agents2")
+        await t.until(lambda: len(s.subrooms) == 3 and not b.subchats.views)
+        sub = room_named(t, "Site fix › 1.")
+        real = t.leave
+
+        async def no(room_id, reason=""):
+            raise RuntimeError("no")
+
+        t.leave = no
+        await b.on_stranger(sub, "@x:evil", "join")  # doesn't raise
+        await t.until(lambda: sub in b.subchats._tries)
+        assert sub in s.subrooms and s.subrooms[sub].closing
+        # a restart meanwhile: leaving is tried again
+        b.subchats.shutdown()
+        from conftest import FakeTransport
+
+        state = State(s.path)
+        assert state.subrooms[sub].closing
+        t2 = FakeTransport()
+        b2 = Bridge(cfg, state, t2)
+        b2.subchats.restore()
+        await t2.until(lambda: sub not in state.subrooms)
+        assert sub in t2.archived and not t2.texts(sub)  # no second note
+        t.leave = real
+        await b.shutdown()
+        await b2.shutdown()
+    run(go())
+
+
+def test_agents_close_doesnt_repeat_for_a_room_waiting_to_be_left(make_bridge, monkeypatch):
+    monkeypatch.setattr(subchats, "LEAVE_RETRY", 0.3)
+
+    async def go():
+        b, t, s = make_bridge()
+        room = await chat(b, s)
+        await b.on_message(room, OWNER, "agents2")
+        await t.until(lambda: len(s.subrooms) == 3 and not b.subchats.views)
+        sub = room_named(t, "Site fix › 1.")
+
+        async def no(room_id, reason=""):
+            raise RuntimeError("no")
+
+        t.leave = no
+        await b.on_message(room, OWNER, "!agents close")
+        await t.until(lambda: sub in b.subchats._tries)
+        await b.on_message(room, OWNER, "!agents close")
+        assert "No finished subagent chats to close." in t.texts(room)[-1]
+        assert sum("Closed with `!agents close`" in x for x in t.texts(sub)) == 1
+        await b.shutdown()
+    run(go())
+
+
+def test_agents_close_says_which_are_still_posting(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        room = await chat(b, s)
+        live = b._live(s.chats[room])
+        ev = agent_event("toolu_p")
+        live.activity.feed(ev)
+        b.subchats.feed(live, ev)
+        await t.until(lambda: s.subrooms)
+        b.subchats._kick = lambda: None  # hold the queue
+        live.activity.agents["toolu_p"].status = "completed"
+        b.subchats._finish(b.subchats.views["toolu_p"])
+        await b.on_message(room, OWNER, "!agents close")
+        assert "1 finished but still posting its report stays open for now." in t.texts(room)[-1]
+        del b.subchats._kick
         await b.shutdown()
     run(go())

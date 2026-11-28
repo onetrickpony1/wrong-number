@@ -400,3 +400,114 @@ def test_the_same_note_isnt_repeated_and_doesnt_bury_a_question(make_bridge):
         await b.on_reaction(room, OWNER, b.live[room].prompt_event, "👎")
         await b.shutdown()
     run(go())
+
+
+import pytest  # noqa: E402
+
+
+@pytest.mark.parametrize("text,want", [
+    ("2, because it is cheaper", ([2], "because it is cheaper")),
+    ("2 - Nothing else works", ([2], "Nothing else works")),
+    ("1 - Yesterday it failed", ([1], "Yesterday it failed")),
+    ("2.5 stars", None),
+    ("1. I ran the tests\n2. They pass", None),
+    ("**2** \u2013 No", ([2], "")),
+    ("2 (No)", ([2], "")),
+    ("Option 2: No.", ([2], "")),
+    ("2\n\nBecause.", ([2], "Because.")),
+    ("I vote 2", ([2], "")),
+    ("I'll go with 2", ([2], "")),
+    ("I pick **2. No**", ([2], "")),
+    ("Poll: 1 - it is calm", ([1], "it is calm")),
+    ("2 and 1", None),
+])
+def test_more_vote_wordings(text, want):
+    assert polls.parse_vote(text, Poll("$p", "q", [("y", "Yes"), ("n", "No")])) == want
+
+
+def test_a_vote_inside_a_longer_reply_is_found():
+    p = Poll("$p", "q", [("r", "Red"), ("b", "Blue")])
+    v = polls.find_vote("Done. The sleep finished. On your poll: I'll go with **2. Blue**", p)
+    assert v.picks == [2] and v.reason == "" and v.rest == "Done. The sleep finished."
+    v = polls.find_vote("Here is the summary.\nPoll: 1 - warmer\nMore text.", p)
+    assert v.picks == [1] and v.reason == "warmer" and v.rest == "Here is the summary.\nMore text."
+    assert polls.find_vote("1. I ran the tests\n2. They pass", p) is None
+    assert "`Poll: 2`" in polls.for_claude(p)
+
+
+def test_a_folded_poll_votes_and_the_rest_goes_out_normally(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        room = await chat(b, s)
+        live = b._live(s.chats[room])
+        live.polls.append(Poll("$poll", "q", [("r", "Red"), ("b", "Blue")], taken=True))
+        assert await b._poll_reply(live, "Done. The sleep finished. On your poll: I'll go with **2. Blue**")
+        assert t.votes == [(room, "$poll", ["b"], False)]
+        assert t.texts(room)[-1] == "Done. The sleep finished." and not any(r[2] == "$poll" for r in t.replies)
+        await b.shutdown()
+    run(go())
+
+
+def test_a_poll_waiting_to_be_sent_survives_the_turn_ending(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        room = await chat(b, s)
+        await b.on_message(room, OWNER, "hello")
+        await t.wait_for(lambda: "echo:hello" in t.texts(room))
+        live = b.live[room]
+        await b.on_message(room, OWNER, "numbered")
+        await t.until(lambda: live.session.busy)
+        await live.life_lock.acquire()  # the poll waits behind a start
+        task = asyncio.create_task(b.on_poll(room, OWNER, Poll("$poll", "pick2", [("a", "A"), ("b", "B")])))
+        await t.until(lambda: live.polls)
+        await t.until(lambda: not live.session.busy, timeout=10)  # that turn ends meanwhile
+        assert live.polls
+        live.life_lock.release()
+        await task
+        await t.wait_for(lambda: t.votes, timeout=10)
+        assert t.votes[0][2] == ["b"]
+        await b.shutdown()
+    run(go())
+
+
+def test_verification_rings_and_bot_edits_without_a_target(cfg, tmp_path):
+    import nio
+
+    from wrong_number.config import State
+    from wrong_number.matrix import MatrixTransport
+
+    calls = []
+
+    class Rec:
+        def __getattr__(self, name):
+            async def f(*a, **k):
+                calls.append((name, a))
+            return f
+
+    tr = MatrixTransport(cfg, State(tmp_path / "state.json"))
+    tr.bridge = Rec()
+
+    async def read(room, event_id):
+        calls.append(("read", (room, event_id)))
+
+    tr.mark_read = read
+    room = nio.MatrixRoom("!r:test", cfg.user_id)
+
+    def ev(kind, content, sender=OWNER):
+        return nio.Event.parse_event({"type": kind, "event_id": "$e", "sender": sender, "origin_server_ts": 1,
+                                      "content": content})
+
+    async def go():
+        calls.clear()
+        await tr._on_owner_other(room, ev("m.room.message", {"msgtype": "m.key.verification.request", "body": "x",
+                                                             "from_device": "D", "methods": ["m.sas.v1"], "to": cfg.user_id}))
+        assert [c[0] for c in calls] == ["read"]
+        for kind in ("m.call.notify", "org.matrix.msc4075.call.notify", "org.matrix.msc4075.rtc.notification",
+                     "m.rtc.notification"):
+            calls.clear()
+            await tr._on_owner_other(room, ev(kind, {"notify_type": "ring"}))
+            assert calls == [("read", ("!r:test", "$e")), ("on_unreadable", ("!r:test", OWNER, "calls"))], kind
+        calls.clear()
+        await tr._on_bot_other(room, ev(polls.START[1], {"m.relates_to": {"rel_type": "m.replace"}}, sender=cfg.user_id))
+        assert calls[0][0] == "on_impostor_post"
+    run(go())

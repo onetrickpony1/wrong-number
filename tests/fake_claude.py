@@ -106,7 +106,7 @@ for line in sys.stdin:
         result()
         continue
     if body.startswith("[The user posted a poll"):
-        question = body.split("Poll: ", 1)[1].split("\n", 1)[0]
+        question = body.split("\n\nPoll: ", 1)[1].split("\n", 1)[0]
         text({"pick2": "2", "reason": "1 - it is the cheapest\nAnd quick.", "words": "I can't choose.",
               "many": "1, 3", "named": "2. Blue"}.get(question, question))
     elif body.startswith("ask"):
