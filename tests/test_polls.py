@@ -405,6 +405,12 @@ def test_the_same_note_isnt_repeated_and_doesnt_bury_a_question(make_bridge):
 import pytest  # noqa: E402
 
 
+def test_a_reason_starting_with_the_answer_keeps_it():
+    p = Poll("$p", "q", [("m", "Mars"), ("o", "Moon")])
+    assert polls.parse_vote("1 - Mars is a planet; the Moon isn't.", p) == ([1], "Mars is a planet; the Moon isn't.")  # seen live
+    assert polls.parse_vote("1 - Mars, because it orbits the Sun", p) == ([1], "because it orbits the Sun")
+
+
 @pytest.mark.parametrize("text,want", [
     ("2, because it is cheaper", ([2], "because it is cheaper")),
     ("2 - Nothing else works", ([2], "Nothing else works")),

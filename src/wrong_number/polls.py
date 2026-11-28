@@ -138,11 +138,16 @@ _SEP = r"^[.):,;\-\u2013\u2014(]"
 
 
 def _strip_name(text: str, names: list[str]) -> str:
-    """Take the chosen answers' own names off the front ("Blue", "(Blue)", "**Blue**"), as whole words."""
+    """Take the chosen answers' own names off the front ("Blue", "(Blue)", "**Blue**"), as whole words. A bare
+    name only when punctuation or the end follows, so "Mars is a planet" stays a sentence."""
     for name in names:
         for shown in (f"({name})", f"**{name}**", name):
-            if text.casefold().startswith(shown.casefold()) and not text[len(shown):len(shown) + 1].isalnum():
-                return text[len(shown):].lstrip(" ,.:;-\u2013\u2014*)")
+            if not text.casefold().startswith(shown.casefold()):
+                continue
+            after = text[len(shown):]
+            if shown == name and after and not re.match(r"[,.:;)\-\u2013\u2014*]", after):
+                continue
+            return after.lstrip(" ,.:;-\u2013\u2014*)")
     return text
 
 
