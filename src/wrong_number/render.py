@@ -16,6 +16,12 @@ def is_exit(text: str) -> bool:
     return text.strip().casefold() in EXIT_WORDS
 
 
+def btw_question(text: str) -> str | None:
+    """The question in `/btw QUESTION` (or `!btw`), "" for a bare `/btw`, None for any other message."""
+    m = re.match(r"[/!]btw(?:\s+|$)(.*)", text.strip(), re.S | re.I)
+    return m.group(1).strip() if m else None
+
+
 def split_message(text: str, limit: int = MAX_MESSAGE) -> list[str]:
     """Split long text on paragraph or line breaks, never inside a code fence if avoidable."""
     if len(text) <= limit:

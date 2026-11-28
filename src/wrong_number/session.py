@@ -231,6 +231,23 @@ class ClaudeSession:
         self.permission_mode = mode
         return answer
 
+    async def side_question(self, question: str, history: list[dict[str, str]] | None = None,
+                            timeout: float = 90) -> str | None:
+        """Claude Code's /btw: a quick question answered without tools, outside the conversation, also while
+        a turn runs. history: earlier pairs, as {"question", "response"}. Returns the answer (None: Claude
+        gave none). Raises ValueError when the CLI refuses (side_question_busy and the like),
+        asyncio.TimeoutError when no answer comes, and BrokenPipeError when the process stops."""
+        if not self.running:
+            raise BrokenPipeError("the Claude process has stopped")
+        self.last_active = time.monotonic()
+        request: dict[str, Any] = {"subtype": "side_question", "question": question}
+        if history:
+            request["history"] = history
+        answer = await self._control(request, timeout)
+        self.last_active = time.monotonic()
+        response = answer.get("response") if isinstance(answer, dict) else None
+        return response if isinstance(response, str) else None
+
     async def _control(self, request: dict[str, Any], timeout: float = 15) -> dict[str, Any]:
         rid = str(uuid.uuid4())
         fut = asyncio.get_running_loop().create_future()
