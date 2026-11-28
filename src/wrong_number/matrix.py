@@ -443,8 +443,10 @@ class MatrixTransport:
             await self.bridge.on_tampered(room.room_id, str(target), "redaction")
         elif source.get("sender") == self.cfg.user_id and "state_key" not in source:
             relates = content.get("m.relates_to") or {}
-            if isinstance(relates, dict) and relates.get("rel_type") == "m.replace":  # an edit of any kind of event
-                await self.bridge.on_tampered(room.room_id, str(relates.get("event_id") or ""), "edit")
+            target = relates.get("event_id") if isinstance(relates, dict) else None
+            if (isinstance(relates, dict) and relates.get("rel_type") == "m.replace"  # an edit of any kind of event
+                    and isinstance(target, str) and target):
+                await self.bridge.on_tampered(room.room_id, target, "edit")
             else:
                 await self.bridge.on_impostor_post(room.room_id, str(source.get("type") or "event"))
 
@@ -459,9 +461,10 @@ class MatrixTransport:
             return
         content = source.get("content") if isinstance(source.get("content"), dict) else {}
         relates = content.get("m.relates_to")
-        if isinstance(relates, dict) and relates.get("rel_type") == "m.replace":
+        target = relates.get("event_id") if isinstance(relates, dict) else None
+        if isinstance(relates, dict) and relates.get("rel_type") == "m.replace" and isinstance(target, str) and target:
             # An edit of a poll or another non-message event (Claude's question poll among them)
-            await self.bridge.on_tampered(room.room_id, str(relates.get("event_id") or ""), "edit")
+            await self.bridge.on_tampered(room.room_id, target, "edit")
             return
         await self.bridge.on_impostor_post(room.room_id, str(source.get("type") or type(event).__name__))
 
@@ -481,13 +484,16 @@ class MatrixTransport:
         if isinstance(event, RoomMessageEmote):
             await self.bridge.on_message(room.room_id, event.sender, f"* {event.body}", event_id=event_id)
             return
-        if kind in ("m.reaction", "m.room.redaction", "m.room.encrypted") or (
-                kind.startswith(("m.call.", "org.matrix.msc3401.")) and kind != "m.call.invite"):
-            return  # handled elsewhere, or call signalling after the invite
+        if kind in ("m.reaction", "m.room.redaction", "m.room.encrypted"):
+            return  # handled elsewhere
+        ring = kind.startswith(polls.RINGS)
+        if kind.startswith(("m.call.", "org.matrix.msc3401.")) and kind != "m.call.invite" and not ring:
+            return  # call signalling after the invite
         if event_id:
             await self.mark_read(room.room_id, event_id)
-        if kind.startswith(polls.QUIET):
-            return  # live location updates, device verification, call rings: read, nothing to say
+        msgtype = str(content.get("msgtype") or "")
+        if kind.startswith(polls.QUIET) or msgtype.startswith("m.key.verification."):
+            return  # live location updates, device verification: read, nothing to say
         poll = polls.parse_start(kind, content, event_id)
         if poll is not None:
             await self.bridge.on_poll(room.room_id, event.sender, poll)
@@ -501,7 +507,7 @@ class MatrixTransport:
             return
         if kind in polls.END or kind in polls.RESPONSE:
             return  # a poll ended, or a vote that can't be read: nothing to tell
-        what = {"m.sticker": "stickers", "m.call.invite": "calls"}.get(kind)
+        what = "calls" if ring else {"m.sticker": "stickers", "m.call.invite": "calls"}.get(kind)
         if what is None and isinstance(event, (RoomMessageUnknown, RoomMessageNotice)):
             msgtype = str(content.get("msgtype") or "")
             what = {"m.location": "locations", "m.notice": "notices"}.get(msgtype, f"`{render.plain(msgtype, 40)}` messages")
