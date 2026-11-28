@@ -127,3 +127,76 @@ def test_root_owned_checks(tmp_path):
     if Path("/usr/bin/env").exists() and Path("/usr/bin/env").stat().st_uid == 0:
         assert chain_root_owned(Path("/usr/bin/env"))
     assert safe_server("https://x") and safe_server("http://127.0.0.1:6167") and not safe_server("http://x")
+
+
+# Closed chats: rooms the bot removed you from are forgotten, so they leave Element X's list
+
+
+def left_room(room, *members, where="timeline"):
+    events = [{"type": "m.room.member", "sender": sender, "state_key": key, "content": {"membership": m}}
+              for sender, key, m in members]
+    return {room: {where: {"events": events}}}
+
+
+def test_only_rooms_the_bot_removed_you_from_are_forgotten():
+    from wrong_number.joiner import rooms_to_forget
+
+    sync = {"rooms": {"leave": {
+        **left_room("!kicked", (BOT, OWNER, "leave")),
+        **left_room("!kicked-state", (BOT, OWNER, "leave"), where="state"),
+        **left_room("!you-left", (OWNER, OWNER, "leave")),
+        **left_room("!other-kicked", ("@admin:test", OWNER, "leave")),
+        **left_room("!banned", (BOT, OWNER, "ban")),
+        **left_room("!bot-left", (BOT, BOT, "leave")),
+        # kicked, then you left again later yourself: the newest change decides
+        **left_room("!later", (BOT, OWNER, "leave"), (OWNER, OWNER, "invite"), (OWNER, OWNER, "leave")),
+        "!no-events": {},
+    }}}
+    assert sorted(rooms_to_forget(sync, OWNER, BOT)) == ["!kicked", "!kicked-state"]
+
+
+def test_odd_sync_responses_forget_nothing():
+    from wrong_number.joiner import rooms_to_forget
+
+    for sync in ({}, {"rooms": None}, {"rooms": {"leave": []}}, {"rooms": {"leave": {"!a": None}}},
+                 {"rooms": {"leave": {"!a": {"timeline": {"events": [None, "x"]}}}}}, []):
+        assert rooms_to_forget(sync, OWNER, BOT) == []
+
+
+def test_the_sync_filter_brings_only_membership_changes():
+    from wrong_number.joiner import SYNC_FILTER
+
+    room = SYNC_FILTER["room"]
+    assert room["include_leave"] and room["timeline"]["types"] == ["m.room.member"]
+    assert 0 < room["timeline"]["limit"] <= 10
+    assert room["state"]["types"] == [] and room["ephemeral"]["types"] == []
+    assert SYNC_FILTER["presence"]["types"] == [] and SYNC_FILTER["account_data"]["types"] == []
+
+
+def test_the_helper_joins_invites_and_forgets_closed_chats(tmp_path, monkeypatch):
+    import json
+
+    from wrong_number import joiner
+
+    cfg = tmp_path / "joiner.json"
+    cfg.write_text(json.dumps({"homeserver": "http://127.0.0.1:1", "access_token": "t", "owner": OWNER, "bot": BOT}))
+    calls = []
+    syncs = [{"next_batch": "s1", "rooms": {"invite": invite("!new", BOT),
+                                            "leave": {**left_room("!closed", (BOT, OWNER, "leave")),
+                                                      **left_room("!mine", (OWNER, OWNER, "leave"))}}}]
+
+    def call(server, token, method, path, body=None, timeout=60):
+        calls.append((method, path.split("?")[0], body))
+        if "/sync" in path:
+            if not syncs:
+                raise joiner.SignedOut()
+            return syncs.pop(0)
+        return {}
+
+    monkeypatch.setattr(joiner, "_call", call)
+    assert joiner.run(str(cfg)) == joiner.EXIT_SIGNED_OUT
+    posts = [(m, p) for m, p, _ in calls if m == "POST"]
+    assert ("POST", "/_matrix/client/v3/rooms/%21new/join") in posts
+    assert ("POST", "/_matrix/client/v3/rooms/%21closed/forget") in posts
+    assert not any("mine" in p for _, p in posts)
+    assert all(b == {} for m, _, b in calls if m == "POST")  # nothing is ever sent but empty bodies

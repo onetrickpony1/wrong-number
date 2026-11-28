@@ -200,7 +200,13 @@ Claude's questions. So it is kept away from your user account, and from every Cl
   readable by that user only;
 - its code is a root-owned copy in `/usr/local/lib/wrong-number`, run by the system's Python, so your account
   can't change what runs with the key, and the step that runs as root is a checked, root-owned copy too;
-- it only joins rooms the bot invited you to. It never sends a message.
+- it only joins rooms the bot invited you to, and forgets rooms the bot removed you from (closed chats), so they
+  leave your list: Element X keeps rooms you were removed from otherwise. It never forgets a room you left
+  yourself or someone else removed you from, it asks the server for nothing but invites and membership changes,
+  and it never sends a message.
+
+The copy in `/usr/local/lib/wrong-number` doesn't update with wrong-number: after an update, `wrong-number
+auto-join status` says when it differs, and running the `setup` steps again replaces it.
 
 **This only helps if Claude can't become root.** If your account can use `sudo` without a password (a
 `NOPASSWD` rule), any Claude session can read the key through root, and you're better off without auto-join.

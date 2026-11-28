@@ -169,7 +169,8 @@ background tasks, so Claude is told to start long watchers as detached processes
 - `/exit`, `/close` or `!close` closes a chat even while a question waits, and the question is answered no.
 - Closing a chat yourself removes you from its room, so Element files it with your old chats
   (`archive_closed`). That is only done for rooms the bot made; a room you made and invited the bot to is yours,
-  so the bot just leaves it.
+  so the bot just leaves it. Element X keeps rooms you were removed from in its list; with auto-join installed,
+  the helper forgets them for you, so they go (see SETUP.md). Without it, leave them by hand.
 - If anyone other than you and the bot joins or is invited to a chat's room, the chat is closed and the bot
   leaves: they would see everything in it. The bot also won't use a room someone else is already in.
 

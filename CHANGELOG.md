@@ -31,7 +31,9 @@
   their SHA-256 sums against the release notes, and run that copy with the system's Python. Nothing from your home
   folder, where Claude sessions could change it, runs as root or sees your password. The helper runs as its own
   system user from root-owned code, and its sign-in for your account is readable by that user only, so Claude
-  sessions can't use it, as long as they can't become root.
+  sessions can't use it, as long as they can't become root. It also forgets rooms the bot removed you from, so
+  closed chats leave Element X's list, which otherwise keeps them; never rooms you left or others removed you
+  from.
   It never sends messages. The setup guide now also says plainly that the recommended Matrix server runs as your
   own user, so a Claude session could read its database or change its settings; run it as its own system user
   for full separation.

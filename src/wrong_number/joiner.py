@@ -4,8 +4,10 @@ This file runs on its own, as a separate system user, from a root-owned copy
 (see `wrong-number auto-join setup`). It holds a sign-in for your own Matrix
 account, so it is kept where your user account, and so any Claude session
 running as you, can't read it. It uses only the standard library, imports
-nothing from wrong-number, and does one thing: join rooms the bot invited you
-to. It never sends a message, so it can't answer a question for you.
+nothing from wrong-number, and does two things: join rooms the bot invited you
+to, and forget rooms the bot removed you from (a closed chat), so they leave
+your chat list (Element X keeps rooms you were removed from in the list). It
+never sends a message, so it can't answer a question for you.
 """
 
 from __future__ import annotations
@@ -17,16 +19,17 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-# Only invites need to come back from the server: no timelines, presence or account data
+# Only invites, and the last few membership changes (to see the bot removing you), come back from the server:
+# no messages, presence or account data
 SYNC_FILTER = {
     "presence": {"types": []},
     "account_data": {"types": []},
     "room": {
-        "timeline": {"limit": 0},
+        "timeline": {"limit": 5, "types": ["m.room.member"]},
         "state": {"types": []},
         "ephemeral": {"types": []},
         "account_data": {"types": []},
-        "include_leave": False,
+        "include_leave": True,
     },
 }
 EXIT_SIGNED_OUT = 3  # the service file tells systemd not to restart on this one
@@ -47,6 +50,32 @@ def invites_to_accept(sync: dict, owner: str, bot: str) -> list[str]:
                     and (event.get("content") or {}).get("membership") == "invite"):
                 found.append(room_id)
                 break
+    return found
+
+
+def rooms_to_forget(sync: dict, owner: str, bot: str) -> list[str]:
+    """Rooms in a /sync response's leave section that the bot removed the owner from (a kick by the bot):
+    closed chats. Never rooms the owner left, or that someone else removed them from."""
+    rooms = sync.get("rooms") if isinstance(sync, dict) else None
+    left = rooms.get("leave") if isinstance(rooms, dict) else None
+    if not isinstance(left, dict):
+        return []
+    found = []
+    for room_id, room in left.items():
+        if not isinstance(room, dict):
+            continue
+        events = []
+        for section in ("state", "timeline"):
+            part = room.get(section)
+            got = part.get("events") if isinstance(part, dict) else None
+            if isinstance(got, list):
+                events += [e for e in got if isinstance(e, dict)]
+        mine = [e for e in events if e.get("type") == "m.room.member" and e.get("state_key") == owner]
+        if not mine:
+            continue
+        last = mine[-1]  # the newest change to your membership decides
+        if last.get("sender") == bot and (last.get("content") or {}).get("membership") == "leave":
+            found.append(room_id)
     return found
 
 
@@ -86,6 +115,14 @@ def run(config_path: str) -> int:
             pending.update(invites_to_accept(sync, owner, bot))
             left = ((sync.get("rooms") or {}).get("leave") or {}) if isinstance(sync, dict) else {}
             pending.difference_update(left)  # invite withdrawn
+            for room_id in rooms_to_forget(sync, owner, bot):
+                try:
+                    _call(server, token, "POST", f"/_matrix/client/v3/rooms/{urllib.parse.quote(room_id)}/forget", {})
+                    print(f"auto-join: forgot closed chat {room_id}", flush=True)
+                except SignedOut:
+                    raise
+                except Exception as exc:
+                    print(f"auto-join: forgetting {room_id} failed: {exc}", flush=True)
             for room_id in sorted(pending):
                 try:
                     _call(server, token, "POST", f"/_matrix/client/v3/rooms/{urllib.parse.quote(room_id)}/join", {})
