@@ -677,27 +677,31 @@ class Bridge(NotifyControls):
             await self._to_claude(live, poll.message, arrived=arrived)
 
     async def _poll_reply(self, live: Live, text: str) -> bool:
-        """Claude's text while your poll waits for its vote. A valid pick is sent as its vote (with a reason
-        after it as a short reply to the poll); anything else is posted as a reply to the poll. Returns True
-        when the text was dealt with here."""
+        """Claude's text while your poll waits for its vote. A valid pick is sent as its vote, with a reason
+        after it as a short reply to the poll. When the pick is a line inside a longer text ("Poll: 2"), the rest
+        goes out as a normal message. A text with no pick is posted as a reply to the poll. Returns True when
+        the text was dealt with here."""
         room = live.chat.room_id
         poll = next((p for p in live.polls if p.taken), None)
         if poll is None:
             return False  # text from before the CLI took the poll: not its vote
         live.polls.remove(poll)  # only the first text after it counts
-        vote = polls.parse_vote(text, poll)
+        vote = polls.find_vote(text, poll)
         voter = getattr(self.t, "vote", None)
         if vote is not None and voter is not None:
-            picks, reason = vote
             try:
-                ok = await voter(room, poll.event_id, [poll.answers[n - 1][0] for n in picks], poll.unstable)
+                ok = await voter(room, poll.event_id, [poll.answers[n - 1][0] for n in vote.picks], poll.unstable)
             except Exception:
                 log.exception("voting in a poll failed")
                 ok = False
             if ok:
-                if reason:
-                    live.turn_text.append(reason)
-                    await self.t.send(room, reason, notice=self.reply_notice(live), reply_to=poll.event_id)
+                if vote.rest:
+                    live.turn_text.append(vote.rest)
+                    for part in render.split_message(vote.rest):
+                        await self.t.send(room, part, notice=self.reply_notice(live))
+                if vote.reason:
+                    live.turn_text.append(vote.reason)
+                    await self.t.send(room, vote.reason, notice=self.reply_notice(live), reply_to=poll.event_id)
                 return True
         live.turn_text.append(text)
         first = True
@@ -720,6 +724,8 @@ class Bridge(NotifyControls):
         now = time.monotonic()
         if now - self._unreadable_said.get((room_id, what), -1e9) < UNREADABLE_EVERY:
             return  # said a moment ago: once is enough
+        if len(self._unreadable_said) > 500:
+            self._unreadable_said = {k: v for k, v in self._unreadable_said.items() if now - v < UNREADABLE_EVERY}
         self._unreadable_said[(room_id, what)] = now
         # quiet: a fixed note of ours, which can't pass for a question
         await self.t.send(room_id, f"I can't read {what} yet, so Claude didn't see that. Send it as text, a "
@@ -809,9 +815,8 @@ class Bridge(NotifyControls):
             await self.mirrors.on_left(room_id)
             return
         if self.subchats.by_room(room_id):
-            await self.t.send(room_id, f"⚠ {user} {verb} this chat, so I closed it.", notice=True)
-            self.subchats.forget(room_id)
-            await self.t.leave(room_id)
+            # Through the usual close, so the room is kept (and leaving tried again) until the bot is out
+            self.subchats.close_room(room_id, f"⚠ {render.plain(user, 100)} {verb} this chat, so I closed it.")
             return
         if room_id == self.state.lobby:
             await self.t.send(room_id, f"⚠ {user} {verb} the lobby. Chat names and notifications here are visible to them.", notice=True)
@@ -849,10 +854,8 @@ class Bridge(NotifyControls):
             await self.t.send(room_id, "This lobby is now end-to-end encrypted, and wrong-number can't read encrypted messages. Run `wrong-number setup` again after removing `lobby` from state.json to get a new lobby.", notice=True)
             return
         if self.subchats.by_room(room_id):
-            await self.t.send(room_id, "This chat is now end-to-end encrypted, which wrong-number can't read, so "
-                              "I'm leaving it.", notice=True)
-            self.subchats.forget(room_id)
-            await self.t.leave(room_id)
+            self.subchats.close_room(room_id, "This chat is now end-to-end encrypted, which wrong-number can't "
+                                     "read, so I'm leaving it.")
             return
         chat = self.state.chats.get(room_id)
         if chat is None or chat.closed:
@@ -1252,11 +1255,14 @@ class Bridge(NotifyControls):
         elif cmd == "close":
             await self._close(live.chat, leave=True, tell_lobby=True, archive=True)
         elif cmd == "agents" and args and args[0].casefold() == "close":
-            closed, running = self.subchats.close_finished(room)
+            closed, running, posting = self.subchats.close_finished(room)
             msg = (f"Closing {closed} subagent chat{'s' if closed != 1 else ''}." if closed
                    else "No finished subagent chats to close.")
             if running:
                 msg += f" {running} still running stay{'s' if running == 1 else ''} open."
+            if posting:
+                msg += (f" {posting} finished but still posting {'its' if posting == 1 else 'their'} report "
+                        f"stay{'s' if posting == 1 else ''} open for now.")
             await self.t.send(room, msg, notice=True)
         elif cmd == "agents":
             await self.t.send(room, live.activity.agent_list(), notice=True)
@@ -1545,7 +1551,9 @@ class Bridge(NotifyControls):
                 live.waited = 0.0
             ending = not on and current()  # decided now: a stop during the await below doesn't cancel it
             if ending:
-                live.polls.clear()  # every message sent was taken and answered: no vote is coming now
+                # Every message sent was taken and answered, so a taken poll gets no vote now. One not sent yet
+                # (waiting behind a start) stays.
+                live.polls[:] = [p for p in live.polls if not p.taken]
             if ending:
                 end = self._turn_snapshot(live)
             if current():
