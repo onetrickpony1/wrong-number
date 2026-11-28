@@ -198,13 +198,9 @@ class MatrixTransport:
     async def remove_owner(self, room_id: str, reason: str) -> None:
         """Remove the owner from a room (a kick), which moves it to their archive.
 
-        A room you made yourself (chats from before 0.2 that don't know they were invited) has you at a
-        higher or equal power level, so the kick can't work: it is skipped quietly, and the bot just leaves."""
-        room = self.client.rooms.get(room_id)
-        levels = getattr(room, "power_levels", None) if room is not None else None
-        if levels is not None and levels.users and not levels.can_user_kick(self.cfg.user_id, self.cfg.owner):
-            log.info("not removing the owner from %s: the bot's power level is too low (your own room?)", room_id)
-            return
+        In a room you made yourself (chats from before `invited` was kept don't know they were invited)
+        the server refuses, because your power level is above the bot's: that is noted in the log only, and
+        the bot just leaves."""
         resp = await self.client.room_kick(room_id, self.cfg.owner, reason=reason)
         if not isinstance(resp, RoomKickResponse):
             if getattr(resp, "status_code", "") == "M_FORBIDDEN":

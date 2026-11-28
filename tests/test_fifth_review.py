@@ -334,16 +334,77 @@ def test_archiving_your_own_room_is_skipped_quietly(cfg, tmp_path):
             return nio.RoomKickError("forbidden", status_code="M_FORBIDDEN")
 
         tr.client.room_kick = room_kick
-        own = nio.MatrixRoom("!own:test", cfg.user_id)
-        own.power_levels.users.update({cfg.owner: 100, cfg.user_id: 0})
-        tr.client.rooms["!own:test"] = own
-        await tr.remove_owner("!own:test", "Chat closed")
-        assert kicks == []  # you're above the bot there: not even tried
-        made = nio.MatrixRoom("!made:test", cfg.user_id)
-        made.power_levels.users.update({cfg.owner: 50, cfg.user_id: 100})
-        tr.client.rooms["!made:test"] = made
-        await tr.remove_owner("!made:test", "Chat closed")
-        await tr.remove_owner("!unknown:test", "Chat closed")  # fails on the server: logged, no error
-        assert kicks == ["!made:test", "!unknown:test"]
+        await tr.remove_owner("!own:test", "Chat closed")  # refused by the server: noted in the log, no error
+        assert kicks == ["!own:test"]
         await tr.client.close()
     run(go())
+
+
+# 7. `clear` in the lobby: a fresh, empty lobby
+
+
+def test_clear_moves_to_a_new_empty_lobby(make_bridge):
+    from wrong_number.config import State
+    from wrong_number.core import LOBBY_TOPIC
+
+    async def go():
+        b, t, s = make_bridge()
+        made = []
+        real = t.create_room
+
+        async def create_room(name, topic=""):
+            made.append((name, topic))
+            return await real(name, topic)
+
+        t.create_room = create_room
+        room = await chat(b, s)  # an open chat stays open
+        old = s.lobby
+        await b.on_message(old, OWNER, "!clear")
+        new = s.lobby
+        assert new != old and made[-1] == ("Lobby", LOBBY_TOPIC)
+        assert State(s.path).lobby == new  # saved
+        assert "This is your new lobby. Send help." in t.texts(new)
+        assert t.texts(old)[-1] == "Moved to a new, empty lobby."
+        assert old in t.archived and old in t.left
+        assert (new, "Lobby") in t.renamed and (new, "Lobby", "lobby.png") in t.looks
+        # the new lobby works, the old one is ignored, and notifications go to the new one
+        await b.on_message(new, OWNER, "list")
+        assert "Open chats" in t.texts(new)[-1]
+        n = len(t.sent)
+        await b.on_message(old, OWNER, "list")
+        assert len(t.sent) == n
+        assert await b.notify("", "hi") == new
+        assert not s.chats[room].closed
+        await b.shutdown()
+    run(go())
+
+
+def test_clear_keeps_the_old_lobby_when_the_new_one_fails(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+
+        async def broken(name, topic=""):
+            raise RuntimeError("server says no")
+
+        t.create_room = broken
+        old = s.lobby
+        await b.on_message(old, OWNER, "clear")
+        assert s.lobby == old and old not in t.archived and old not in t.left
+        assert "so this one stays" in t.texts(old)[-1] and "server says no" in t.texts(old)[-1]
+    run(go())
+
+
+def test_clear_only_counts_from_you_in_the_app(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        old = s.lobby
+        await b.on_message(old, "@stranger:test", "clear")
+        await b.on_message(old, OWNER, "clear", origin="terminal")
+        assert s.lobby == old and t.rooms == 0
+    run(go())
+
+
+def test_lobby_help_lists_clear():
+    from wrong_number.core import LOBBY_HELP
+
+    assert "`clear`" in LOBBY_HELP

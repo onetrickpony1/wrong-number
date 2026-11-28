@@ -65,7 +65,7 @@
 - **`wrong-number open` needs a real folder.** The control port opened a chat in any folder it was sent; now the
   folder must exist and can't be `/`.
 - **Closing an old chat in a room you made no longer tries to remove you.** Chats from before `invited` was
-  kept could try; now the bot sees it can't and just leaves.
+  kept could try; the refusal is now only noted in the log and the bot just leaves.
 - **Chats you invite the bot to get their picture at once**, instead of on the next restart.
 - **Two waits in a row each get their "waiting for you" alert**, also when Claude Code doesn't say when the wait
   started.
