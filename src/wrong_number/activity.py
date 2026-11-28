@@ -35,6 +35,7 @@ class Subagent:
     announced: bool = False  # its finish was posted to the chat
     prompt: str = ""  # the task Claude gave it
     parent: str = ""  # the subagent that started this one ("": the chat's Claude)
+    number: int = 0  # its number in the chat, which doesn't change as old ones are dropped
 
     @property
     def running(self) -> bool:
@@ -56,6 +57,7 @@ class Activity:
         self.agents: dict[str, Subagent] = {}
         self.order: list[str] = []
         self.finished_in_background: list[Subagent] = []  # for the bridge to announce
+        self.count = 0  # subagents numbered so far in this chat (kept across restarts by the bridge)
         self.reset_turn()
 
     def reset_turn(self) -> None:
@@ -166,6 +168,8 @@ class Activity:
             prompt=str(tool_input.get("prompt") or ""),
             parent=parent,
         )
+        self.count += 1
+        agent.number = self.count
         self.agents[tool_use_id] = agent
         self.order.append(tool_use_id)
         if not parent:
@@ -207,22 +211,22 @@ class Activity:
         return "\n".join(out)
 
     def number_of(self, agent: Subagent) -> int:
-        return self.order.index(agent.tool_use_id) + 1 if agent.tool_use_id in self.order else 0
+        return agent.number if agent.tool_use_id in self.agents else 0
 
     def agent_list(self) -> str:
         if not self.order:
             return "No subagents in this chat yet."
         lines = ["**Subagents**"]
-        for n, tid in enumerate(self.order, 1):
-            lines.append(f"{n}. {self.agents[tid].line()}")
+        for tid in self.order:
+            lines.append(f"{self.agents[tid].number}. {self.agents[tid].line()}")
         lines.append("\n`!agent N` shows what one of them reported.")
         return "\n".join(lines)
 
     def agent_detail(self, number: int) -> tuple[str, str] | None:
-        """(heading, full report) for subagent ``number`` (1-based)."""
-        if not 0 < number <= len(self.order):
+        """(heading, full report) for subagent ``number``, as `!agents` numbers them."""
+        a = next((self.agents[t] for t in self.order if self.agents[t].number == number), None)
+        if a is None:
             return None
-        a = self.agents[self.order[number - 1]]
         head = f"**{number}. {a.kind}: {a.description}**, {a.status}, {a.tools} tools, {a.elapsed()}"
         if a.output_file:
             head += f"\nFull log: `{a.output_file}`"

@@ -197,6 +197,7 @@ class Chat:
     picture: int = 0  # which of the chat pictures this chat has (0: none yet)
     mute: str = ""  # "": replies and questions buzz, "replies": only questions do, "all": nothing does
     invited: bool = False  # you made the room and invited the bot: closing it never takes it off your list
+    subagents: int = 0  # subagents numbered so far, so numbers (and subagent chat names) go on after a restart
 
 
 @dataclass
