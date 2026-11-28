@@ -29,7 +29,9 @@
 - **New chats without an invite to accept (Linux).** `sudo wrong-number auto-join setup` installs a small helper
   that accepts the bot's invites to you. It runs as its own system user from root-owned code, and its sign-in for
   your account is readable by that user only, so Claude sessions can't use it, as long as they can't become root.
-  It never sends messages.
+  It never sends messages. The setup guide now also says plainly that the recommended Matrix server runs as your
+  own user, so a Claude session could read its database or change its settings; run it as its own system user
+  for full separation.
 - **The lobby is called Lobby** and has its own picture, a front-desk bell, so it isn't mistaken for a chat.
 - **Mirror chats tell you when a session waits for you.** When a Claude session on the computer stops at a
   permission prompt or a question, its mirror chat gets one message that buzzes, once per wait, and it is marked

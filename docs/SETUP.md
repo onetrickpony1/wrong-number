@@ -73,6 +73,13 @@ Make it reachable from your tailnet, with HTTPS (phones need it):
 tailscale serve --bg --https=8448 http://127.0.0.1:6167
 ```
 
+**The server runs as your own user, and so do Claude sessions.** A session could read the server's database in
+`data` or change its settings, binary or service file, and through that reach your account (read your chats,
+post as you, answer Claude's questions). Keep `data` at mode 700 as above, which keeps out other users but not
+you. For full separation, run the server as its own system user instead, as the auto-join helper below does: a
+system service with `User=`, its files owned by that user and not readable by yours. This guide keeps the simpler
+setup.
+
 The server address for apps is now `https://your-pc.your-tailnet.ts.net:8448`. Every device on your tailnet can
 reach it, including devices of other people you share the tailnet with. If you do, limit port 8448 to your own
 devices with a [Tailscale access rule](https://tailscale.com/kb/1018/acls), because past Tailscale the only lock
@@ -170,7 +177,10 @@ Claude's questions. So it is kept away from your user account, and from every Cl
 
 **This only helps if Claude can't become root.** If your account can use `sudo` without a password (a
 `NOPASSWD` rule), any Claude session can read the key through root, and you're better off without auto-join.
-Check with `sudo -n -l`. It shows up in Element's sessions list as "wrong-number auto-join".
+Check with `sudo -n -l`. **It also only helps if the Matrix server is out of Claude's reach.** The server set up
+above runs as your own user, so a session could read its database or change its settings and reach your account
+that way, helper or not (see section 1). For full separation, run the server as its own system user too. The
+helper shows up in Element's sessions list as "wrong-number auto-join".
 
 ## Sessions you start on the computer
 
