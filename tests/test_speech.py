@@ -1,3 +1,5 @@
+import pytest
+
 from wrong_number.speech import Speaker, sentences, speakable
 
 
@@ -215,3 +217,34 @@ def test_tables_without_outer_bars_and_indented_code():
     out = speakable("Run this:\n\n    make build\n    make test\n\nThen wait.")
     assert out == "Run this.\n\nThere's some code in the chat.\n\nThen wait."
     assert speakable("- item\n\n    more about the item") == "item.\n\nmore about the item."
+
+
+def test_render_pauses_and_writes_an_ogg_voice_message(tmp_path, monkeypatch):
+    np = pytest.importorskip("numpy")
+    av = pytest.importorskip("av")
+    from wrong_number import speech
+
+    rate = 24000
+    said = []
+
+    def sentence_audio(self, sentence):
+        said.append(sentence)
+        return np.full(rate // 2, 0.5, dtype=np.float32), rate  # half a second of sound for each sentence
+
+    monkeypatch.setattr(Speaker, "_sentence_audio", sentence_audio)
+    s = Speaker("en_GB-jenny_dioco-medium")
+    s._voice = object()  # loaded
+    audio, got_rate = s._render("One. Two.\n\nThree.")
+    assert said == ["One.", "Two.", "Three."] and got_rate == rate
+    expected = 1.5 + speech.SENTENCE_PAUSE + speech.PARAGRAPH_PAUSE
+    assert abs(len(audio) / rate - expected) < 0.01
+    quiet = audio[rate // 2 : rate // 2 + int(speech.SENTENCE_PAUSE * rate)]
+    assert not quiet.any()
+
+    out = tmp_path / "reply.ogg"
+    seconds = s._run("One. Two.\n\nThree.", out)
+    assert abs(seconds - expected) < 0.01
+    with av.open(str(out)) as f:
+        assert f.format.name == "ogg" and f.streams.audio[0].codec_context.name == "opus"
+        decoded = sum(frame.samples for frame in f.decode(audio=0)) / 48000
+    assert abs(decoded - expected) < 0.1
