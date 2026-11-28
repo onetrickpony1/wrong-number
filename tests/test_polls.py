@@ -308,6 +308,7 @@ def test_vote_wording_nits():
     assert polls.parse_vote("**2. Blue**", p) == ([2], "")
     assert polls.parse_vote("2 (Blue)", p) == ([2], "")
     assert polls.parse_vote("2 (it is calm)", p) == ([2], "(it is calm)")
+    assert polls.parse_vote("2 (Blue). It is the calmest.", p) == ([2], "It is the calmest.")  # seen live
 
 
 def test_an_edit_of_the_question_poll_by_the_bots_account_answers_no(cfg, tmp_path):

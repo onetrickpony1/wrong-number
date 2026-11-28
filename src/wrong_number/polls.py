@@ -155,9 +155,11 @@ def parse_vote(text: str, poll: Poll) -> tuple[list[int], str] | None:
             reason = ""
         elif re.match(r"^[.):\-\u2013\u2014(]", tail) or re.match(r"(?i)^because\b", tail):
             reason = re.sub(r"^[.):\-\u2013\u2014\s]+", "", tail).strip()
-            for n in names:  # "2. Blue, because..." leaves just the reason
-                if reason.casefold().startswith(n.casefold()):
-                    reason = reason[len(n):].lstrip(" ,.:-\u2013\u2014*")
+            for n in names:  # "2. Blue, because..." and "2 (Blue). Because..." leave just the reason
+                for shown in (f"({n})", n):
+                    if reason.casefold().startswith(shown.casefold()):
+                        reason = reason[len(shown):].lstrip(" ,.:;-\u2013\u2014*")
+                        break
             reason = reason.strip("* ")
         else:
             return None
