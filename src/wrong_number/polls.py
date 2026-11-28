@@ -23,8 +23,9 @@ RESPONSE = ("m.poll.response", "org.matrix.msc3381.poll.response")
 END = ("m.poll.end", "org.matrix.msc3381.poll.end")
 MAX_ANSWERS = 20  # as MSC3381 allows
 # Events from your apps that come often and say nothing to Claude: read quietly (prefixes)
-QUIET = ("m.beacon", "org.matrix.msc3672.beacon", "m.key.verification.", "m.call.notify",
-         "org.matrix.msc4075.", "m.rtc.notification")
+QUIET = ("m.beacon", "org.matrix.msc3672.beacon", "m.key.verification.")
+# Call rings (MatrixRTC, which Element X uses): a read receipt and the "can't take calls" note
+RINGS = ("m.call.notify", "m.rtc.notification", "org.matrix.msc4075.")
 TEXT_MAX = 500
 
 
@@ -111,29 +112,47 @@ def parse_response(kind: str, content: Any) -> tuple[str, list[str]] | None:
 
 def for_claude(poll: Poll) -> str:
     """The poll as a message to Claude, asking for a vote it can be read from."""
-    lines = ["[The user posted a poll in this chat. Your reply is your vote in it: answer with only the number of "
-             "your choice, like 2" + (f", or up to {poll.max_selections} numbers separated by commas"
-                                     if poll.max_selections > 1 else "")
-             + ". If you want to give a reason, add one short line after the number. If you can't pick, say so "
-             "in words instead.]",
+    many = f" (up to {poll.max_selections} numbers, separated by commas)" if poll.max_selections > 1 else ""
+    lines = ["[The user posted a poll in this chat. Vote in it by putting your pick on a line of its own, like "
+             f"`Poll: 2`{many}. A short reason may follow on that line after a dash. If you can't pick, say so in "
+             "words instead.]",
              "", f"Poll: {poll.question}"]
     lines += [f"{n}. {text}" for n, (_, text) in enumerate(poll.answers, 1)]
     lines.append("(One answer)" if poll.max_selections == 1 else f"(Up to {poll.max_selections} answers)")
     return "\n".join(lines)
 
 
-_PICK = re.compile(
-    r"\**\s*(?:(?:my\s+)?(?:vote|answer|option|choice|pick)s?\s*(?:is|are)?\s*[:#]?\s*)?"
-    r"#?(\d{1,2}(?:\s*(?:,|and|&|\+)\s*#?\d{1,2})*)\s*\**\s*(.*)", re.I)
+@dataclass
+class Vote:
+    picks: list[int]  # 1-based
+    reason: str = ""  # goes as a short reply to the poll
+    rest: str = ""  # the rest of Claude's text, when the vote was found inside it: posted as a normal message
+
+
+# Words that may come before the number: "Poll: 2", "I vote 2", "I'll go with 2", "My pick is 2", "Option 2"
+_LEAD = (r"(?:poll\s*[:#-]?|i\s*(?:'ll|’ll|\s+will|\s+would)?\s*(?:vote(?:\s+for)?|pick|choose|go\s+(?:with|for))"
+         r"|my\s+(?:vote|pick|answer|choice)\s+(?:is|are)\s*:?|(?:vote|answer|option|choice|pick)s?\s*[:#]?)")
+_NUMS = r"#?\d{1,2}(?:\s*(?:,|and|&|\+)\s*#?\d{1,2})*"
+_PICK = re.compile(rf"\W{{0,4}}?(?:{_LEAD}\s*)?\**\s*({_NUMS})(?![\d.,]\d)\s*\**\s*(.*)", re.I | re.S)
+_SEP = r"^[.):,;\-\u2013\u2014(]"
+
+
+def _strip_name(text: str, names: list[str]) -> str:
+    """Take the chosen answers' own names off the front ("Blue", "(Blue)", "**Blue**"), as whole words."""
+    for name in names:
+        for shown in (f"({name})", f"**{name}**", name):
+            if text.casefold().startswith(shown.casefold()) and not text[len(shown):len(shown) + 1].isalnum():
+                return text[len(shown):].lstrip(" ,.:;-\u2013\u2014*)")
+    return text
 
 
 def parse_vote(text: str, poll: Poll) -> tuple[list[int], str] | None:
     """Claude's reply as a vote: (the 1-based choices, a reason or ""), or None when it isn't a valid one.
 
-    The first line must start with the number(s). After them only the answers' own text, or a reason set off
-    by punctuation ("2: because...", "2 - ...", "2 (...)") counts, so a sentence that happens to start with a
-    number ("3 files changed") is not taken as a vote."""
-    lines = [line for line in text.strip().splitlines()]
+    The first line must be the pick: the number(s), perhaps after "Poll:", "I vote" and the like. After them
+    only the answers' own names, or a reason set off by a dash, colon, comma, bracket or "because" counts, so a
+    sentence ("3 files changed"), a numbered list ("1. I ran the tests") or "2.5 stars" is not a vote."""
+    lines = text.strip().splitlines()
     if not lines:
         return None
     m = _PICK.fullmatch(lines[0].strip())
@@ -144,25 +163,44 @@ def parse_vote(text: str, poll: Poll) -> tuple[list[int], str] | None:
         return None
     if len(picks) > poll.max_selections:
         return None
+    names = [poll.answers[n - 1][1] for n in picks]
     tail = m[2].strip()
     reason = ""
     if tail:
-        names = [poll.answers[n - 1][1] for n in picks]
-        bare = re.sub(r"^[.):\-\u2013\u2014\s]+", "", tail).strip().strip("*").strip().rstrip(".")
-        bare = bare[1:-1].strip() if bare.startswith("(") and bare.endswith(")") else bare
-        if bare.casefold() in (", ".join(names).casefold(), " and ".join(names).casefold()) or \
-                any(bare.casefold() == n.casefold() for n in names):
-            reason = ""
-        elif re.match(r"^[.):\-\u2013\u2014(]", tail) or re.match(r"(?i)^because\b", tail):
-            reason = re.sub(r"^[.):\-\u2013\u2014\s]+", "", tail).strip()
-            for n in names:  # "2. Blue, because..." and "2 (Blue). Because..." leave just the reason
-                for shown in (f"({n})", n):
-                    if reason.casefold().startswith(shown.casefold()):
-                        reason = reason[len(shown):].lstrip(" ,.:;-\u2013\u2014*")
-                        break
-            reason = reason.strip("* ")
+        cut = re.sub(r"^[.):,;\-\u2013\u2014\s]+", "", tail).strip()
+        after = _strip_name(cut, names) if cut else ""
+        named = after != cut  # the answer's name came after the number
+        if not after.strip(" .*"):
+            reason = ""  # only the name: "2. Blue", "**2** - No", "Option 2: No."
+        elif named or re.match(_SEP, tail) and not tail.startswith("."):
+            reason = after.strip("* ")
+        elif re.match(r"(?i)because\b", tail):
+            reason = tail
         else:
-            return None
+            return None  # "1. I ran the tests", "3 files changed"
     rest = "\n".join(lines[1:]).strip()
-    reason = "\n".join(part for part in (reason, rest) if part).strip()
-    return picks, reason
+    return picks, "\n".join(part for part in (reason, rest) if part).strip()
+
+
+_INSIDE = re.compile(rf"(?:(?:on|for|in)\s+(?:your|the|this)\s+poll\s*[:,]?\s*)?(?<![\w])(?={_LEAD}\s*\**\s*#?\d)", re.I)
+
+
+def find_vote(text: str, poll: Poll) -> Vote | None:
+    """Claude's vote in its reply: the reply itself (see parse_vote), or a line inside a longer reply that
+    clearly gives it ("Poll: 2", or "... On your poll: I'll go with **2. Blue**"). The rest of the text then
+    goes out as a normal message."""
+    whole = parse_vote(text, poll)
+    if whole is not None:
+        return Vote(whole[0], whole[1])
+    lines = text.strip().splitlines()
+    for i, line in enumerate(lines):
+        for m in _INSIDE.finditer(line):
+            got = parse_vote(line[m.end():].strip() if m.end() > m.start() else line[m.start():], poll)
+            if got is None:
+                got = parse_vote(line[m.start():].lstrip(), poll)
+            if got is None:
+                continue
+            before = line[: m.start()].rstrip()
+            rest = "\n".join([*lines[:i], *([before] if before else []), *lines[i + 1:]]).strip()
+            return Vote(got[0], got[1], rest)
+    return None
