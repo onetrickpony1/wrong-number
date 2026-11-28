@@ -24,6 +24,7 @@ from nio import (
     AsyncClient,
     AsyncClientConfig,
     BadEvent,
+    Event,
     InviteMemberEvent,
     JoinResponse,
     MatrixRoom,
@@ -250,6 +251,7 @@ class MatrixTransport:
         c.add_event_callback(self._event(self._on_bad_event), (BadEvent, UnknownBadEvent))
         c.add_event_callback(self._event(self._on_media), (RoomMessageImage, RoomMessageAudio, RoomMessageVideo, RoomMessageFile))
         c.add_event_callback(self._event(self._on_reaction), ReactionEvent)
+        c.add_event_callback(self._event(self._on_bot_other), Event)
         c.add_event_callback(self._event(self._on_invite, backlog=True), InviteMemberEvent)
         c.add_event_callback(self._event(self._on_member), RoomMemberEvent)
         c.add_event_callback(self._event(self._on_name), RoomNameEvent)
@@ -312,10 +314,26 @@ class MatrixTransport:
         self._backoff = 0
         self.state.since = resp.next_batch
         rooms = resp.rooms
+        if self._synced:
+            # A cut-short timeline means the server skipped events, perhaps an edit of a waiting question
+            for room_id, room in rooms.join.items():
+                if getattr(room.timeline, "limited", False):
+                    self._spawn(self.bridge.on_sync_gap(room_id))
         events = any(r.timeline.events for r in rooms.join.values()) or bool(rooms.invite) or bool(rooms.leave)
         # Saved straight away when anything arrived, so a crash never handles it twice
         self._save_since(force=not self._synced or events)
         self._synced = True
+
+    def _spawn(self, coro) -> None:
+        async def safe():
+            try:
+                await coro
+            except Exception:
+                log.exception("handling a sync gap failed")
+
+        task = asyncio.create_task(safe())
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
 
     async def _on_sync_error(self, resp: SyncError) -> None:
         if resp.status_code in ("M_UNKNOWN_TOKEN", "M_MISSING_TOKEN"):
@@ -364,14 +382,30 @@ class MatrixTransport:
         if source.get("type") == "m.room.redaction":
             target = source.get("redacts") or content.get("redacts") or ""
             await self.bridge.on_tampered(room.room_id, str(target), "redaction")
-        elif source.get("type") == "m.room.message" and source.get("sender") == self.cfg.user_id:
+        elif source.get("sender") == self.cfg.user_id and "state_key" not in source:
             relates = content.get("m.relates_to") or {}
-            if isinstance(relates, dict) and relates.get("rel_type") == "m.replace":
+            if (source.get("type") == "m.room.message" and isinstance(relates, dict)
+                    and relates.get("rel_type") == "m.replace"):
                 await self.bridge.on_tampered(room.room_id, str(relates.get("event_id") or ""), "edit")
+            else:
+                await self.bridge.on_impostor_post(room.room_id, str(source.get("type") or "event"))
+
+    async def _on_bot_other(self, room: MatrixRoom, event) -> None:
+        """Any other event from the bot's account that the bridge didn't send (a sticker, a poll, a call, a
+        type nobody knows): it could pass for a question, so it counts like an impostor post. Messages,
+        deletions and reactions have their own handlers, and state events (names, pictures) aren't posts."""
+        source = getattr(event, "source", None) or {}
+        if (getattr(event, "sender", "") != self.cfg.user_id or "state_key" in source or self._ours(event)
+                or source.get("type") in ("m.room.message", "m.room.redaction", "m.reaction")
+                or isinstance(event, (BadEvent, UnknownBadEvent))):
+            return
+        await self.bridge.on_impostor_post(room.room_id, str(source.get("type") or type(event).__name__))
 
     async def _on_reaction(self, room: MatrixRoom, event: ReactionEvent) -> None:
         if event.sender != self.cfg.user_id:
             await self.bridge.on_reaction(room.room_id, event.sender, event.reacts_to, event.key)
+        elif not self._ours(event):
+            await self.bridge.on_impostor_post(room.room_id, "reaction")  # someone else used the bot's token
 
     async def _on_media(self, room: MatrixRoom, event) -> None:
         if event.sender != self.cfg.owner:

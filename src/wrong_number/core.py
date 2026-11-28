@@ -38,7 +38,7 @@ LOBBY_HELP = """**wrong-number lobby.** Each chat with me is its own Claude sess
 - `quiet 23-08` keeps every chat from buzzing your phone between those hours, questions included. `quiet off` ends it.
 - `close NAME` ends a chat. Its session stays on disk, so `claude --resume` still finds it.
 - `find TEXT` searches what you and Claude said in all your chats, newest first.
-- `clear` gives you a new, empty lobby and puts this one with your old chats. Your chats stay open.
+- `clear` gives you a new, empty lobby. I leave this one, and with auto-join it leaves your list too; otherwise leave it in your app. Your chats stay open.
 - `screen` sends a screenshot of this computer's screen. `screen window` sends the active window.
 - `help` shows this.
 
@@ -55,7 +55,7 @@ CHAT_HELP = """**Chat commands.**
 - `!status` shows the folder, session ID and state.
 - `!trust 10m` allows permission prompts here by themselves for 10 minutes (up to 2 hours), posting each as a record. Plans, questions, ⚠ prompts, changes outside this folder or to settings (every change, when the folder is your home), and commands naming wrong-number, `.claude` or sudo are still asked. Other commands are let through and can change anything you can. `!trust off` ends it.
 - `!screen` sends a screenshot of this computer's screen. `!screen window` sends the active window.
-- `!close` or `/exit` ends this chat and takes it off your chat list.
+- `!close` or `/exit` ends this chat. With auto-join it leaves your chat list a moment later; otherwise leave it in your app.
 Anything else goes to Claude."""
 
 EXIT_WORDS = render.EXIT_WORDS  # Claude Code's own /exit works too
@@ -94,12 +94,20 @@ class Stopped(Exception):
     """The owner or the bridge stopped a waiting question. It is answered no."""
 
 
-class Tampered(Stopped):
-    """Someone else changed or deleted the waiting question after it was asked. It is answered no."""
-
-
 TAMPERED_NOTE = "Someone changed this question after it was asked, so I said no. Ask Claude again."
 TAMPERED_MARK = "■ Changed after it was asked, so I said no."
+GAP_NOTE = "I may have missed changes to this question, so I said no. Ask again."
+GAP_MARK = "■ I may have missed changes to it, so I said no."
+TOUCHED_KEEP = 2000  # edited or deleted messages remembered, so a change made before a question is up counts
+
+
+class Tampered(Stopped):
+    """Someone else changed or deleted the waiting question or a file posted with it (also before it was up),
+    or the bridge may have missed such a change. It is answered no."""
+
+    def __init__(self, note: str = TAMPERED_NOTE, mark: str = TAMPERED_MARK):
+        super().__init__(note)
+        self.note, self.mark = note, mark
 
 
 def _stop_reply(live: "Live") -> None:
@@ -204,6 +212,7 @@ class Live:
     user_stopped_at: float = 0.0  # your last !stop: messages queued before it are dropped
     prompt_kind: str = ""  # permission, plan or question
     prompt_files: set[str] = field(default_factory=set)  # files posted with the waiting question (diffs, plans)
+    prompt_gap: bool = False  # the sync skipped events while this question was being asked: changes may be missed
     turn_text: list[str] = field(default_factory=list)
     last_prompt: tuple[str, str] = ("", "")  # (event ID, text) of the question answered last
     voice_turn: bool = False  # the turn was started by a voice message
@@ -308,6 +317,10 @@ class Bridge(NotifyControls):
         self._start_lock = asyncio.Lock()
         self.answer_gap = ANSWER_GAP
         self.trust = Trust(self)  # !trust, per chat, in memory only
+        # (room, event) of every message someone else edited or deleted, newest last, bounded. Kept whether or
+        # not a question is waiting, so a change that arrives before the question is up (an attached diff
+        # changed while the prompt is still being sent) is still caught when it is asked and answered.
+        self._touched: dict[tuple[str, str], None] = {}
 
     # entry points called by the transport
 
@@ -399,8 +412,39 @@ class Bridge(NotifyControls):
         if spoken and live.prompt_kind != "question":
             verdict, reason = render.parse_permission_reply(text, spoken=True)
             text = verdict if verdict != "no" or not reason else reason
-        live.reply.set_result(text)
+        await self._settle(live, text)
         return True
+
+    def _tampering(self, live: Live) -> Tampered | None:
+        """Why the waiting question can't be trusted any more, if it can't: the question or a file posted with
+        it was edited or deleted by someone else (at any time, also before it was up), or the sync skipped
+        events while it was being asked, so such a change may have been missed."""
+        if live.prompt_gap:
+            return Tampered(GAP_NOTE, GAP_MARK)
+        room = live.chat.room_id
+        if any((room, e) in self._touched for e in (live.prompt_event, *live.prompt_files) if e):
+            return Tampered()
+        return None
+
+    async def _refuse(self, live: Live, why: Tampered) -> None:
+        """Answer the waiting question no because it may have been changed, and say so in the chat."""
+        if not live.waiting:
+            return
+        log.warning("the waiting question in %s can't be trusted (%s), answering no", live.chat.room_id, why.note)
+        live.reply.set_exception(why)
+        try:
+            await self.t.send(live.chat.room_id, why.note, notice=True, quiet=True)
+        except Exception:
+            log.debug("posting the tampering note failed", exc_info=True)
+
+    async def _settle(self, live: Live, answer: str) -> None:
+        """Give the waiting question its answer (typed, spoken or a reaction), unless it was changed: checked
+        again here, so nothing that slipped past the check when it was asked gets your yes."""
+        why = self._tampering(live)
+        if why is not None:
+            await self._refuse(live, why)
+        elif live.waiting:
+            live.reply.set_result(answer)
 
     async def _repost_prompt(self, live: Live) -> None:
         room = live.chat.room_id
@@ -509,26 +553,46 @@ class Bridge(NotifyControls):
         the bridge didn't send it). The bot's access token is in config.toml, which any program running as
         you can read, so a Claude session could make the waiting question look harmless while your yes
         answers the real request. When the message is the waiting question or a file posted with it, the
-        request is answered no and the chat is told."""
+        request is answered no and the chat is told.
+
+        Every such message is remembered (the last TOUCHED_KEEP), waiting question or not: the sync can bring
+        an edit of an attached file, or of the question itself, before the bridge has finished asking. The
+        question is checked against them once it is up and again before an answer is taken."""
+        if not event_id:
+            return
+        self._touched[(room_id, event_id)] = None
+        while len(self._touched) > TOUCHED_KEEP:
+            del self._touched[next(iter(self._touched))]
+        log.debug("message %s in %s changed by someone else (%s)", event_id, room_id, how)
         live = self.live.get(room_id)
-        if live is None or not live.waiting or not event_id:
+        if live is None or not live.waiting:
             return
         if event_id != live.prompt_event and event_id not in live.prompt_files:
             return
         log.warning("the waiting question in %s was changed by someone else (%s), answering no", room_id, how)
-        live.reply.set_exception(Tampered())
-        try:
-            await self.t.send(room_id, TAMPERED_NOTE, notice=True, quiet=True)
-        except Exception:
-            log.debug("posting the tampering note failed", exc_info=True)
+        await self._refuse(live, Tampered())
 
-    async def on_impostor_post(self, room_id: str) -> None:
-        """A message from the bot's account that the bridge didn't send. While a question waits it counts
-        as burying the question, so a typed answer asks it again at the bottom first, and a lookalike
-        question posted below the real one can't collect your yes."""
+    async def on_impostor_post(self, room_id: str, what: str = "message") -> None:
+        """A message, reaction or other event from the bot's account that the bridge didn't send. While a
+        question waits it counts as burying the question, so a typed answer asks it again at the bottom
+        first, and a lookalike question posted below the real one can't collect your yes."""
+        log.debug("a %s from the bot's account that the bridge didn't send, in %s", what, room_id)
         live = self.live.get(room_id)
         if live is not None and live.waiting:
             live.prompt_buried = True
+
+    async def on_sync_gap(self, room_id: str) -> None:
+        """The sync skipped events in a room (its timeline was cut short), so an edit or deletion of a
+        question may never have been seen. A waiting question there is answered no; one still being asked
+        is answered no once it is up."""
+        live = self.live.get(room_id)
+        if live is None:
+            return
+        log.debug("the sync skipped events in %s", room_id)
+        if live.waiting or live.ask_lock.locked():
+            live.prompt_gap = True
+        if live.waiting:
+            await self._refuse(live, Tampered(GAP_NOTE, GAP_MARK))
 
     async def on_reaction(self, room_id: str, sender: str, event_id: str, key: str) -> None:
         """A reaction: answers a waiting question when it is on that question."""
@@ -541,7 +605,7 @@ class Bridge(NotifyControls):
             return  # only the reactions offered on that question count
         answer = render.reaction_answer(key)
         if answer:
-            live.reply.set_result(answer)
+            await self._settle(live, answer)
 
     async def announce(self, text: str) -> None:
         if self.cfg.announce_online and self.state.lobby:
@@ -754,7 +818,8 @@ class Bridge(NotifyControls):
 
     async def _clear_lobby(self) -> None:
         """`clear` in the lobby: a fresh, empty lobby. Deleting messages one by one leaves a "message deleted"
-        line for each in Element, so a new room takes over and the old one goes to your old chats."""
+        line for each in Element, so a new room takes over and the bot leaves the old one marked as closed (with
+        auto-join, the helper then leaves it for you). If the new lobby can't be saved, the old one stays."""
         old = self.state.lobby
         try:
             room = await self.t.create_room("Lobby", topic=LOBBY_TOPIC)
@@ -768,8 +833,18 @@ class Bridge(NotifyControls):
                               notice=True)
             return
         self.state.lobby = room
-        if not self._save():
-            log.warning("the new lobby %s isn't saved yet", room)
+        try:
+            self.state.save()
+        except OSError as exc:
+            # Leaving the old lobby now would leave state.json pointing at a room the bot is no longer in
+            log.error("could not save the new lobby %s: %s", room, exc)
+            self.state.lobby = old
+            await self.archive_room(room)  # marked as closed, so the auto-join helper leaves it for you too
+            gone = ("The new, empty Lobby leaves your chat list in a moment." if self.cfg.archive_closed
+                    and autojoin_active() else "Leave the new, empty Lobby in your app.")
+            await self.t.send(old, f"I couldn't save the new lobby ({render.plain(str(exc), 200)}), so this one "
+                              f"stays. {gone}", notice=True)
+            return
         await self._dress_lobby(room)
         await self.t.send(room, "This is your new lobby. Send help.", notice=True)
         await self.t.send(old, "Moved to a new, empty lobby. " + self._closing_note(), notice=True)
@@ -1315,6 +1390,9 @@ class Bridge(NotifyControls):
             live.prompt_text = prompt
             live.prompt_buried = False
             asked = live.prompt_at
+            why = self._tampering(live)  # changed before it was up (while it, or its files, were being sent)
+            if why is not None:
+                await self._refuse(live, why)
             if live.prompt_event:
                 for key in reactions:  # ready-made reactions to tap
                     if fut.done():
@@ -1328,8 +1406,8 @@ class Bridge(NotifyControls):
             event_id = live.prompt_event or event_id  # it may have been asked again lower down
             live.last_prompt = (event_id, prompt)
             return result
-        except Tampered:
-            mark = TAMPERED_MARK
+        except Tampered as exc:
+            mark = exc.mark
             event_id = live.prompt_event or event_id
             raise
         finally:
@@ -1360,9 +1438,13 @@ class Bridge(NotifyControls):
             if asked_at and asked_at <= live.stopped_at:
                 return Decision(False, "The user stopped this.")
             live.prompt_files = set()
+            live.prompt_gap = False
             try:
                 return await self._ask_permission_locked(live, name, tool_input)
-            except Tampered:
+            except Tampered as exc:
+                if exc.note == GAP_NOTE:
+                    return Decision(False, "wrong-number may have missed changes to the question shown to the user, "
+                                    "so it was refused. Ask again if it is still needed.")
                 return Decision(False, "The question shown to the user was changed by someone else after it was "
                                 "asked, so it was refused. Ask again if it is still needed.")
             except Stopped:
@@ -1588,7 +1670,8 @@ class Bridge(NotifyControls):
                     log.exception("stopping %s failed", live.chat.name)
 
     async def _close(self, chat: Chat, *, leave: bool, tell_lobby: bool, archive: bool = False) -> None:
-        """archive: you closed it yourself, so the room is also taken off your chat list (see archive_room)."""
+        """archive: you closed it yourself, so the bot leaves marked as closed, and with auto-join the room then leaves
+        your chat list (see archive_room)."""
         chat.closed = True
         self.trust.end(chat.room_id)
         feed = self.feeds.pop(chat.room_id, None)
