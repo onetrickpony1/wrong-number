@@ -90,13 +90,16 @@ class MatrixTransport:
 
     # Transport protocol
 
-    async def send(self, room_id: str, text: str, *, notice: bool = False) -> str:
-        """Send a message. Returns its event ID ("" when it failed). Notices don't buzz the phone."""
+    async def send(self, room_id: str, text: str, *, notice: bool = False, reply_to: str = "") -> str:
+        """Send a message. Returns its event ID ("" when it failed). Notices don't buzz the phone.
+        reply_to: post it as a reply to that event."""
         # Rendering long text is slow (Markdown), so it runs off the event loop
         content = await asyncio.to_thread(_message, text, notice)
+        if reply_to:
+            content["m.relates_to"] = {"m.in_reply_to": {"event_id": reply_to}}
         if _size(content) > MAX_EVENT_BYTES and len(text) > 1:
             first, second = _halve(text)
-            ok = await self.send(room_id, first, notice=notice)
+            ok = await self.send(room_id, first, notice=notice, reply_to=reply_to)
             last = await self.send(room_id, second, notice=notice)
             return last if ok and last else ""
         return await self._room_send(room_id, "m.room.message", content)
@@ -178,7 +181,9 @@ class MatrixTransport:
     async def typing(self, room_id: str, on: bool) -> None:
         await self.client.room_typing(room_id, typing_state=on, timeout=30000)
 
-    async def create_room(self, name: str, topic: str = "") -> str:
+    async def create_room(self, name: str, topic: str = "", from_invite: bool = False) -> str:
+        """from_invite: you can read it from your invite on, not only from when you join (subagent chats,
+        which fill up at once, before you or the auto-join helper accept the invite)."""
         resp = await self.client.room_create(
             name=name,
             topic=topic or None,
@@ -186,7 +191,7 @@ class MatrixTransport:
             is_direct=True,
             preset=RoomPreset.trusted_private_chat,
             # Someone invited later can't read what came before they joined
-            initial_state=[{"type": "m.room.history_visibility", "state_key": "", "content": {"history_visibility": "joined"}}],
+            initial_state=[{"type": "m.room.history_visibility", "state_key": "", "content": {"history_visibility": "invited" if from_invite else "joined"}}],
         )
         if isinstance(resp, RoomCreateError):
             raise RuntimeError(resp.message)
@@ -353,7 +358,7 @@ class MatrixTransport:
         reply_to = (relates.get("m.in_reply_to") or {}).get("event_id", "") if isinstance(relates.get("m.in_reply_to"), dict) else ""
         if reply_to:
             body = render.strip_reply_fallback(body)
-        await self.bridge.on_message(room.room_id, event.sender, body, reply_to=reply_to)
+        await self.bridge.on_message(room.room_id, event.sender, body, reply_to=reply_to, event_id=event.event_id)
 
     async def _on_bot_message(self, room: MatrixRoom, event) -> None:
         """A message or edit from the bot's own account that the bridge didn't send: someone used its token."""

@@ -178,6 +178,10 @@ async def _run(cfg: Config) -> None:
             await bridge.dress_all()
         except Exception:
             logging.exception("giving chats their pictures failed")
+        try:
+            bridge.subchats.restore()  # subagent chats from before the restart
+        except Exception:
+            logging.exception("restoring subagent chats failed")
         last = _time.time()
         last_prune = -1.0
         while True:

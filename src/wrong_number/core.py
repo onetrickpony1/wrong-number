@@ -24,6 +24,7 @@ from .activity import Activity
 from .config import Chat, Config, State, private_dir, write_new
 from .notifying import NOTIFY_COMMANDS, NotifyControls
 from .session import ClaudeSession, Decision, Handlers
+from .subchats import SubagentChats
 from .trust import Trust
 
 log = logging.getLogger(__name__)
@@ -46,7 +47,8 @@ You can also invite me to a new unencrypted room from your app: it becomes a new
 
 CHAT_HELP = """**Chat commands.**
 - `!stop` interrupts what Claude is doing, and answers no to a waiting question.
-- `!agents` lists the subagents Claude started. `!agent N` shows what one reported.
+- `!agents` lists the subagents Claude started. `!agent N` shows what one reported. Each subagent also gets its own chat to watch it in; `!agents close` closes the ones that finished.
+- `/btw QUESTION` asks Claude a quick side question, also while it works. The answer doesn't go into the conversation, and Claude uses no tools for it.
 - `!model NAME` switches model for this chat (`opus`, `sonnet`, `haiku` or a full name). `!model` shows it.
 - `!mode NAME` switches permission mode: `default`, `acceptEdits`, `plan`, `auto`. `!mode` shows it.
 - `!usage` shows how much of your Claude limits is used.
@@ -99,6 +101,9 @@ TAMPERED_MARK = "■ Changed after it was asked, so I said no."
 GAP_NOTE = "I may have missed changes to this question, so I said no. Ask again."
 GAP_MARK = "■ I may have missed changes to it, so I said no."
 TOUCHED_KEEP = 2000  # edited or deleted messages remembered, so a change made before a question is up counts
+BTW_TIMEOUT = 90  # seconds to wait for a side answer (/btw)
+BTW_KEEP = 5  # earlier side questions and answers passed along with a new one
+BTW_TEXT = 2000  # characters of each earlier question and answer passed along
 
 
 class Tampered(Stopped):
@@ -121,12 +126,14 @@ MAX_INLINE_IMAGE = 3_500_000  # bytes; bigger images are passed as a path for Cl
 class Transport(Protocol):
     # send and send_file return the new event's ID, or "" when it failed
     async def send(self, room_id: str, text: str, *, notice: bool = False, quiet: bool = False) -> str: ...
+    # optional: send(..., reply_to=EVENT) posts the message as a reply to that event
     async def send_file(self, room_id: str, path: str, caption: str = "", voice_seconds: float | None = None,
                         fileobj: Any = None) -> str: ...
     async def edit(self, room_id: str, event_id: str, text: str, *, notice: bool = True) -> bool: ...
     async def react(self, room_id: str, event_id: str, key: str) -> None: ...
     async def typing(self, room_id: str, on: bool) -> None: ...
     async def create_room(self, name: str, topic: str = "") -> str: ...
+    # optional: create_room(..., from_invite=True) lets you read it from your invite on
     async def leave(self, room_id: str, reason: str = "") -> None: ...
     # optional: async def set_look(self, room_id: str, name: str, picture: Path | None) -> None
 
@@ -217,6 +224,7 @@ class Live:
     last_prompt: tuple[str, str] = ("", "")  # (event ID, text) of the question answered last
     voice_turn: bool = False  # the turn was started by a voice message
     waited: float = 0.0  # seconds this turn spent waiting for your answers (not counted as a long turn)
+    btw: list[dict[str, str]] = field(default_factory=list)  # earlier side questions and answers (/btw)
 
     @property
     def waiting(self) -> bool:
@@ -260,9 +268,14 @@ class _Tee:
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)
 
-    async def send(self, room_id: str, text: str, *, notice: bool = False, quiet: bool = False) -> str:
-        """quiet: a note about answering itself, which doesn't count as burying the question."""
-        event_id = await self._inner.send(room_id, text, notice=notice)
+    async def send(self, room_id: str, text: str, *, notice: bool = False, quiet: bool = False,
+                   reply_to: str = "") -> str:
+        """quiet: a note about answering itself, which doesn't count as burying the question.
+        reply_to: post it as a reply to that event."""
+        if reply_to:
+            event_id = await self._inner.send(room_id, text, notice=notice, reply_to=reply_to)
+        else:
+            event_id = await self._inner.send(room_id, text, notice=notice)
         live = self._bridge.live.get(room_id)
         if live is not None and live.waiting and not quiet and event_id != live.prompt_event:
             live.prompt_buried = True
@@ -321,12 +334,14 @@ class Bridge(NotifyControls):
         # not a question is waiting, so a change that arrives before the question is up (an attached diff
         # changed while the prompt is still being sent) is still caught when it is asked and answered.
         self._touched: dict[tuple[str, str], None] = {}
+        self.subchats = SubagentChats(self)  # each subagent's own view-only chat
 
     # entry points called by the transport
 
     async def on_message(self, room_id: str, sender: str, text: str, reply_to: str = "",
-                         origin: str = "") -> None:
-        """A text message. reply_to: the event it replies to, when it is a reply.
+                         origin: str = "", event_id: str = "") -> None:
+        """A text message. reply_to: the event it replies to, when it is a reply. event_id: the message's
+        own ID, so an answer to `/btw` can reply to it.
 
         origin "terminal": a line typed in `wrong-number open`, which reached the bridge through the
         local control port. Any program running as you can send those, Claude sessions included, so
@@ -342,6 +357,8 @@ class Bridge(NotifyControls):
             return  # the terminal only types into chats
         if self.mirrors is not None and await self.mirrors.on_message(room_id, text):
             return
+        if not terminal and await self.subchats.on_message(room_id, text, event_id):
+            return
         if room_id in self.feeds and not (self.feeds[room_id].items and self.feeds[room_id].items[-1][1:3] == ("terminal", text)):
             self.feeds[room_id].add("you", text)
         # These skip the room's queue, so they work while a file is still downloading
@@ -353,6 +370,11 @@ class Bridge(NotifyControls):
             word = "close" if is_exit(text) else parts[0].casefold() if parts else ""
             if word == "stop":
                 await self._chat_command(live, "stop")
+                return
+            question = render.btw_question(text)
+            if question is not None:
+                # A side question: never an answer to a waiting question, never queued behind the turn
+                self._spawn(self.side_question(live, question, event_id))
                 return
             if terminal and word in CHAT_COMMANDS and not terminal_may(word, [] if word == "close" else parts[1:]):
                 await self.t.send(room_id, f"`{render.plain(text, 60)}` {TERMINAL_REFUSED}", notice=True, quiet=True)
@@ -478,6 +500,10 @@ class Bridge(NotifyControls):
         arrived = time.monotonic()
         if self.mirrors is not None and self.mirrors.by_room(room_id):
             await self.mirrors.on_message(room_id, "(file)")  # explains the chat is read-only
+            return
+        sub = self.subchats.by_room(room_id)
+        if sub is not None:
+            await self.t.send(room_id, self.subchats.view_only_note(sub), notice=True)
             return
         async with self._inbox.setdefault(room_id, asyncio.Lock()):
             chat = self.state.chats.get(room_id)
@@ -690,6 +716,11 @@ class Bridge(NotifyControls):
             await self.t.send(room_id, f"⚠ {user} {verb} this chat, so I stopped showing the session here.", notice=True)
             await self.mirrors.on_left(room_id)
             return
+        if self.subchats.by_room(room_id):
+            await self.t.send(room_id, f"⚠ {user} {verb} this chat, so I closed it.", notice=True)
+            self.subchats.forget(room_id)
+            await self.t.leave(room_id)
+            return
         if room_id == self.state.lobby:
             await self.t.send(room_id, f"⚠ {user} {verb} the lobby. Chat names and notifications here are visible to them.", notice=True)
             return
@@ -725,6 +756,12 @@ class Bridge(NotifyControls):
         if room_id == self.state.lobby:
             await self.t.send(room_id, "This lobby is now end-to-end encrypted, and wrong-number can't read encrypted messages. Run `wrong-number setup` again after removing `lobby` from state.json to get a new lobby.", notice=True)
             return
+        if self.subchats.by_room(room_id):
+            await self.t.send(room_id, "This chat is now end-to-end encrypted, which wrong-number can't read, so "
+                              "I'm leaving it.", notice=True)
+            self.subchats.forget(room_id)
+            await self.t.leave(room_id)
+            return
         chat = self.state.chats.get(room_id)
         if chat is None or chat.closed:
             return
@@ -738,6 +775,13 @@ class Bridge(NotifyControls):
 
     async def on_owner_left(self, room_id: str) -> None:
         if self.mirrors is not None and await self.mirrors.on_left(room_id):
+            return
+        if self.subchats.by_room(room_id):
+            self.subchats.forget(room_id)
+            try:
+                await self.t.leave(room_id)
+            except Exception:
+                log.debug("leaving %s failed", room_id, exc_info=True)
             return
         chat = self.state.chats.get(room_id)
         if chat and not chat.closed:
@@ -920,6 +964,7 @@ class Bridge(NotifyControls):
 
     async def shutdown(self) -> None:
         self.trust.end_all()
+        self.subchats.shutdown()  # what is still unposted there is noted after the restart (restore)
         # All at once: one after another could outlast the service manager's stop timeout
         await asyncio.gather(*(self._stop_session(live, everything=True) for live in list(self.live.values())),
                              return_exceptions=True)
@@ -1113,6 +1158,13 @@ class Bridge(NotifyControls):
                               + self.notify_line(live.chat) + (f"\n{trusted}" if trusted else ""), notice=True)
         elif cmd == "close":
             await self._close(live.chat, leave=True, tell_lobby=True, archive=True)
+        elif cmd == "agents" and args and args[0].casefold() == "close":
+            closed, running = self.subchats.close_finished(room)
+            msg = (f"Closing {closed} subagent chat{'s' if closed != 1 else ''}." if closed
+                   else "No finished subagent chats to close.")
+            if running:
+                msg += f" {running} still running stay{'s' if running == 1 else ''} open."
+            await self.t.send(room, msg, notice=True)
         elif cmd == "agents":
             await self.t.send(room, live.activity.agent_list(), notice=True)
         elif cmd == "agent":
@@ -1239,6 +1291,76 @@ class Bridge(NotifyControls):
                 live.voice_turn = False
                 await self.t.send(live.chat.room_id, f"Couldn't reach Claude: {exc}. Send your message again to retry.", notice=True)
 
+    async def side_question(self, live: Live, question: str, event_id: str = "", room: str = "",
+                            about: Any = None) -> None:
+        """`/btw QUESTION`: Claude Code's side question. Sent as a control request, so it works while a turn
+        runs or a question waits, never answers that question and never joins the queue. The answer is
+        posted as a reply to your message. room: where to answer (a subagent chat); about: that subagent's
+        SubRoom, named in the question so Claude knows which one it is about. A sleeping chat is woken."""
+        room = room or live.chat.room_id
+        sub = room != live.chat.room_id
+
+        async def say(text: str, notice: bool = True) -> None:
+            first = True
+            for part in render.split_message(text):
+                await self.t.send(room, part, notice=notice, reply_to=event_id if first else "")
+                first = False
+
+        if not question:
+            await say("Ask it like `/btw what was that file called?`. Claude answers from what it knows of this "
+                      "chat, without tools, and the answer doesn't go into the conversation.")
+            return
+        asked = question
+        if about is not None:
+            asked = (f"(This side question is about your subagent {about.number}, {about.kind}: "
+                     f"{json.dumps(about.description, ensure_ascii=False)}.) {question}")
+        history = [{"question": h["question"][:BTW_TEXT], "response": h["response"][:BTW_TEXT]}
+                   for h in live.btw[-BTW_KEEP:]]
+        try:
+            session = await self._wake_for_side(live)
+            answer = await session.side_question(asked, history, timeout=BTW_TIMEOUT)
+        except ValueError as exc:
+            why = str(exc)
+            if "busy" in why.casefold():
+                await say("Claude is still answering another side question. Ask again in a moment.")
+            else:
+                await say(f"Claude couldn't answer that side question: {render.plain(why, 300)}.")
+            return
+        except asyncio.TimeoutError:
+            await say(f"No side answer came within {BTW_TIMEOUT} s, so I stopped waiting. The chat carries on as "
+                      "before.")
+            return
+        except LookupError:
+            await say("This chat is closed.")
+            return
+        except OSError as exc:  # the process stopped, or couldn't start
+            log.info("side question failed: %s", exc)
+            await say("Claude stopped before it answered. Ask again.")
+            return
+        if not answer or not answer.strip():
+            await say("Claude gave no answer to that.")
+            return
+        live.btw.append({"question": asked, "response": answer})
+        del live.btw[:-BTW_KEEP]
+        await say(f"💬 **Side answer** (not part of the conversation)\n\n{answer.strip()}",
+                  notice=sub or self.reply_notice(live))
+
+    async def _wake_for_side(self, live: Live) -> ClaudeSession:
+        """The chat's running Claude, started (resumed) when it is asleep."""
+        async with live.life_lock:
+            if live.chat.closed or self.live.get(live.chat.room_id) is not live:
+                raise LookupError("the chat is closed")
+            if live.session is None or not live.session.running:
+                async with self._start_lock:
+                    await self._make_room_for_one(live)
+                    live.session = self._new_session(live)
+                try:
+                    await live.session.start()
+                except OSError:
+                    live.session = None
+                    raise
+            return live.session
+
     async def _make_room_for_one(self, starting: Live) -> None:
         running = [l for l in self.live.values() if l is not starting and l.session and l.session.running]
         if len(running) < max(1, self.cfg.max_running):
@@ -1289,6 +1411,7 @@ class Bridge(NotifyControls):
             if not current():
                 return
             changed = live.activity.feed(event)
+            self.subchats.feed(live, event)  # each subagent's own chat
             while live.activity.finished_in_background:
                 agent = live.activity.finished_in_background.pop(0)
                 if agent.announced:
@@ -1339,6 +1462,7 @@ class Bridge(NotifyControls):
             live.session = None
             live.always = False
             _stop_reply(live)
+            self.subchats.parent_stopped(room)
             await self._abandon_progress(live, "■ Claude stopped")
             await self._set_typing(live, False)
             if not live.chat.closed:
@@ -1654,6 +1778,8 @@ class Bridge(NotifyControls):
         live.always = False
         live.stopped_at = time.monotonic()
         _stop_reply(live)
+        if session is not None:
+            self.subchats.parent_stopped(live.chat.room_id)
         if was_busy:
             await self._abandon_progress(live, "■ Stopped")
         await self._set_typing(live, False)
@@ -1681,6 +1807,7 @@ class Bridge(NotifyControls):
         live = self.live.pop(chat.room_id, None)
         if live:
             await self._stop_session(live, everything=True)
+        self.subchats.close_chat(chat.room_id, chat.name)  # its subagent chats close with it
         if leave:
             try:
                 note = f" {self._closing_note(chat.invited)}" if archive else ""

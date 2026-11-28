@@ -411,7 +411,10 @@ class Mirrors:
             return False
         word = text.strip().casefold()
         parts = word[1:].split() if word.startswith("!") else []
-        if word == "!take":
+        if word.startswith(("/btw", "!btw")) and render.btw_question(text) is not None:
+            await self._say(mirror, "Side questions (`/btw`) can't reach a session running on the computer: "
+                            "wrong-number has no way to send it requests. Ask there, or `!take` this chat.")
+        elif word == "!take":
             await self.take(mirror)
         elif word == "!link":
             await self._say(mirror, self._remote_text(mirror))
