@@ -75,6 +75,7 @@ class Config:
     screenshots: bool = True
     buzz_after_seconds: int = 0  # 0: every reply buzzes; more: only turns that took this long
     terminal_answers: bool = False  # lines typed in `wrong-number open` may answer questions and change settings
+    subagent_chats: bool = True  # each subagent gets its own view-only chat, named after its parent
     extra: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -217,6 +218,20 @@ class Mirror:
     waiting_key: str = ""  # which wait it was posted for, so one wait is posted once
 
 
+@dataclass
+class SubRoom:
+    """A view-only chat that shows one subagent of a chat (see subchats.py)."""
+
+    room_id: str
+    chat_room: str  # the chat whose Claude started it (for a nested subagent too)
+    name: str
+    tool_use_id: str = ""
+    number: int = 0  # as in the chat's !agents
+    kind: str = ""
+    description: str = ""
+    done: bool = False  # its finish was posted
+
+
 def _int(value: Any, default: int = 0) -> int:
     """A number from state.json, or the default when a hand edit left something else there."""
     try:
@@ -247,6 +262,7 @@ class State:
         self.quiet: str = ""  # quiet hours, "HH:MM-HH:MM" on the computer's clock ("": none)
         # sessions whose mirror chat you closed while they ran -> when last seen running (time.time())
         self.dismissed: dict[str, float] = {}
+        self.subrooms: dict[str, SubRoom] = {}  # subagent chats, by room ID
         self._extra: dict[str, Any] = {}
         if self.path.exists():
             self._load()
@@ -282,6 +298,15 @@ class State:
             except (AttributeError, TypeError):
                 continue  # a hand-edited entry missing its IDs
             self.mirrors[mirror.session_id] = mirror
+        subrooms = data.pop("subagent_rooms", [])
+        for raw in subrooms if isinstance(subrooms, list) else []:
+            known = {f.name for f in fields(SubRoom)}
+            try:
+                sub = SubRoom(**{k: v for k, v in raw.items() if k in known})
+            except (AttributeError, TypeError):
+                continue
+            if isinstance(sub.room_id, str) and isinstance(sub.chat_room, str):
+                self.subrooms[sub.room_id] = sub
         chats = data.pop("chats", [])
         for raw in chats if isinstance(chats, list) else []:
             known = {f.name for f in fields(Chat)}
@@ -323,6 +348,7 @@ class State:
             dismissed_mirrors=self.dismissed,
             chats=[vars(c) for c in self.chats.values()],
             mirrors=[vars(m) for m in self.mirrors.values()],
+            subagent_rooms=[vars(r) for r in self.subrooms.values()],
         )
         _write_private(self.path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
