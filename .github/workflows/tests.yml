@@ -66,7 +66,7 @@ jobs:
           WRONG_NUMBER_SOURCE="wrong-number[voice] @ file://$WHEEL" sh install.sh
           "$HOME/.local/bin/wrong-number" --version
           UV="$(command -v uv || echo "$HOME/.local/bin/uv")"
-          "$("$UV" tool dir)/wrong-number/bin/python" -c "import faster_whisper, piper, av"
+          "$("$UV" tool dir)/wrong-number/bin/python" -c "import faster_whisper, piper, av, kokoro_onnx"
       - name: install.ps1 with the voice extra
         if: runner.os == 'Windows'
         shell: pwsh
@@ -77,4 +77,4 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           & "$env:USERPROFILE\.local\bin\wrong-number.exe" --version
           $py = Join-Path (& "$env:USERPROFILE\.local\bin\uv.exe" tool dir) "wrong-number\Scripts\python.exe"
-          & $py -c "import faster_whisper, piper, av"
+          & $py -c "import faster_whisper, piper, av, kokoro_onnx"

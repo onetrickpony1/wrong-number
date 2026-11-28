@@ -16,6 +16,14 @@
 - **Polls.** A poll you post in a chat goes to Claude, and Claude votes in it, with a short reply when it has a
   reason. Claude's single-choice questions also come as a poll, and voting answers them (`question_polls =
   false` turns that off). Both the stable and the unstable (MSC3381) poll events are read.
+- **Spoken replies are easier to follow.** Each line, list item and heading is now read as a sentence of its own
+  with a pause after it, and a longer pause after each paragraph. Before, a list ran on as one breathless
+  sentence. Symbols, units, times and paths are said in words ("8.4 GB" is "8.4 gigabytes", "→" is "to",
+  `~/.config` is "home slash config"), emoji are dropped, and small tables are read row by row.
+- **A more natural voice.** Spoken replies use the Kokoro voice `bf_alice` by default (a 92 MB download on first
+  use). It is clearer and less flat than the old Piper voice. Set `tts_voice = "en_GB-jenny_dioco-medium"` to keep
+  the old voice, which now also reads a little slower. On Python 3.14, where Kokoro doesn't install yet, the
+  Piper voice is used.
 
 ### Fixes
 - Polls, stickers, locations and other things the bridge can't read no longer look undelivered: they get a read

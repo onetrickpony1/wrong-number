@@ -1,6 +1,8 @@
-"""Spoken replies: text to a voice message, on this computer, with Piper.
+"""Spoken replies: text to a voice message, on this computer.
 
-Part of the ``voice`` extra. The voice model (about 60 MB) is downloaded on
+Part of the ``voice`` extra. Kokoro voices (like ``bf_alice``, the default) sound
+the most natural; Piper voices (like ``en_GB-jenny_dioco-medium``) are lighter and
+faster. The voice model (about 90 MB for Kokoro, 60 MB for Piper) is downloaded on
 first use and unloaded again after a quiet spell.
 """
 
@@ -11,34 +13,322 @@ import logging
 import re
 import tempfile
 import time
-import wave
+import unicodedata
 from pathlib import Path
 
 log = logging.getLogger(__name__)
 
+DEFAULT_VOICE = "bf_alice"
+FALLBACK_VOICE = "en_GB-jenny_dioco-medium"  # when Kokoro can't be installed, such as on Python 3.14
 PIPER_VOICES_REVISION = "5ec43b186ef915a195d3ddbcfd9916e76c503c3f"
+KOKORO_REPO = "onnx-community/Kokoro-82M-v1.0-ONNX"
+KOKORO_REVISION = "1939ad2a8e416c0acfeecc08a694d14ef25f2231"
+KOKORO_MODEL = "onnx/model_quantized.onnx"  # 8-bit: 92 MB, sounds the same as the full 325 MB model
 MAX_SPOKEN = 1500  # characters; longer replies are cut, and the text is in the chat anyway
+MAX_READ = 20000  # characters of a reply looked at, and of one line, so odd text can't keep the cleaning busy
+MAX_LINE = 2000
+SENTENCE_PAUSE = 0.4  # seconds of silence after each sentence, list item and heading
+PARAGRAPH_PAUSE = 0.8  # and after each paragraph
+PIPER_LENGTH_SCALE = 1.1  # Piper reads at about 165 words a minute by itself, too fast to follow
+KOKORO_SPEED = 1.1  # about 150 words a minute, sentence by sentence
+_KOKORO_VOICE = re.compile(r"[a-z][fm]_[a-z]+")
+_KOKORO_LANGUAGES = {"a": "en-us", "b": "en-gb"}  # replies are cleaned for English, so English voices only
+
+# Words a voice reads badly, or not at all, and what to say instead
+_SAYINGS = [  # pattern, words, and whether the case matters
+    (r"\be\.\s?g\.(?=\W|$)", "for example", False),
+    (r"\bi\.\s?e\.(?=\W|$)", "that is", False),
+    (r"\b[Ee]tc\.(?=\s+[A-Z]|\s*$)", "and so on.", True),  # it often ends the sentence
+    (r"\betc\.(?=\W|$)", "and so on", False),
+    (r"\b(Mr|Mrs|Ms|Dr|St|Prof|Jr|Sr)\.(?=\s)", r"\1", True),  # not a sentence end
+    (r"\b(?:[A-Z]\.){2,}(?=\s+[a-z])", lambda m: m.group(0).replace(".", ""), True),  # U.S. policy
+    (r"\bvs\.?(?=\s)", "versus", True),  # not VS Code
+    (r"\band/or\b", "and or", False),
+    (r"\bw/o\b", "without", False),
+    (r"\bw/(?=\s)", "with", False),
+    (r"\bOK\b", "okay", True),
+    (r"\bPR\b", "pull request", True),
+    (r"\bPRs\b", "pull requests", True),
+]
+_SYMBOLS = {  # in order: the longer ones first
+    "→": " to ", "⇒": " to ", "->": " to ", "=>": " to ", "←": " from ", "<-": " from ",
+    "↔": " and ", "≈": " about ", "~": " about ", "≥": " at least ", ">=": " at least ",
+    "≤": " at most ", "<=": " at most ", "≠": " is not ", "!=": " is not ", "==": " equals ", "×": " times ",
+    "&": " and ", "+": " plus ", "=": " equals ", "…": ".", "—": ", ", "–": ", ", "%": " percent",
+    "°C": " degrees Celsius", "°F": " degrees Fahrenheit", "°": " degrees", "©": " copyright ", "™": "", "®": "",
+    "✓": " done, ", "✔": " done, ", "✅": " done, ", "✗": " failed, ", "✘": " failed, ", "❌": " failed, ",
+}
+_UNITS = {
+    "KB": "kilobytes", "MB": "megabytes", "GB": "gigabytes", "TB": "terabytes",
+    "KiB": "kilobytes", "MiB": "megabytes", "GiB": "gigabytes", "TiB": "terabytes",
+    "ms": "milliseconds", "s": "seconds", "sec": "seconds", "min": "minutes", "h": "hours", "hrs": "hours",
+    "km": "kilometres", "m": "metres", "cm": "centimetres", "mm": "millimetres", "kg": "kilograms",
+    "x": "times", "fps": "frames a second", "Hz": "hertz", "kHz": "kilohertz", "MHz": "megahertz",
+    "GHz": "gigahertz", "W": "watts", "kW": "kilowatts", "V": "volts", "px": "pixels",
+}
+# /etc/hosts, ~/.config, ./run.sh, or a relative path ending in a file name: tests/test_load.py
+_PATH = re.compile(
+    r"(?<![\w/])(?:~|\.{1,2})?(?:/[\w.@-]+)+/?"  # /etc/hosts, ~/.config
+    r"|\b[A-Za-z]:(?:\\[\w.@-]+)+"  # C:\Users\me
+    r"|(?<![\w/~.])[\w.@-]+(?:/[\w.@-]+)*/[\w@-]*\.[A-Za-z]\w*"  # tests/test_load.py
+)
+_UNIT_NAMES = "|".join(sorted(map(re.escape, _UNITS), key=len, reverse=True))
+_UNIT = re.compile(r"(?<![\w.])(\d+(?:[.,]\d+)*)(\s?)(" + _UNIT_NAMES + r")\b")
+_DURATION = re.compile(r"\b(?:(\d+)\s?h\s?)?(\d+)\s?m(?:in)?\b(?:\s?(\d+(?:\.\d+)?)\s?s\b)?")
+
+
+_JOINERS = "\ufe0f\u200d\u20e3"  # emoji variation marks, joiners, and the keycap around 1️⃣
+
+
+def _say_path(path: str) -> str:
+    """A path in words: ~/.config/wrong-number/config.toml is "home slash, wrong-number slash config.toml"."""
+    parts = [p for p in re.split(r"[/\\]+", path) if p]
+    if path.startswith("~"):
+        parts = ["home"] + [p for p in parts if p != "~"]
+    parts = [p.lstrip(".") for p in parts if p.lstrip(".")]
+    if re.fullmatch(r"[A-Za-z]:", parts[0] if parts else ""):
+        parts[0] = parts[0][0] + " drive"
+    if len(parts) > 3:  # where it starts and the last two names; the rest is in the chat
+        return f"{parts[0]} slash, {' slash '.join(parts[-2:])}"
+    return " slash ".join(parts)
+
+
+def _say_code(code: str) -> str:
+    """How to read inline code: a name or a path in words, anything longer is left to the chat."""
+    code = code.strip()
+    if not code:
+        return ""
+    if code in ("/", "\\"):
+        return "slash" if code == "/" else "backslash"
+    if re.fullmatch(r"(?:~|\.{1,2}|[A-Za-z]:)?[\\/]?[\w.@~-]+(?:[\\/][\w.@~ -]*)+", code) and code.count(" ") < 2:
+        return re.sub(r"_+", " ", _say_path(code))
+    if len(code) > 40 or code.count(" ") > 3:
+        return "the command in the chat"
+    code = re.sub(r"%(\w+)%", r"\1", code)  # %LOCALAPPDATA%
+    code = re.sub(r"\(\)$", "", code)  # parse_sections() is read as a name
+    code = re.sub(r"(^|\s)-{1,2}(?=\w)", r"\1", code)  # --user: the flag's name
+    code = re.sub(r"[\"'\[\](){}]+", " ", code)  # pip install -e ".[test]"
+    code = re.sub(r"(^|\s)\.(?=\s|$)", r"\1", code)
+    if re.search(r"[/\\]", code):
+        code = " ".join(_say_path(w) if re.search(r"[/\\]", w) else w for w in code.split())
+    return re.sub(r"\s+", " ", re.sub(r"_+", " ", code)).strip()
+
+
+_MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+           "November", "December"]
+_PER = {"s": "second", "sec": "second", "ms": "millisecond", "min": "minute", "h": "hour", "hr": "hour",
+        "day": "day", "d": "day", "week": "week", "month": "month", "year": "year", "yr": "year"}
+_PER_UNIT = re.compile(r"/(" + "|".join(sorted(map(re.escape, _PER), key=len, reverse=True)) + r")\b")
+
+
+def _say_date(m: re.Match) -> str:
+    """28/11/2026 as 28 November 2026; month first only when the day can't be first."""
+    a, b, year = int(m.group(1)), int(m.group(2)), m.group(3)
+    day, month = (a, b) if b <= 12 else (b, a)
+    if not (1 <= month <= 12 and 1 <= day <= 31):
+        return m.group(0).replace("/", " ")
+    return f"{day} {_MONTHS[month - 1]} {year}"
+
+
+def _say_slashes(t: str) -> str:
+    """A slash is "or" between words, but a date, a count, a rate or N/A between other things."""
+    t = re.sub(r"\bN/A\b", "not applicable", t, flags=re.IGNORECASE)
+    t = re.sub(r"\b24/7\b", "24 7", t)
+    t = re.sub(r"\b(\d{1,2})/(\d{1,2})/(\d{4}|\d{2})\b", _say_date, t)
+    t = re.sub(r"\b(\d+)/(\d+)\b", r"\1 out of \2", t)
+    t = _PER_UNIT.sub(lambda m: f" per {_PER[m.group(1)]}", t)
+    return re.sub(r"(?<=[A-Za-z])/(?=[A-Za-z])", " or ", t)
+
+
+def _count(number: str, word: str) -> str:
+    return f"{number} {word[:-1] if number == '1' and word.endswith('s') else word}"
+
+
+def _say_unit(m: re.Match) -> str:
+    number, space, unit = m.groups()
+    before = m.string[max(0, m.start() - 4) : m.start()].lower()
+    decade = not space and unit == "s" and (
+        re.fullmatch(r"1\d\d0|20\d0", number) or (re.fullmatch(r"\d0", number) and before.endswith(("the ", "'")))
+    )
+    if decade:  # the 1990s, the 90s
+        return m.group(0)
+    return _count(number, _UNITS[unit])
+
+
+def _say_duration(m: re.Match) -> str:
+    """1h 30m and 2m 13s: an m beside hours or seconds is minutes, not metres."""
+    hours, minutes, seconds = m.groups()
+    if [hours, minutes, seconds].count(None) > 1:
+        return m.group(0)
+    parts = [_count(n, w) for n, w in ((hours, "hours"), (minutes, "minutes"), (seconds, "seconds")) if n]
+    return " ".join(parts)
+
+
+def _say_time(m: re.Match) -> str:
+    hours, minutes = int(m.group(1)), m.group(2)
+    if minutes == "00":
+        if hours == 0:
+            return "midnight"
+        return f"{hours} o'clock" if hours <= 12 else f"{hours} hundred"
+    return f"{hours} {minutes}" if not minutes.startswith("0") else f"{hours} oh {minutes[1]}"
+
+
+def _say_line(t: str) -> str:
+    """One line of plain text, cleaned of what reads badly aloud."""
+    t = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", t)
+    t = re.sub(r"(?:https?|s3|ftp)://[^\s`]+", "a link", t)
+    t = re.sub(r"`([^`]*)`", lambda m: _say_code(m.group(1)), t)
+    t = re.sub(r"(\*\*|__|\*|~~)(?=\S)(.+?)(?<=\S)\1", r"\2", t)
+    t = re.sub(r"(?<![\w/])_(?=\S)(.+?)(?<=\S)_(?!\w)", r"\1", t)
+    # A bare path reads like inline code: tests/test_load.py, ~/.config, /etc/hosts
+    t = _PATH.sub(lambda m: _say_code(m.group(0)), t)
+    t = re.sub(r"(?<=\d)–(?=\d)", " to ", t)  # 10–20; a spaced dash is a pause, below
+    t = re.sub(r"\babout\s*~\s*", "about ", t, flags=re.IGNORECASE)
+    t = re.sub(r"(?<!\S)>(?=\s*\d)|(?<=\s)>(?=\s)", " more than ", t)
+    t = re.sub(r"(?<!\S)<(?=\s*\d)|(?<=\s)<(?=\s)", " less than ", t)
+    for symbol, words in _SYMBOLS.items():
+        t = t.replace(symbol, words)
+    # Emoji and other pictures say nothing useful, or their long names, but they often end a phrase
+    t = "".join(", " if unicodedata.category(c) in ("So", "Cs", "Co") else c for c in t if c not in _JOINERS)
+    for pattern, words, case in _SAYINGS:
+        t = re.sub(pattern, words, t, flags=0 if case else re.IGNORECASE)
+    t = re.sub(r"(?<![\d.:])\b([01]?\d|2[0-3]):([0-5]\d)\b(?![.:]?\d)", _say_time, t)  # not 10.0.0.1:22
+    t = re.sub(r"#(\d+)", r"number \1", t)
+    t = _DURATION.sub(_say_duration, t)
+    t = _UNIT.sub(_say_unit, t)
+    t = _say_slashes(t)
+    t = re.sub(r"[*_|<>#\\^{}\[\]]", " ", t)
+    t = re.sub(r"\b(done|failed)\W+\1\b", r"\1", t, flags=re.IGNORECASE)  # all done ✅
+    t = re.sub(r"\s+([,.;:!?])", r"\1", t)
+    t = re.sub(r"([,;:])(?:\s*[,;:])+", r"\1", t)
+    t = re.sub(r",(?=\s*[.!?])", "", t)
+    return re.sub(r"\s+", " ", t).strip(" ,;")
+
+
+def _sentence(line: str) -> str:
+    """A line read as a sentence of its own, so a list or a heading isn't read in one breath."""
+    line = line.rstrip(" ,;-")
+    if not line:
+        return ""
+    if line.endswith(":"):
+        return line[:-1] + "."
+    if line[-1] not in ".!?":
+        return line + "."
+    return line
+
+
+_TABLE_RULE = re.compile(r"\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?")
+_LIST_ITEM = re.compile(r"\s*(?:[-*+]|\d+[.)])\s")
+
+
+def _indented_code(lines: list[str], i: int) -> bool:
+    """A block indented by four spaces after a blank line, and not part of a list, is code."""
+    if not lines[i].startswith(("    ", "\t")) or not lines[i].strip() or _LIST_ITEM.match(lines[i]):
+        return False
+    if i == 0:
+        return True
+    if lines[i - 1].strip():
+        return False
+    before = next((line for line in reversed(lines[:i]) if line.strip()), "")
+    return not _LIST_ITEM.match(before)
+
+
+def _table(rows: list[str]) -> list[str]:
+    cells = [[c.strip() for c in r.strip().strip("|").split("|")] for r in rows]
+    cells = [r for r in cells if not all(re.fullmatch(r":?-+:?", c) or not c for c in r)]
+    if len(cells) < 2 or len(cells) > 7:
+        return ["There's a table in the chat."]
+    head, body = cells[0], cells[1:]
+    out = []
+    for row in body:
+        parts = [row[0]] + [f"{h} {c}" if h else c for h, c in zip(head[1:], row[1:])]
+        out.append(_sentence(", ".join(_say_line(p) for p in parts if p)))
+    return out
 
 
 def speakable(markdown_text: str) -> str:
-    """Strip what doesn't read aloud well: code, links, markup."""
-    t = re.sub(r"```.*?```", " (code in the chat) ", markdown_text, flags=re.S)
-    t = re.sub(r"`([^`]*)`", r"\1", t)
-    t = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", t)
-    t = re.sub(r"https?://\S+", "a link", t)
-    t = re.sub(r"^\s*[-*+]\s+", "", t, flags=re.M)
-    t = re.sub(r"^\s*#+\s*", "", t, flags=re.M)
-    t = re.sub(r"[*_~|>#]", "", t)
-    t = re.sub(r"\s+", " ", t).strip()
-    if len(t) > MAX_SPOKEN:
-        cut = t.rfind(". ", 0, MAX_SPOKEN)
-        t = t[: cut + 1 if cut > MAX_SPOKEN // 2 else MAX_SPOKEN] + " The rest is in the chat."
-    return t
+    """Turn a markdown reply into text that reads well aloud.
+
+    Each line, list item and heading becomes a sentence, code blocks and big tables are
+    left to the chat, and symbols, units and names are put in words. Paragraphs come
+    back separated by a blank line, so the voice can pause longer between them.
+    """
+    paragraphs: list[list[str]] = [[]]
+
+    def new_paragraph():
+        if paragraphs[-1]:
+            paragraphs.append([])
+
+    cut = len(markdown_text) > MAX_READ or any(len(line) > MAX_LINE for line in markdown_text[:MAX_READ].split("\n"))
+    lines = [line[:MAX_LINE] for line in markdown_text[:MAX_READ].replace("\r\n", "\n").split("\n")]
+    said = 0
+    i = 0
+    while i < len(lines) and said <= MAX_SPOKEN:
+        line = lines[i].strip()
+        next_line = lines[i + 1].strip() if i + 1 < len(lines) else ""
+        if line.startswith(("```", "~~~")):
+            fence = line[:3]
+            i += 1
+            while i < len(lines) and not lines[i].strip().startswith(fence):
+                i += 1
+            new_paragraph()
+            paragraphs[-1].append("There's some code in the chat.")
+            new_paragraph()
+        elif _indented_code(lines, i):
+            while i < len(lines) and (lines[i].startswith(("    ", "\t")) or not lines[i].strip()):
+                i += 1
+            new_paragraph()
+            paragraphs[-1].append("There's some code in the chat.")
+            new_paragraph()
+            continue
+        elif line.startswith("|") or ("|" in line and _TABLE_RULE.fullmatch(next_line)):
+            rows = []
+            while i < len(lines) and "|" in lines[i]:
+                rows.append(lines[i])
+                i += 1
+            new_paragraph()
+            paragraphs[-1].extend(_table(rows))
+            new_paragraph()
+            continue
+        elif not line or re.fullmatch(r"[-*_=]{3,}", line):
+            new_paragraph()
+        else:
+            heading = re.match(r"#{1,6}\s+", line)
+            line = re.sub(r"^#{1,6}\s+", "", line)
+            line = re.sub(r"^>\s?", "", line)
+            line = re.sub(r"^[-*+]\s+(\[[ xX]\]\s+)?", "", line)
+            numbered = re.match(r"^(\d+)[.)]\s+", line)
+            if numbered:
+                line = f"{numbered.group(1)}, {line[numbered.end():]}"
+            if heading:
+                new_paragraph()
+            spoken = _sentence(_say_line(line))
+            if spoken:
+                paragraphs[-1].append(spoken)
+                said += len(spoken) + 1
+            if heading:
+                new_paragraph()
+        i += 1
+    text = "\n\n".join(" ".join(p) for p in paragraphs if p)
+    if not re.search(r"\w", text):
+        return ""  # nothing but signs
+    if len(text) > MAX_SPOKEN:
+        end = max(text.rfind(". ", 0, MAX_SPOKEN), text.rfind("\n\n", 0, MAX_SPOKEN))
+        text = text[: end + 1 if end > MAX_SPOKEN // 2 else MAX_SPOKEN].rstrip()
+        cut = True
+    if cut or i < len(lines):
+        text += " The rest is in the chat."
+    return text
+
+
+def sentences(paragraph: str) -> list[str]:
+    """Split a paragraph from ``speakable`` at its sentence ends."""
+    return [x for x in re.split(r"(?:(?<=[.!?])|(?<=[.!?][\"')]))\s+(?=\S)", paragraph) if x.strip()]
 
 
 class Speaker:
-    def __init__(self, voice: str = "en_GB-jenny_dioco-medium", idle_minutes: int = 10):
-        self.voice_name = voice
+    def __init__(self, voice: str = DEFAULT_VOICE, idle_minutes: int = 10):
+        self.voice_name = voice or DEFAULT_VOICE
         self.idle_seconds = idle_minutes * 60
         self._voice = None
         self._lock = asyncio.Lock()
@@ -48,54 +338,140 @@ class Speaker:
     def available() -> bool:
         try:
             import av  # noqa: F401
-            import piper  # noqa: F401
         except ImportError:
             return False
-        return True
+        return _kokoro_installed() or _piper_installed()
+
+    @property
+    def engine(self) -> str:
+        if _KOKORO_VOICE.fullmatch(self.voice_name):
+            if self.voice_name[0] not in _KOKORO_LANGUAGES:
+                log.warning("voice %s isn't an English Kokoro voice, using %s instead", self.voice_name, DEFAULT_VOICE)
+                self.voice_name = DEFAULT_VOICE
+            if _kokoro_installed():
+                return "kokoro"
+            log.warning("voice %s needs kokoro-onnx, using %s instead", self.voice_name, FALLBACK_VOICE)
+            self.voice_name = FALLBACK_VOICE
+        return "piper"
 
     def _load(self):
+        """Load the voice, or the default one if that voice doesn't exist (a typo in the settings)."""
+        while True:
+            try:
+                return self._load_voice()
+            except Exception as e:
+                if not _missing(e) or self.voice_name == FALLBACK_VOICE:
+                    raise
+                kokoro = self.engine == "kokoro" and self.voice_name != DEFAULT_VOICE
+                instead = DEFAULT_VOICE if kokoro else FALLBACK_VOICE
+                log.warning("there is no voice %s, using %s instead", self.voice_name, instead)
+                self.voice_name = instead
+
+    def _load_voice(self):
         from huggingface_hub import hf_hub_download
+
+        log.info("loading voice %s (downloaded on first use)", self.voice_name)
+        if self.engine == "kokoro":
+            import numpy as np
+            from kokoro_onnx import Kokoro
+
+            for name in ("phonemizer", "kokoro_onnx"):  # they warn about every word they find odd
+                logging.getLogger(name).setLevel(logging.ERROR)
+            # Pinned to the model repository as it was checked for this release. The voice comes first, so a
+            # voice that doesn't exist fails before the big download.
+            path = hf_hub_download(KOKORO_REPO, f"voices/{self.voice_name}.bin", revision=KOKORO_REVISION)
+            model = hf_hub_download(KOKORO_REPO, KOKORO_MODEL, revision=KOKORO_REVISION)
+            style = np.fromfile(path, dtype=np.float32).reshape(-1, 1, 256)
+            # kokoro-onnx wants a file with all its voices; one voice in memory is enough
+            with tempfile.TemporaryDirectory() as tmp:
+                voices = Path(tmp) / "voices.npz"
+                np.savez(voices, **{self.voice_name: style})
+                kokoro = Kokoro(model, str(voices))
+                kokoro.voices.close()
+            kokoro.voices = {self.voice_name: style}
+            return kokoro
         from piper import PiperVoice
 
-        lang_region, speaker, quality = self.voice_name.split("-", 2)
+        try:
+            lang_region, speaker, quality = self.voice_name.split("-", 2)
+        except ValueError:
+            raise LookupError(f"not a Piper voice name: {self.voice_name}") from None
         lang = lang_region.split("_")[0]
         base = f"{lang}/{lang_region}/{speaker}/{quality}/{self.voice_name}.onnx"
-        log.info("loading voice %s (downloaded on first use)", self.voice_name)
-        # Pinned to the voices repository as it was checked for this release
         model = hf_hub_download("rhasspy/piper-voices", base, revision=PIPER_VOICES_REVISION)
         hf_hub_download("rhasspy/piper-voices", base + ".json", revision=PIPER_VOICES_REVISION)
         return PiperVoice.load(model)
 
+    def _sentence_audio(self, sentence: str):
+        """The sentence as float samples, and their rate."""
+        import numpy as np
+
+        if self.engine == "kokoro":
+            lang = _KOKORO_LANGUAGES[self.voice_name[0]]
+            try:
+                audio, rate = self._voice.create(sentence, voice=self.voice_name, speed=KOKORO_SPEED, lang=lang)
+            except ValueError:  # nothing in it to say, such as a lone symbol
+                return np.zeros(0, dtype=np.float32), 24000
+            return np.asarray(audio, dtype=np.float32), rate
+        from piper import SynthesisConfig
+
+        chunks = list(self._voice.synthesize(sentence, SynthesisConfig(length_scale=PIPER_LENGTH_SCALE)))
+        rate = self._voice.config.sample_rate
+        if not chunks:
+            return np.zeros(0, dtype=np.float32), rate
+        gap = np.zeros(int(SENTENCE_PAUSE * rate), dtype=np.float32)
+        parts = [chunks[0].audio_float_array]
+        for c in chunks[1:]:
+            parts += [gap, c.audio_float_array]
+        return np.concatenate(parts), rate
+
+    def _render(self, text: str):
+        """All of ``text`` as float samples, with pauses between sentences and paragraphs."""
+        import numpy as np
+
+        parts, rate = [], 24000
+        paragraphs = [p for p in text.split("\n\n") if p.strip()]
+        for pi, paragraph in enumerate(paragraphs):
+            said = sentences(paragraph)
+            for si, sentence in enumerate(said):
+                audio, rate = self._sentence_audio(sentence)
+                if not len(audio):
+                    continue
+                parts.append(audio)
+                last = si == len(said) - 1
+                pause = 0.0 if last and pi == len(paragraphs) - 1 else PARAGRAPH_PAUSE if last else SENTENCE_PAUSE
+                parts.append(np.zeros(int(pause * rate), dtype=np.float32))
+        audio = np.concatenate(parts) if parts else np.zeros(int(0.1 * rate), dtype=np.float32)
+        return np.clip(audio, -1.0, 1.0), rate
+
     def _run(self, text: str, out: Path) -> float:
         import av
+        import numpy as np
 
         if self._voice is None:
             self._voice = self._load()
-        with tempfile.TemporaryDirectory() as tmp:
-            wav_path = Path(tmp) / "reply.wav"
-            with wave.open(str(wav_path), "wb") as w:
-                self._voice.synthesize_wav(text, w)
-            with wave.open(str(wav_path), "rb") as w:
-                seconds = w.getnframes() / float(w.getframerate())
-            # Opus in Ogg is what chat apps send as voice messages.
-            src = av.open(str(wav_path))
-            dst = av.open(str(out), "w", format="ogg")
-            stream = dst.add_stream("libopus", rate=48000)
-            stream.bit_rate = 32000
-            stream.layout = "mono"
-            resampler = av.AudioResampler(format="s16", layout="mono", rate=48000)
-            for frame in src.decode(audio=0):
-                for f in resampler.resample(frame):
-                    for packet in stream.encode(f):
-                        dst.mux(packet)
-            for f in resampler.resample(None) or []:
+        audio, rate = self._render(text)
+        samples = (audio * 32767).astype(np.int16)
+        # Opus in Ogg is what chat apps send as voice messages.
+        dst = av.open(str(out), "w", format="ogg")
+        stream = dst.add_stream("libopus", rate=48000)
+        stream.bit_rate = 32000
+        stream.layout = "mono"
+        resampler = av.AudioResampler(format="s16", layout="mono", rate=48000)
+        step = rate // 10
+        for start in range(0, len(samples), step):
+            frame = av.AudioFrame.from_ndarray(samples[None, start : start + step], format="s16", layout="mono")
+            frame.sample_rate = rate
+            for f in resampler.resample(frame):
                 for packet in stream.encode(f):
                     dst.mux(packet)
-            for packet in stream.encode(None):
+        for f in resampler.resample(None) or []:
+            for packet in stream.encode(f):
                 dst.mux(packet)
-            dst.close()
-            src.close()
-        return seconds
+        for packet in stream.encode(None):
+            dst.mux(packet)
+        dst.close()
+        return len(samples) / float(rate)
 
     async def speak(self, text: str, out: Path) -> float:
         """Write ``text`` as an Ogg Opus voice message to ``out``. Returns its length in seconds."""
@@ -106,6 +482,29 @@ class Speaker:
                 self._last_used = time.monotonic()
 
     def unload_if_idle(self) -> None:
-        if self._voice is not None and not self._lock.locked() and time.monotonic() - self._last_used > self.idle_seconds:
+        idle = time.monotonic() - self._last_used > self.idle_seconds
+        if self._voice is not None and not self._lock.locked() and idle:
             log.info("unloading voice after %d idle minutes", self.idle_seconds // 60)
             self._voice = None
+
+
+def _missing(e: Exception) -> bool:
+    """Whether loading failed because the voice doesn't exist, not because the network is down."""
+    # The download says so with a 404: EntryNotFoundError in older huggingface_hub, RemoteEntryNotFoundError now
+    return isinstance(e, LookupError) or type(e).__name__ in ("EntryNotFoundError", "RemoteEntryNotFoundError")
+
+
+def _kokoro_installed() -> bool:
+    try:
+        import kokoro_onnx  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+def _piper_installed() -> bool:
+    try:
+        import piper  # noqa: F401
+    except ImportError:
+        return False
+    return True

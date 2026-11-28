@@ -30,7 +30,7 @@ restart wrong-number.
 | `max_file_mb` | `100` | largest file you can send in, or `wrong-number send` out |
 | `files_keep_days` | `30` | files wrong-number saved or made (names starting with a date and time) older than this are deleted, in the chat folders and `outgoing` only. Other files are never touched, and nothing is pruned if `files_dir` holds the settings. `0` turns it off |
 | `voice_replies` | `true` | answer voice messages with a voice message as well as text |
-| `tts_voice` | `en_GB-jenny_dioco-medium` | voice for spoken replies, any [Piper voice](https://huggingface.co/rhasspy/piper-voices) name, like `en_US-lessac-medium` |
+| `tts_voice` | `bf_alice` | voice for spoken replies. A [Kokoro voice](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/tree/main/voices) name like `bf_alice`, `bm_george` or `af_heart` sounds the most natural. A [Piper voice](https://huggingface.co/rhasspy/piper-voices) name like `en_GB-jenny_dioco-medium` is lighter on memory and quicker |
 | `announce_online` | `true` | say in the lobby when wrong-number starts, and when the computer wakes from sleep |
 | `follow_account_switch` | `true` | when you sign Claude Code in to another account, move open chats to it (idle ones at once, busy ones after their turn) |
 | `archive_closed` | `true` | when you close a chat (`/exit`, `!close`, `close NAME`) or a mirror chat, the bot leaves its room marked as closed. With auto-join, the helper then leaves it for you a moment later, so it goes from your chat list; without it, you leave it yourself. Only rooms the bot made: a room you made and invited the bot to, or an older one you made, stays for you to leave. `false`: the bot just leaves |

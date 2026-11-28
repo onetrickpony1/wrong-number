@@ -1,0 +1,255 @@
+import pytest
+
+from wrong_number.speech import Speaker, sentences, speakable
+
+
+def test_list_items_and_headings_become_sentences():
+    out = speakable("## What I changed\n\n- Skips blank lines\n- Added a test\n\nAll 214 tests pass")
+    assert out == "What I changed.\n\nSkips blank lines. Added a test.\n\nAll 214 tests pass."
+
+
+def test_numbered_items_keep_their_number():
+    out = speakable("Options:\n1. Clear the cache\n2. Move old builds")
+    assert out == "Options. 1, Clear the cache. 2, Move old builds."
+
+
+def test_code_blocks_and_links_are_left_to_the_chat():
+    out = speakable("Here's the fix:\n\n```python\nx = 1\n```\n\nSee https://example.org/a for more.")
+    assert "x = 1" not in out and "https" not in out
+    assert "There's some code in the chat." in out and "See a link for more." in out
+
+
+def test_symbols_and_abbreviations_are_said_in_words():
+    out = speakable("Sigrieti → episode 65, e.g. the new one, about 10% done & OK")
+    assert out == "Sigrieti to episode 65, for example the new one, about 10 percent done and okay."
+
+
+def test_units_and_times_are_said_in_words():
+    assert speakable("Only 1.2 GB free, it took 300 s") == "Only 1.2 gigabytes free, it took 300 seconds."
+    assert speakable("The arch is 1 m high") == "The arch is 1 metre high."
+    assert speakable("Runs at 18:00 and 9:30") == "Runs at 18 hundred and 9 30."
+    assert speakable("Builds at 00:00") == "Builds at midnight."
+
+
+def test_paths_and_code_names_read_as_words():
+    assert speakable("The cache in `~/.gradle/caches` is big") == "The cache in home slash gradle slash caches is big."
+    assert speakable("See tests/test_load.py") == "See tests slash test load.py."
+    assert speakable("Only 1 GB is free on `/`") == "Only 1 gigabyte is free on slash."
+    assert speakable("`parse_sections()` now skips them") == "parse sections now skips them."
+    assert "the command in the chat" in speakable("Run `journalctl --user -u wrong-number -n 50 --no-pager` and see")
+
+
+def test_word_slash_word_is_or():
+    assert speakable("Read/write it, and/or not") == "Read or write it, and or not."
+
+
+def test_emoji_are_dropped():
+    assert speakable("Sure 👍 I've added it 🎉") == "Sure, I've added it."
+
+
+def test_small_tables_are_read_row_by_row_and_big_ones_left_out():
+    table = "| Model | Size |\n|---|---|\n| small.en | 466 MB |\n| medium.en | 1.5 GB |"
+    assert speakable(table) == "small.en, Size 466 megabytes. medium.en, Size 1.5 gigabytes."
+    big = "| a | b |\n|---|---|\n" + "| 1 | 2 |\n" * 10
+    assert speakable(big) == "There's a table in the chat."
+
+
+def test_bold_and_italics_lose_their_marks():
+    assert speakable("**Summary** of _the_ day") == "Summary of the day."
+
+
+def test_long_replies_are_cut_at_a_sentence():
+    out = speakable("This is one sentence. " * 200)
+    assert len(out) < 1600 and out.endswith("This is one sentence. The rest is in the chat.")
+
+
+def test_sentences_split_at_full_stops_only():
+    assert sentences("It took 1.2 hours. Is it done? Yes!") == ["It took 1.2 hours.", "Is it done?", "Yes!"]
+    assert sentences("Ask (it's fine.) Then go.") == ["Ask (it's fine.)", "Then go."]
+
+
+def test_old_piper_voice_names_still_use_piper():
+    assert Speaker("en_GB-jenny_dioco-medium").engine == "piper"
+    assert Speaker("en_US-lessac-medium").engine == "piper"
+
+
+def test_kokoro_voices_use_kokoro_or_fall_back_to_piper(monkeypatch):
+    from wrong_number import speech
+
+    monkeypatch.setattr(speech, "_kokoro_installed", lambda: True)
+    assert Speaker("bf_alice").engine == "kokoro"
+    assert Speaker().engine == "kokoro"
+    monkeypatch.setattr(speech, "_kokoro_installed", lambda: False)
+    s = Speaker("bf_alice")
+    assert s.engine == "piper" and s.voice_name == speech.FALLBACK_VOICE
+
+
+def test_slashes_in_counts_dates_rates_and_na():
+    assert speakable("5/10 tests pass") == "5 out of 10 tests pass."
+    assert speakable("Due 28/11/2026, or 11/28/2026") == "Due 28 November 2026, or 28 November 2026."
+    assert speakable("Open 24/7") == "Open 24 7."
+    assert speakable("Owner: N/A") == "Owner: not applicable."
+    assert speakable("It copies 50 MB/s at 100 km/h, 300 requests/s") == (
+        "It copies 50 megabytes per second at 100 kilometres per hour, 300 requests per second."
+    )
+    assert speakable("Windows/macOS/Linux") == "Windows or macOS or Linux."
+
+
+def test_dashes_between_numbers_are_to_and_spaced_ones_a_pause():
+    assert speakable("Pages 10–20") == "Pages 10 to 20."
+    assert speakable("It works – mostly") == "It works, mostly."
+
+
+def test_vs_is_versus_only_in_lower_case():
+    assert speakable("Tabs vs spaces in VS Code") == "Tabs versus spaces in VS Code."
+    assert speakable("E.g. this") == "for example this."
+
+
+def test_durations_and_decades():
+    assert speakable("It took 2m 13s") == "It took 2 minutes 13 seconds."
+    assert speakable("About 1h 30m left") == "About 1 hour 30 minutes left."
+    assert speakable("Build: 1h30m") == "Build: 1 hour 30 minutes."
+    assert speakable("Music from the 90s and the 2010s") == "Music from the 90s and the 2010s."
+    assert speakable("A 30s timeout and a 10 m cable") == "A 30 seconds timeout and a 10 metres cable."
+    assert speakable("Use 1x speed, 1,000 m") == "Use 1 time speed, 1,000 metres."
+
+
+def test_signs_are_said_before_emoji_are_dropped():
+    assert speakable("It's 21°C outside") == "It's 21 degrees Celsius outside."
+    assert speakable("✓ tests pass, ✗ lint") == "done, tests pass, failed, lint."
+    assert speakable("Step 1️⃣ first") == "Step 1 first."
+    assert speakable("It takes about ~5 minutes") == "It takes about 5 minutes."
+    assert speakable("Use it if x > 5 and y < 3, or a != b, a == b") == (
+        "Use it if x more than 5 and y less than 3, or a is not b, a equals b."
+    )
+
+
+class RemoteEntryNotFoundError(Exception):
+    """Named like huggingface_hub's 404 for a file that isn't there."""
+
+
+def test_a_voice_that_does_not_exist_falls_back_once(monkeypatch, caplog):
+    from wrong_number import speech
+
+    monkeypatch.setattr(speech, "_kokoro_installed", lambda: True)
+    tried = []
+
+    def load(self):
+        tried.append(self.voice_name)
+        if self.voice_name in ("bf_nobody", "en_GB-nobody-medium"):
+            raise RemoteEntryNotFoundError(self.voice_name)
+        return "voice"
+
+    monkeypatch.setattr(Speaker, "_load_voice", load)
+    s = Speaker("bf_nobody")
+    assert s._load() == "voice" and s.voice_name == "bf_alice" and tried == ["bf_nobody", "bf_alice"]
+    assert "there is no voice bf_nobody" in caplog.text
+    s = Speaker("en_GB-nobody-medium")
+    assert s._load() == "voice" and s.voice_name == speech.FALLBACK_VOICE
+
+
+def test_a_network_error_is_not_taken_for_a_missing_voice(monkeypatch):
+    from wrong_number import speech
+
+    def load(self):
+        raise OSError("network down")
+
+    monkeypatch.setattr(Speaker, "_load_voice", load)
+    s = Speaker("en_GB-jenny_dioco-medium")
+    try:
+        s._load()
+    except OSError:
+        pass
+    else:
+        raise AssertionError("expected the network error")
+    assert s.voice_name == speech.FALLBACK_VOICE
+
+
+def test_non_english_kokoro_voices_use_the_default(monkeypatch, caplog):
+    from wrong_number import speech
+
+    monkeypatch.setattr(speech, "_kokoro_installed", lambda: True)
+    s = Speaker("jf_alpha")
+    assert s.engine == "kokoro" and s.voice_name == "bf_alice"
+    assert "isn't an English Kokoro voice" in caplog.text
+
+
+def test_odd_long_text_is_cleaned_quickly():
+    import time
+
+    for text in ("*a " * 30000, "~~a " * 30000, "a-@." * 30000, ("_a " * 400 + "\n") * 200, "word " * 100000):
+        start = time.perf_counter()
+        out = speakable(text)
+        assert time.perf_counter() - start < 1 and len(out) < 1600
+
+
+def test_signs_alone_say_nothing():
+    assert speakable("👍") == "" and speakable("...") == "" and speakable("---") == ""
+
+
+def test_paths_urls_and_commands_in_backticks():
+    assert speakable("Use `\\` on Windows") == "Use backslash on Windows."
+    assert speakable("Edit `~/Apps/wrongnumber-voice/src/wrong_number/speech.py`") == (
+        "Edit home slash, wrong number slash speech.py."
+    )
+    assert speakable("Edit ~/.config/wrong-number/config.toml now") == (
+        "Edit home slash, wrong-number slash config.toml now."
+    )
+    assert speakable("Open `https://example.org/a_b` now") == "Open a link now."
+    assert speakable('Run `pip install -e ".[test]"` first') == "Run pip install e test first."
+    assert speakable("It's in C:\\Users\\me\\AppData\\Local") == "It's in C drive slash, AppData slash Local."
+
+
+def test_addresses_are_not_times():
+    assert speakable("Connect to 10.0.0.1:22 at 9:30") == "Connect to 10.0.0.1:22 at 9 30."
+
+
+def test_abbreviations_do_not_end_sentences():
+    assert sentences(speakable("Ask Dr. Jones and Mr. Smith about U.S. policy. Then go.")) == [
+        "Ask Dr Jones and Mr Smith about US policy.",
+        "Then go.",
+    ]
+    assert sentences(speakable("Cats, dogs, etc. Then birds.")) == ["Cats, dogs, and so on.", "Then birds."]
+
+
+def test_tables_without_outer_bars_and_indented_code():
+    assert speakable("Model | Size\n--- | ---\nsmall.en | 466 MB") == "small.en, Size 466 megabytes."
+    out = speakable("Run this:\n\n    make build\n    make test\n\nThen wait.")
+    assert out == "Run this.\n\nThere's some code in the chat.\n\nThen wait."
+    assert speakable("- item\n\n    more about the item") == "item.\n\nmore about the item."
+
+
+def test_render_pauses_and_writes_an_ogg_voice_message(tmp_path, monkeypatch):
+    np = pytest.importorskip("numpy")
+    av = pytest.importorskip("av")
+    from wrong_number import speech
+
+    rate = 24000
+    said = []
+
+    def sentence_audio(self, sentence):
+        said.append(sentence)
+        return np.full(rate // 2, 0.5, dtype=np.float32), rate  # half a second of sound for each sentence
+
+    monkeypatch.setattr(Speaker, "_sentence_audio", sentence_audio)
+    s = Speaker("en_GB-jenny_dioco-medium")
+    s._voice = object()  # loaded
+    audio, got_rate = s._render("One. Two.\n\nThree.")
+    assert said == ["One.", "Two.", "Three."] and got_rate == rate
+    expected = 1.5 + speech.SENTENCE_PAUSE + speech.PARAGRAPH_PAUSE
+    assert abs(len(audio) / rate - expected) < 0.01
+    quiet = audio[rate // 2 : rate // 2 + int(speech.SENTENCE_PAUSE * rate)]
+    assert not quiet.any()
+
+    out = tmp_path / "reply.ogg"
+    seconds = s._run("One. Two.\n\nThree.", out)
+    assert abs(seconds - expected) < 0.01
+    with av.open(str(out)) as f:
+        assert f.format.name == "ogg" and f.streams.audio[0].codec_context.name == "opus"
+        decoded = sum(frame.samples for frame in f.decode(audio=0)) / 48000
+    assert abs(decoded - expected) < 0.1
+
+
+def test_etc_before_vs_and_done_with_a_tick():
+    assert speakable("Cats, etc. vs. dogs") == "Cats, and so on versus dogs."
+    assert speakable("All done ✅!") == "All done!"

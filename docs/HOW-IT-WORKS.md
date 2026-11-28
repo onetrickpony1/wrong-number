@@ -411,8 +411,10 @@ Files you send are downloaded into `files/<chat name>/` in the config folder (se
   (`🎤 ...`) and sent to Claude. If a question is waiting, the transcript answers it, so you can say "yes" or
   "no".
   The speech model loads on the first voice message and unloads after 10 quiet minutes.
-- **Spoken replies.** When a turn was started by a voice message, its reply is also read out with Piper
-  (`tts_voice`) and sent back as a voice message. Code blocks and links are left out of the spoken version.
+- **Spoken replies.** When a turn was started by a voice message, its reply is also read out with Kokoro or
+  Piper (`tts_voice`) and sent back as a voice message. `speakable()` makes each line, list item and heading a
+  sentence, says symbols, units, times and paths in words, and leaves code blocks, links and big tables to the
+  chat. The voice pauses after each sentence and longer after each paragraph.
 
 A download starts as soon as the file arrives and gives up after 10 minutes. Claude gets it in the chat's
 turn, so a photo and the text you type after it reach Claude in that order. `!stop` and answers to a waiting
