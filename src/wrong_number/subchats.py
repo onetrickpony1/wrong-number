@@ -137,6 +137,20 @@ class View:
         return all((i.sent if i.kind == "text" else not i.dirty) for i in self.items)
 
 
+def readable_report(text: str) -> str:
+    """A subagent's report without the frame some setups wrap it in (a `<tools-used-before-summary>` note and
+    a "[Subagent hand-back] ... The report follows:" paragraph, then the report indented), for reading on a
+    phone. Anything else is left as it is."""
+    text = re.sub(r"<tools-used-before-summary>.*?</tools-used-before-summary>\s*", "", text, flags=re.S)
+    m = re.search(r"^\[Subagent hand-back\][^\n]*?The report follows:[ \t]*\n", text, flags=re.M)
+    if m is None:
+        return text.strip()
+    body = text[m.end():].split("\n")
+    if all(not line.strip() or line.startswith("  ") for line in body):
+        body = [line[2:] for line in body]
+    return "\n".join(body).strip()
+
+
 def finished_line(agent: Subagent) -> str:
     tools = f"{agent.tools} tool{'s' if agent.tools != 1 else ''}"
     if agent.status == "completed":
@@ -256,7 +270,7 @@ class SubagentChats:
         view.close_steps()
         a = view.agent
         if a.result:
-            view.say(f"**Report**\n\n{a.result}", save_as="subagent-report.md")
+            view.say(f"**Report**\n\n{readable_report(a.result)}", save_as="subagent-report.md")
         view.say(finished_line(a))
 
     def parent_stopped(self, chat_room: str) -> None:

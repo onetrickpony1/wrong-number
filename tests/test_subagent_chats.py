@@ -275,3 +275,11 @@ def test_a_burst_of_subagents_is_paced(make_bridge, monkeypatch):
         assert min(gaps) >= 0.04
         await b.shutdown()
     run(go())
+
+
+def test_reports_lose_the_hand_back_frame():
+    framed = ("<tools-used-before-summary>Read</tools-used-before-summary>\n  \n"
+              "[Subagent hand-back] The text below is the final report. The report follows:\n"
+              "  The secret word is **pineapple**.\n  \n  - one\n")
+    assert subchats.readable_report(framed) == "The secret word is **pineapple**.\n\n- one"
+    assert subchats.readable_report("  plain report ") == "plain report"
