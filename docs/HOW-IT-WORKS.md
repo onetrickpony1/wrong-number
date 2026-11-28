@@ -77,6 +77,25 @@ it (a "reply" in your app) are read without the quote.
 
 Questions from Claude's AskUserQuestion tool go through the same route and come back as its answers.
 
+### Trust for a while
+
+`!trust 10m` (or `!trust 1h`, or `!trust 30` for minutes; `!trust` alone is 10 minutes, and 2 hours is the most)
+lets permission prompts in that chat through by themselves until the time runs out. Each one is still posted, as a
+notice that doesn't buzz, ending in **→ Allowed (trusted until 14:32)**, so there is a record of everything that
+ran. These are always asked as usual, trusted or not:
+
+- plans (ExitPlanMode) and Claude's questions (AskUserQuestion), which need your answer
+- any prompt that would show a ⚠ warning: running outside the sandbox, replacing every occurrence, or a path with
+  `..` or hidden characters in it
+- any request with hidden or direction-changing characters, or a command padded with blank lines or long runs of
+  spaces
+
+Trust is kept in memory only. It ends when its time runs out (with a short note in the chat), with `!trust off`,
+when the chat is closed, or when wrong-number restarts. A chat going to sleep keeps it, because the time limit is
+what you agreed to. The end is checked against the clock, so a computer that was asleep wakes with trust already
+over. A question that was already waiting when you sent `!trust` still needs your answer. `!status` and `!help`
+show how long trust has left. Like every command, only your account can set it.
+
 ## Sleeping chats
 
 A chat that has been quiet for `idle_minutes` has its `claude` process stopped. The session is on disk, so your
@@ -164,6 +183,30 @@ folders are readable only by you.
 `wrong-number send FILE` uploads a file and posts it into the chat: images, audio and video as their own message
 types, so they show inline, and anything else as a file.
 
+## Screenshots
+
+`!screen` in a chat, or `screen` in the lobby, takes a screenshot and posts it as an image. `!screen window` takes
+only the active window, where the tool can. On Linux the first of these that is installed is used, and the next
+if it fails: spectacle (KDE, Wayland and X11), grim (wlroots Wayland desktops such as Sway), gnome-screenshot,
+then scrot and ImageMagick's `import` (X11). macOS uses `screencapture`, and Windows PowerShell with
+System.Drawing (whole screen only on both). Each tool gets 20 seconds. If the bridge runs as a service that
+doesn't know the display, it uses the usual Wayland socket in `XDG_RUNTIME_DIR`, or `:0`.
+
+Screenshots are saved in `outgoing` in the files folder, readable only by you, with names the files clean-up knows,
+so they are deleted after `files_keep_days`. `screenshots = false` turns the command off.
+
+## Searching chats
+
+`find TEXT` in the lobby searches the Claude transcripts (`~/.claude/projects/...`) of every open and closed chat
+that has a session, and of every mirror chat. It looks at what you typed and at Claude's text replies, the same
+things a mirror chat shows: not tool output, subagents' own steps, Claude's internal notes or the summary of a
+shortened chat. Case doesn't matter, and the text needs at least 3 characters.
+
+The reply lists the newest 10 matches with the chat's name, the time and a few words either side, and says how
+many there are in all. Transcripts can be hundreds of megabytes, so they are read line by line in a background
+thread, newest file first. Each line is checked for the text as bytes before it is read as JSON, lines over 8 MB
+are skipped, and the search stops after 20 seconds, saying how many chats it didn't finish.
+
 ## Notifications
 
 `wrong-number run` listens on a random port on 127.0.0.1, protected by a random token stored in the private
@@ -188,4 +231,7 @@ is also sent to Claude as a message starting with `[notification]`.
 - `control.py`: the local control port and the run lock
 - `accounts.py`: following a Claude account switch
 - `mirror.py`: mirror chats of sessions started outside wrong-number
+- `trust.py`: `!trust`, permission prompts allowed by themselves for a while
+- `screenshot.py`: `!screen`, finding and running a screenshot tool
+- `search.py`: the lobby's `find`, searching every chat's transcript
 - `config.py`: settings and state files

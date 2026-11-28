@@ -7,6 +7,17 @@
   order so open chats don't share one, and Claude takes the chat's name inside it, so "typing" shows the chat's
   name instead of the bot's. Renaming a chat renames Claude in it too. Chats from before get theirs on the next
   start. `chat_pictures = false` turns this off.
+- **Trust a chat for a while.** `!trust 30m` (up to 2 hours, `!trust` alone is 10 minutes) lets permission prompts
+  in that chat through by themselves. Each one is still posted quietly, marked "→ Allowed (trusted until 14:32)",
+  so there is a record. Plans, Claude's questions and prompts with a ⚠ warning (such as running outside the
+  sandbox) are still asked. Trust ends by itself with a note, with `!trust off`, when the chat closes or when
+  wrong-number restarts, and `!status` shows how long it has left.
+- **Screenshots from your phone.** `!screen` in a chat, or `screen` in the lobby, sends a screenshot of the
+  computer's screen, and `!screen window` the active window. It uses spectacle, grim, gnome-screenshot, scrot or
+  import on Linux, `screencapture` on macOS and PowerShell on Windows. Screenshots are cleaned up with the other
+  files. `screenshots = false` turns it off.
+- **Search all your chats.** `find TEXT` in the lobby searches what you and Claude said in every chat (closed ones
+  too) and mirror chat, and shows the newest 10 matches with the chat, the time and the words around each.
 
 ### Fixes
 - **Mirror chats have the session's own name**, the one you gave it with `/rename` (or else the title Claude gave

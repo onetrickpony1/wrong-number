@@ -18,10 +18,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
-from . import render
+from . import render, screenshot, search
 from .activity import Activity
 from .config import Chat, Config, State, private_dir, write_new
 from .session import ClaudeSession, Decision, Handlers
+from .trust import Trust
 
 log = logging.getLogger(__name__)
 
@@ -32,6 +33,8 @@ LOBBY_HELP = """**wrong-number lobby.** Each chat with me is its own Claude sess
 - `list` shows your chats and what each is doing.
 - `usage` shows how much of your Claude limits is used.
 - `close NAME` ends a chat. Its session stays on disk, so `claude --resume` still finds it.
+- `find TEXT` searches what you and Claude said in all your chats, newest first.
+- `screen` sends a screenshot of this computer's screen. `screen window` sends the active window.
 - `help` shows this.
 
 You can also invite me to a new unencrypted room from your app: it becomes a new session."""
@@ -44,10 +47,13 @@ CHAT_HELP = """**Chat commands.**
 - `!usage` shows how much of your Claude limits is used.
 - `!restart` restarts Claude in this chat. The conversation carries on.
 - `!status` shows the folder, session ID and state.
+- `!trust 10m` allows permission prompts here by themselves for 10 minutes (up to 2 hours), posting each as a record. Plans, questions and prompts with a ⚠ warning are still asked. `!trust off` ends it.
+- `!screen` sends a screenshot of this computer's screen. `!screen window` sends the active window.
 - `!close` ends this chat.
 Anything else goes to Claude."""
 
-CHAT_COMMANDS = {"stop", "restart", "status", "close", "help", "agents", "agent", "model", "mode", "usage"}
+CHAT_COMMANDS = {"stop", "restart", "status", "close", "help", "agents", "agent", "model", "mode", "usage",
+                 "trust", "screen"}
 MODES = ("default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions")
 
 
@@ -230,6 +236,7 @@ class Bridge:
         self.usage: dict[str, Any] = {}
         self._start_lock = asyncio.Lock()
         self.answer_gap = ANSWER_GAP
+        self.trust = Trust(self)  # !trust, per chat, in memory only
 
     # entry points called by the transport
 
@@ -683,6 +690,7 @@ class Bridge:
                 await self._stop_session(live)
 
     async def shutdown(self) -> None:
+        self.trust.end_all()
         # All at once: one after another could outlast the service manager's stop timeout
         await asyncio.gather(*(self._stop_session(live, everything=True) for live in list(self.live.values())),
                              return_exceptions=True)
@@ -719,6 +727,11 @@ class Bridge:
             await self.t.send(self.state.lobby, self.usage_text(), notice=True)
         elif cmd in ("list", "ls", "chats"):
             await self.t.send(self.state.lobby, self._list_text(), notice=True)
+        elif cmd == "find":
+            await self.t.send(self.state.lobby, await search.find(self, text.split(None, 1)[1] if len(words) > 1 else ""),
+                              notice=True)
+        elif cmd == "screen":
+            await screenshot.post(self, self.state.lobby, args)
         elif cmd == "close" and args:
             chat = self.state.find(" ".join(args))
             if not chat:
@@ -853,7 +866,9 @@ class Bridge:
         elif cmd == "status":
             s = live.session
             sid = (s.session_id if s else live.chat.session_id) or "not started yet"
-            await self.t.send(room, f"`{live.chat.cwd}`, session `{sid}`, {self._status(live)}.", notice=True)
+            trusted = self.trust.status(room)
+            await self.t.send(room, f"`{live.chat.cwd}`, session `{sid}`, {self._status(live)}."
+                              + (f"\n{trusted}" if trusted else ""), notice=True)
         elif cmd == "close":
             await self._close(live.chat, leave=True, tell_lobby=True)
         elif cmd == "agents":
@@ -900,8 +915,13 @@ class Bridge:
             await self.t.send(room, f"Permission mode is now `{mode}` for this chat.", notice=True)
         elif cmd == "usage":
             await self.t.send(room, self.usage_text(), notice=True)
+        elif cmd == "trust":
+            await self.trust.command(live, args)
+        elif cmd == "screen":
+            await screenshot.post(self, room, args)
         else:
-            await self.t.send(room, CHAT_HELP, notice=True)
+            trusted = self.trust.status(room)
+            await self.t.send(room, CHAT_HELP + (f"\n\n{trusted}" if trusted else ""), notice=True)
 
     async def _send_long(self, live: Live, head: str, body: str, filename: str) -> None:
         """Send a heading and text. Long text goes as a file, with the start shown."""
@@ -1179,6 +1199,8 @@ class Bridge:
             return Decision(True, updated_input={**tool_input, "answers": answers})
         if live.always and name != "ExitPlanMode":
             return Decision(True)
+        if self.trust.allows(live.chat.room_id, name, tool_input):
+            return await self.trust.record(live, name, tool_input)
         diff = None
         stem = render.plain(Path(str(tool_input.get("file_path") or "change")).name, 60).replace("\\", "")
         if name in ("Edit", "Write", "MultiEdit"):
@@ -1381,6 +1403,7 @@ class Bridge:
 
     async def _close(self, chat: Chat, *, leave: bool, tell_lobby: bool) -> None:
         chat.closed = True
+        self.trust.end(chat.room_id)
         feed = self.feeds.pop(chat.room_id, None)
         if feed is not None:
             feed.changed.set()  # a terminal following it sees the close at once
