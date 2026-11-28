@@ -80,3 +80,14 @@ def test_kokoro_voices_use_kokoro_or_fall_back_to_piper(monkeypatch):
     monkeypatch.setattr(speech, "_kokoro_installed", lambda: False)
     s = Speaker("bf_alice")
     assert s.engine == "piper" and s.voice_name == speech.FALLBACK_VOICE
+
+
+def test_slashes_in_counts_dates_rates_and_na():
+    assert speakable("5/10 tests pass") == "5 out of 10 tests pass."
+    assert speakable("Due 28/11/2026, or 11/28/2026") == "Due 28 November 2026, or 28 November 2026."
+    assert speakable("Open 24/7") == "Open 24 7."
+    assert speakable("Owner: N/A") == "Owner: not applicable."
+    assert speakable("It copies 50 MB/s at 100 km/h, 300 requests/s") == (
+        "It copies 50 megabytes per second at 100 kilometres per hour, 300 requests per second."
+    )
+    assert speakable("Windows/macOS/Linux") == "Windows or macOS or Linux."

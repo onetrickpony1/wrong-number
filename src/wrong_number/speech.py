@@ -86,6 +86,32 @@ def _say_code(code: str) -> str:
     return re.sub(r"[_]+", " ", code)
 
 
+_MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+           "November", "December"]
+_PER = {"s": "second", "sec": "second", "ms": "millisecond", "min": "minute", "h": "hour", "hr": "hour",
+        "day": "day", "d": "day", "week": "week", "month": "month", "year": "year", "yr": "year"}
+_PER_UNIT = re.compile(r"/(" + "|".join(sorted(map(re.escape, _PER), key=len, reverse=True)) + r")\b")
+
+
+def _say_date(m: re.Match) -> str:
+    """28/11/2026 as 28 November 2026; month first only when the day can't be first."""
+    a, b, year = int(m.group(1)), int(m.group(2)), m.group(3)
+    day, month = (a, b) if b <= 12 else (b, a)
+    if not (1 <= month <= 12 and 1 <= day <= 31):
+        return m.group(0).replace("/", " ")
+    return f"{day} {_MONTHS[month - 1]} {year}"
+
+
+def _say_slashes(t: str) -> str:
+    """A slash is "or" between words, but a date, a count, a rate or N/A between other things."""
+    t = re.sub(r"\bN/A\b", "not applicable", t, flags=re.IGNORECASE)
+    t = re.sub(r"\b24/7\b", "24 7", t)
+    t = re.sub(r"\b(\d{1,2})/(\d{1,2})/(\d{4}|\d{2})\b", _say_date, t)
+    t = re.sub(r"\b(\d+)/(\d+)\b", r"\1 out of \2", t)
+    t = _PER_UNIT.sub(lambda m: f" per {_PER[m.group(1)]}", t)
+    return re.sub(r"(?<=[A-Za-z])/(?=[A-Za-z])", " or ", t)
+
+
 def _say_unit(m: re.Match) -> str:
     word = _UNITS[m.group(2)]
     if m.group(1) == "1" and not re.search(r"[\d.,]$", m.string[: m.start(1)]) and word.endswith("s"):
@@ -118,7 +144,7 @@ def _say_line(t: str) -> str:
     t = re.sub(r"\b([01]?\d|2[0-3]):([0-5]\d)\b", _say_time, t)
     t = re.sub(r"#(\d+)", r"number \1", t)
     t = _UNIT.sub(_say_unit, t)
-    t = re.sub(r"(?<=\w)/(?=\w)", " or ", t)
+    t = _say_slashes(t)
     for symbol, words in _SYMBOLS.items():
         t = t.replace(symbol, words)
     t = re.sub(r"[*_|<>#\\^{}\[\]]", " ", t)
