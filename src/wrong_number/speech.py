@@ -30,7 +30,7 @@ PARAGRAPH_PAUSE = 0.8  # and after each paragraph
 PIPER_LENGTH_SCALE = 1.1  # Piper reads at about 165 words a minute by itself, too fast to follow
 KOKORO_SPEED = 1.1  # about 150 words a minute, sentence by sentence
 _KOKORO_VOICE = re.compile(r"[a-z][fm]_[a-z]+")
-_KOKORO_LANGUAGES = {"a": "en-us", "b": "en-gb", "e": "es", "f": "fr-fr", "h": "hi", "i": "it", "p": "pt-br"}
+_KOKORO_LANGUAGES = {"a": "en-us", "b": "en-gb"}  # replies are cleaned for English, so English voices only
 
 # Words a voice reads badly, or not at all, and what to say instead
 _SAYINGS = [  # pattern, words, and whether the case matters
@@ -287,6 +287,9 @@ class Speaker:
     @property
     def engine(self) -> str:
         if _KOKORO_VOICE.fullmatch(self.voice_name):
+            if self.voice_name[0] not in _KOKORO_LANGUAGES:
+                log.warning("voice %s isn't an English Kokoro voice, using %s instead", self.voice_name, DEFAULT_VOICE)
+                self.voice_name = DEFAULT_VOICE
             if _kokoro_installed():
                 return "kokoro"
             log.warning("voice %s needs kokoro-onnx, using %s instead", self.voice_name, FALLBACK_VOICE)
@@ -294,6 +297,18 @@ class Speaker:
         return "piper"
 
     def _load(self):
+        """Load the voice, or the default one if that voice doesn't exist (a typo in the settings)."""
+        while True:
+            try:
+                return self._load_voice()
+            except Exception as e:
+                if not _missing(e) or self.voice_name == FALLBACK_VOICE:
+                    raise
+                instead = DEFAULT_VOICE if self.engine == "kokoro" and self.voice_name != DEFAULT_VOICE else FALLBACK_VOICE
+                log.warning("there is no voice %s, using %s instead", self.voice_name, instead)
+                self.voice_name = instead
+
+    def _load_voice(self):
         from huggingface_hub import hf_hub_download
 
         log.info("loading voice %s (downloaded on first use)", self.voice_name)
@@ -301,9 +316,12 @@ class Speaker:
             import numpy as np
             from kokoro_onnx import Kokoro
 
-            # Pinned to the model repository as it was checked for this release
-            model = hf_hub_download(KOKORO_REPO, KOKORO_MODEL, revision=KOKORO_REVISION)
+            for name in ("phonemizer", "kokoro_onnx"):  # they warn about every word they find odd
+                logging.getLogger(name).setLevel(logging.ERROR)
+            # Pinned to the model repository as it was checked for this release. The voice comes first, so a
+            # voice that doesn't exist fails before the big download.
             path = hf_hub_download(KOKORO_REPO, f"voices/{self.voice_name}.bin", revision=KOKORO_REVISION)
+            model = hf_hub_download(KOKORO_REPO, KOKORO_MODEL, revision=KOKORO_REVISION)
             style = np.fromfile(path, dtype=np.float32).reshape(-1, 1, 256)
             # kokoro-onnx wants a file with all its voices; one voice in memory is enough
             with tempfile.TemporaryDirectory() as tmp:
@@ -315,7 +333,10 @@ class Speaker:
             return kokoro
         from piper import PiperVoice
 
-        lang_region, speaker, quality = self.voice_name.split("-", 2)
+        try:
+            lang_region, speaker, quality = self.voice_name.split("-", 2)
+        except ValueError:
+            raise LookupError(f"not a Piper voice name: {self.voice_name}") from None
         lang = lang_region.split("_")[0]
         base = f"{lang}/{lang_region}/{speaker}/{quality}/{self.voice_name}.onnx"
         model = hf_hub_download("rhasspy/piper-voices", base, revision=PIPER_VOICES_REVISION)
@@ -327,7 +348,7 @@ class Speaker:
         import numpy as np
 
         if self.engine == "kokoro":
-            lang = _KOKORO_LANGUAGES.get(self.voice_name[0], "en-us")
+            lang = _KOKORO_LANGUAGES[self.voice_name[0]]
             try:
                 audio, rate = self._voice.create(sentence, voice=self.voice_name, speed=KOKORO_SPEED, lang=lang)
             except ValueError:  # nothing in it to say, such as a lone symbol
@@ -406,6 +427,12 @@ class Speaker:
         if self._voice is not None and not self._lock.locked() and idle:
             log.info("unloading voice after %d idle minutes", self.idle_seconds // 60)
             self._voice = None
+
+
+def _missing(e: Exception) -> bool:
+    """Whether loading failed because the voice doesn't exist, not because the network is down."""
+    # The download says so with a 404: EntryNotFoundError in older huggingface_hub, RemoteEntryNotFoundError now
+    return isinstance(e, LookupError) or type(e).__name__ in ("EntryNotFoundError", "RemoteEntryNotFoundError")
 
 
 def _kokoro_installed() -> bool:

@@ -120,3 +120,53 @@ def test_signs_are_said_before_emoji_are_dropped():
     assert speakable("Use it if x > 5 and y < 3, or a != b, a == b") == (
         "Use it if x more than 5 and y less than 3, or a is not b, a equals b."
     )
+
+
+class RemoteEntryNotFoundError(Exception):
+    """Named like huggingface_hub's 404 for a file that isn't there."""
+
+
+def test_a_voice_that_does_not_exist_falls_back_once(monkeypatch, caplog):
+    from wrong_number import speech
+
+    monkeypatch.setattr(speech, "_kokoro_installed", lambda: True)
+    tried = []
+
+    def load(self):
+        tried.append(self.voice_name)
+        if self.voice_name in ("bf_nobody", "en_GB-nobody-medium"):
+            raise RemoteEntryNotFoundError(self.voice_name)
+        return "voice"
+
+    monkeypatch.setattr(Speaker, "_load_voice", load)
+    s = Speaker("bf_nobody")
+    assert s._load() == "voice" and s.voice_name == "bf_alice" and tried == ["bf_nobody", "bf_alice"]
+    assert "there is no voice bf_nobody" in caplog.text
+    s = Speaker("en_GB-nobody-medium")
+    assert s._load() == "voice" and s.voice_name == speech.FALLBACK_VOICE
+
+
+def test_a_network_error_is_not_taken_for_a_missing_voice(monkeypatch):
+    from wrong_number import speech
+
+    def load(self):
+        raise OSError("network down")
+
+    monkeypatch.setattr(Speaker, "_load_voice", load)
+    s = Speaker("en_GB-jenny_dioco-medium")
+    try:
+        s._load()
+    except OSError:
+        pass
+    else:
+        raise AssertionError("expected the network error")
+    assert s.voice_name == speech.FALLBACK_VOICE
+
+
+def test_non_english_kokoro_voices_use_the_default(monkeypatch, caplog):
+    from wrong_number import speech
+
+    monkeypatch.setattr(speech, "_kokoro_installed", lambda: True)
+    s = Speaker("jf_alpha")
+    assert s.engine == "kokoro" and s.voice_name == "bf_alice"
+    assert "isn't an English Kokoro voice" in caplog.text
