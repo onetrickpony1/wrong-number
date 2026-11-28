@@ -127,11 +127,14 @@ def _home() -> str:
 
 
 def holds_home(cwd: str) -> bool:
-    """True when the chat's folder is your home folder, `/`, or another folder that holds your home
-    folder: there "inside the chat's folder" covers nearly everything, so every file change is asked."""
+    """True when the chat's folder is your home folder, `/` (or a drive's root), or another folder that holds
+    your home folder: there "inside the chat's folder" covers nearly everything, so every file change is asked."""
     if not cwd:
         return True
-    return _inside(_home(), os.path.realpath(os.path.expanduser(cwd)))
+    folder = os.path.realpath(os.path.expanduser(cwd))
+    if os.path.dirname(folder) == folder:
+        return True  # `/`, or the root of any drive on Windows (which need not be the drive your home is on)
+    return _inside(_home(), folder)
 
 
 def _own_places() -> list[str]:
@@ -282,8 +285,11 @@ class Trust:
                 "commands that mention wrong-number, Claude's settings or sudo. Other commands are let through, "
                 "and a command can change anything on this computer that you can. `!trust off` ends it.")
         if holds_home(live.chat.cwd):
-            if _fold(os.path.realpath(os.path.expanduser(live.chat.cwd or "~"))) == _fold(_home()):
+            folder = os.path.realpath(os.path.expanduser(live.chat.cwd or "~"))
+            if _fold(folder) == _fold(_home()):
                 text += "\n\nThis chat works in your home folder, so file changes are still asked."
+            elif not _inside(_home(), folder):
+                text += "\n\nThis chat works in the top folder of a drive, so file changes are still asked."
             else:
                 text += "\n\nThis chat works in a folder that holds your home folder, so file changes are still asked."
         if capped:
