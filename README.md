@@ -33,6 +33,11 @@ Claude:             Fixed: the handler was attached twice. Tests pass. Want me t
   are still asked.
 - **One progress message per turn.** Claude's steps show in a single message that updates as it works, and it
   doesn't buzz your phone. Replies and questions do.
+- **You decide what buzzes.** `!mute` stops a chat's replies buzzing your phone (questions still do), and
+  `!mute all` silences it completely. `quiet 23-08` in the lobby keeps every chat quiet at night. With
+  `buzz_after_seconds` set, only turns that took a while buzz, once, when they finish.
+- **Everything at a glance.** `status` in the lobby shows every chat in one message: what each is doing, for how
+  long, its model and mode, and whether it is muted.
 - **See the subagents.** Subagents Claude starts show in the progress message with what each is doing. `!agents`
   lists them and `!agent N` shows what one reported.
 - **Spoken replies.** Send a voice message and the answer comes back as a voice message too, made on your
@@ -50,7 +55,9 @@ Claude:             Fixed: the handler was attached twice. Tests pass. Want me t
 - **Terminal and phone together.** `wrong-number open` starts a chat you can type into from the terminal and from
   your phone at once.
 - **See your other sessions.** Claude sessions you start on the computer yourself, in a terminal or with Remote
-  Control, each get a read-only chat that follows what they do. `!take` carries one on in the chat.
+  Control, each get a read-only chat that follows what they do. When one stops at a permission prompt or a
+  question, its chat buzzes you, with a link that opens the session in the Claude app if Remote Control is on.
+  `!take` carries one on in the chat.
 - **Easy to tell apart.** Each chat gets its own picture, one of 30 animals handed out in turn, and Claude
   takes the chat's name in it, so "typing" shows which chat is busy.
 - **Follows your Claude account.** Sign Claude Code in to another account and open chats move to it, each when it
@@ -102,6 +109,8 @@ In the lobby:
 | `list` | shows your chats and what each is doing |
 | `find TEXT` | searches what you and Claude said in all chats, newest first |
 | `screen`, `screen window` | sends a screenshot of the whole screen, or of the active window |
+| `status` | every chat and mirror chat in one message: state, current step, time, model, mode, muted |
+| `quiet 23-08`, `quiet off` | nothing buzzes your phone during those hours (the computer's clock), questions included |
 | `close NAME` | ends a chat; its session stays on disk |
 
 In a terminal on the computer:
@@ -113,7 +122,7 @@ wrong-number open --chat NAME  # join an open chat from the terminal
 
 Type in either place: both see everything, and questions can be answered from either. Claude sessions you start
 with plain `claude` (in a terminal or with Remote Control) get a read-only "🖥" chat each; send `!take` there
-to carry one on as a normal chat.
+to carry one on as a normal chat, or `!link` for the Remote Control link that opens it in the Claude app.
 
 In a chat:
 
@@ -123,6 +132,7 @@ In a chat:
 | `!agents`, `!agent N` | lists subagents, shows what one reported |
 | `!model NAME`, `!mode NAME` | switches model or permission mode for this chat |
 | `!usage` | shows how much of your Claude limits is used |
+| `!mute`, `!mute all`, `!unmute` | replies stop buzzing (questions still do), nothing buzzes, back to normal |
 | `!restart` | restarts Claude with the conversation intact |
 | `!trust 10m`, `!trust off` | allows permission prompts here by themselves for a while (up to 2 hours), each posted as a record |
 | `!screen`, `!screen window` | sends a screenshot of the whole screen, or of the active window |

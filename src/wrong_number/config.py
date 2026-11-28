@@ -73,6 +73,7 @@ class Config:
     tts_voice: str = "en_GB-jenny_dioco-medium"
     announce_online: bool = True
     screenshots: bool = True
+    buzz_after_seconds: int = 0  # 0: every reply buzzes; more: only turns that took this long
     extra: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -191,6 +192,7 @@ class Chat:
     mode: str = ""
     fork: bool = False  # the next start copies session_id into a new conversation (--fork-session)
     picture: int = 0  # which of the chat pictures this chat has (0: none yet)
+    mute: str = ""  # "": replies and questions buzz, "replies": only questions do, "all": nothing does
 
 
 @dataclass
@@ -207,6 +209,10 @@ class Mirror:
     taken: bool = False  # carried on in a wrong-number chat (!take): not followed any more
     picture: int = 0
     title_kind: str = ""  # where the name came from: "custom" (/rename), "ai" (Claude's own) or "" (the session list)
+    mute: str = ""  # as Chat.mute
+    remote_id: str = ""  # the Remote Control session (bridgeSessionId), when it is on
+    waiting_event: str = ""  # the "waiting for you" message still up, if any
+    waiting_key: str = ""  # which wait it was posted for, so one wait is posted once
 
 
 class State:
@@ -224,6 +230,7 @@ class State:
         self.picture_next: int = 0
         self.lobby_look: int = 0  # which version of the lobby's name and picture it has
         self.picture_urls: dict[str, str] = {}  # picture file name -> its mxc:// address once uploaded
+        self.quiet: str = ""  # quiet hours, "HH:MM-HH:MM" on the computer's clock ("": none)
         self._extra: dict[str, Any] = {}
         if self.path.exists():
             self._load()
@@ -237,6 +244,8 @@ class State:
         self.picture_order = [n for n in data.pop("picture_order", []) if isinstance(n, int)]
         self.picture_next = int(data.pop("picture_next", 0) or 0)
         self.lobby_look = int(data.pop("lobby_look", 0) or 0)
+        quiet = data.pop("quiet", "")
+        self.quiet = quiet if isinstance(quiet, str) else ""
         urls = data.pop("picture_urls", {})
         self.picture_urls = {str(k): str(v) for k, v in urls.items()} if isinstance(urls, dict) else {}
         for raw in data.pop("mirrors", []):
@@ -261,6 +270,7 @@ class State:
             picture_next=self.picture_next,
             lobby_look=self.lobby_look,
             picture_urls=self.picture_urls,
+            quiet=self.quiet,
             chats=[vars(c) for c in self.chats.values()],
             mirrors=[vars(m) for m in self.mirrors.values()],
         )

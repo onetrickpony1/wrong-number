@@ -22,6 +22,15 @@
   off your chat list: the bot removes you from the room, so Element files it with your old chats. Turn this off
   with `archive_closed = false`.
 - **The lobby is called Lobby** and has its own picture, a front-desk bell, so it isn't mistaken for a chat.
+- **Mirror chats tell you when a session waits for you.** When a Claude session on the computer stops at a
+  permission prompt or a question, its mirror chat gets one message that buzzes, once per wait, and it is marked
+  when the wait is over. With Remote Control on, it links to the session in the Claude app (`!link` shows it any
+  time), so you can answer from your phone; with it off, the chat says so and offers `!take`.
+- **You decide what buzzes.** `!mute` in a chat stops Claude's replies buzzing your phone while questions still
+  do, `!mute all` silences the chat, and `!unmute` undoes it. `quiet 23-08` in the lobby keeps every chat quiet
+  during those hours, questions included. `buzz_after_seconds` makes only long turns buzz, once, when they end.
+- **`status` in the lobby** shows every chat and mirror chat in one message: what each is doing, the current
+  step and how long the turn has run, model, mode, and whether it is muted, with quiet hours at the top.
 
 ### Fixes
 - **Mirror chats have the session's own name**, the one you gave it with `/rename` (or else the title Claude gave

@@ -35,8 +35,10 @@ restart wrong-number.
 | `chat_pictures` | `true` | give each chat its own picture and Claude the chat's name in it, so "typing" shows which chat it is |
 | `screenshots` | `true` | let `!screen` (and `screen` in the lobby) send a screenshot of this computer's screen. `false` turns it off |
 | `mirror_sessions` | `true` | give every Claude session started outside wrong-number on this computer a read-only chat (see SETUP.md) |
+| `buzz_after_seconds` | `0` | `0`: every reply from Claude buzzes your phone. Above `0`: replies arrive quietly, and a turn that took at least this many seconds ends with one short message that buzzes. Questions always buzz (unless muted or in quiet hours) |
 
 `!model` and `!mode` settings are kept per chat in `state.json`, and win over `model` and `permission_mode`.
+So are `!mute` and `!mute all`, and the lobby's quiet hours (`quiet 23-08`).
 
 Your normal Claude Code settings still apply on top: permission rules in `~/.claude/settings.json` decide what is
 allowed without asking, exactly as in a terminal.
