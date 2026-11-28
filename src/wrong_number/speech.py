@@ -33,23 +33,23 @@ _KOKORO_VOICE = re.compile(r"[a-z][fm]_[a-z]+")
 _KOKORO_LANGUAGES = {"a": "en-us", "b": "en-gb", "e": "es", "f": "fr-fr", "h": "hi", "i": "it", "p": "pt-br"}
 
 # Words a voice reads badly, or not at all, and what to say instead
-_SAYINGS = [
-    (r"\be\.\s?g\.(?=\W|$)", "for example"),
-    (r"\bi\.\s?e\.(?=\W|$)", "that is"),
-    (r"\betc\.(?=\W|$)", "and so on"),
-    (r"\bvs\.?(?=\s)", "versus"),
-    (r"\band/or\b", "and or"),
-    (r"\bw/o\b", "without"),
-    (r"\bw/(?=\s)", "with"),
-    (r"\bOK\b", "okay"),
-    (r"\bPR\b", "pull request"),
-    (r"\bPRs\b", "pull requests"),
+_SAYINGS = [  # pattern, words, and whether the case matters
+    (r"\be\.\s?g\.(?=\W|$)", "for example", False),
+    (r"\bi\.\s?e\.(?=\W|$)", "that is", False),
+    (r"\betc\.(?=\W|$)", "and so on", False),
+    (r"\bvs\.?(?=\s)", "versus", True),  # not VS Code
+    (r"\band/or\b", "and or", False),
+    (r"\bw/o\b", "without", False),
+    (r"\bw/(?=\s)", "with", False),
+    (r"\bOK\b", "okay", True),
+    (r"\bPR\b", "pull request", True),
+    (r"\bPRs\b", "pull requests", True),
 ]
 _SYMBOLS = {
     "→": " to ", "⇒": " to ", "->": " to ", "=>": " to ", "←": " from ", "<-": " from ",
     "↔": " and ", "≈": " about ", "~": " about ", "≥": " at least ", ">=": " at least ",
     "≤": " at most ", "<=": " at most ", "≠": " is not ", "×": " times ", "&": " and ",
-    "+": " plus ", "=": " equals ", "…": ".", "—": ", ", "–": " to ", "%": " percent", "°C": " degrees",
+    "+": " plus ", "=": " equals ", "…": ".", "—": ", ", "–": ", ", "%": " percent", "°C": " degrees",
 }
 _UNITS = {
     "KB": "kilobytes", "MB": "megabytes", "GB": "gigabytes", "TB": "terabytes",
@@ -139,12 +139,13 @@ def _say_line(t: str) -> str:
     t = _PATH.sub(lambda m: _say_code(m.group(0)), t)
     # Emoji and other pictures say nothing useful, or their long names, but they often end a phrase
     t = "".join(", " if unicodedata.category(c) in ("So", "Cs", "Co") else c for c in t if c not in "\ufe0f\u200d")
-    for pattern, words in _SAYINGS:
-        t = re.sub(pattern, words, t, flags=re.IGNORECASE if pattern.islower() else 0)
+    for pattern, words, case in _SAYINGS:
+        t = re.sub(pattern, words, t, flags=0 if case else re.IGNORECASE)
     t = re.sub(r"\b([01]?\d|2[0-3]):([0-5]\d)\b", _say_time, t)
     t = re.sub(r"#(\d+)", r"number \1", t)
     t = _UNIT.sub(_say_unit, t)
     t = _say_slashes(t)
+    t = re.sub(r"(?<=\d)–(?=\d)", " to ", t)  # 10–20; a spaced dash is a pause, below
     for symbol, words in _SYMBOLS.items():
         t = t.replace(symbol, words)
     t = re.sub(r"[*_|<>#\\^{}\[\]]", " ", t)

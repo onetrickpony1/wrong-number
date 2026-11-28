@@ -91,3 +91,13 @@ def test_slashes_in_counts_dates_rates_and_na():
         "It copies 50 megabytes per second at 100 kilometres per hour, 300 requests per second."
     )
     assert speakable("Windows/macOS/Linux") == "Windows or macOS or Linux."
+
+
+def test_dashes_between_numbers_are_to_and_spaced_ones_a_pause():
+    assert speakable("Pages 10–20") == "Pages 10 to 20."
+    assert speakable("It works – mostly") == "It works, mostly."
+
+
+def test_vs_is_versus_only_in_lower_case():
+    assert speakable("Tabs vs spaces in VS Code") == "Tabs versus spaces in VS Code."
+    assert speakable("E.g. this") == "for example this."
