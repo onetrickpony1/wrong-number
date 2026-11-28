@@ -74,8 +74,8 @@ def read_new(path: Path, offset: int) -> tuple[list[dict[str, Any]], int]:
 
 def shown(event: dict[str, Any]) -> list[tuple[str, str]]:
     """What a transcript event shows in the chat: ("text" | "you" | "step", text)."""
-    if event.get("isSidechain") or event.get("isMeta"):
-        return []  # subagents' own steps, and internal notes
+    if any(event.get(k) for k in ("isSidechain", "isMeta", "isCompactSummary", "isVisibleInTranscriptOnly")):
+        return []  # subagents' own steps, internal notes, and the summary written when a long chat is shortened
     kind = event.get("type")
     message = event.get("message") if isinstance(event.get("message"), dict) else {}
     content = message.get("content")

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixes
+- **Mirror chats no longer post the summary Claude writes when a long session is shortened.** It showed up as
+  a long message from "You, on the computer".
+
 ## 0.1.1 - 2026-11-28
 
 ### Features

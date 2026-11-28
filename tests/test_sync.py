@@ -185,6 +185,9 @@ def test_own_sessions_are_not_mirrored(make_bridge, tmp_path):
 def test_command_echoes_and_notes_are_not_shown():
     assert shown({"type": "user", "message": {"content": "<command-name>/clear</command-name>"}}) == []
     assert shown({"type": "user", "isMeta": True, "message": {"content": "note"}}) == []
+    summary = {"type": "user", "isCompactSummary": True, "isVisibleInTranscriptOnly": True,
+               "message": {"content": "This session is being continued from a previous conversation"}}
+    assert shown(summary) == []
 
 
 # chats used from a terminal
