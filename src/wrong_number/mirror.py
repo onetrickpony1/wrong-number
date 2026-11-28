@@ -22,7 +22,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import render
+from . import registry, render
 from .config import Chat, Mirror
 from .render import tool_summary
 
@@ -134,10 +134,13 @@ def shown(event: dict[str, Any]) -> list[tuple[str, str]]:
 
 
 class Mirrors:
-    def __init__(self, bridge: "Bridge", command: list[str], projects: Path | None = None):
+    def __init__(self, bridge: "Bridge", command: list[str], projects: Path | None = None,
+                 sessions: Path | None = None):
         self.bridge = bridge
         self.command = command
         self.projects = projects or Path.home() / ".claude" / "projects"
+        self.sessions = sessions or registry.sessions_dir()  # Claude Code's <pid>.json files
+        self.status: dict[str, dict[str, str]] = {}  # each session's last status and waitingFor, for `status`
         self._steps: dict[str, list[str]] = {}
         self._titled: set[str] = set()  # sessions whose name was checked since the start
         self._seen: set[str] = set()
@@ -205,6 +208,7 @@ class Mirrors:
             before = mirror.offset
             await self._follow(mirror)
             changed = changed or mirror.offset != before  # saved, so nothing is posted twice after a restart
+            changed = await self._check_waiting(mirror, s) or changed
         now = time.time()
         for sid, mirror in list(self.state.mirrors.items()):
             if sid in running:
@@ -216,6 +220,8 @@ class Mirrors:
             if not mirror.ended_at:
                 await self._follow(mirror)
                 await self._flush(mirror)
+                await self._end_wait(mirror)
+                self.status.pop(sid, None)
                 mirror.ended_at = now
                 changed = True
                 await self._say(mirror, "■ This session stopped on the computer. Send `!take` to carry on the "
@@ -238,14 +244,16 @@ class Mirrors:
             log.exception("creating a mirror chat failed")
             return None
         offset = path.stat().st_size if path else 0  # from now on, not the whole history
+        entry = await asyncio.to_thread(registry.read, self.sessions, s.get("pid"), sid)
         mirror = Mirror(session_id=sid, room_id=room, name=name, cwd=cwd, transcript=str(path or ""), offset=offset,
-                        title_kind=title[0] if title else "")
+                        title_kind=title[0] if title else "", remote_id=registry.remote_id(entry))
         self._titled.add(sid)
         self.state.mirrors[sid] = mirror
         await self.bridge.dress(room, name, mirror)
         await self._say(mirror, f"Following **{render.plain(name, 80)}**, a Claude session running on your computer "
                         f"({s.get('kind') or 'session'}, in `{cwd}`). What it says and does shows here from now on. "
-                        "This chat is read-only: send `!take` to carry the conversation on here.")
+                        "This chat is read-only: send `!take` to carry the conversation on here. "
+                        "When it waits for you, I'll say so here.\n\n" + self._remote_text(mirror))
         return mirror
 
     async def _follow(self, mirror: Mirror) -> None:
@@ -317,6 +325,64 @@ class Mirrors:
         except Exception:
             log.debug("leaving a mirror chat failed", exc_info=True)
 
+    # waiting for you, and Remote Control
+
+    def _remote_text(self, mirror: Mirror) -> str:
+        link = registry.remote_link(mirror.remote_id)
+        if link:
+            return (f"📱 Remote Control is on for this session: {link} opens it in the Claude app, where you can "
+                    "type to it and answer its questions.")
+        return ("Remote Control is off for this session, so its questions can only be answered on the computer. "
+                "`!take` carries the conversation on in a chat here instead (as a copy while it still runs).")
+
+    async def _check_waiting(self, mirror: Mirror, s: dict[str, Any]) -> bool:
+        """Say once when the session starts waiting for you. Returns True when the mirror changed."""
+        entry = await asyncio.to_thread(registry.read, self.sessions, s.get("pid"), mirror.session_id)
+        # `claude agents --json` has status and waitingFor too, read just now: it wins over the file
+        info = {"status": s.get("status", entry.get("status")),
+                "waitingFor": s.get("waitingFor", entry.get("waitingFor") if "status" not in s else None)}
+        why = registry.waiting_for(info)
+        self.status[mirror.session_id] = {"status": str(info["status"] or ""), "waitingFor": why or ""}
+        changed = False
+        rid = registry.remote_id(entry) if entry else mirror.remote_id  # no file: keep what we knew
+        if rid != mirror.remote_id:
+            mirror.remote_id = rid
+            changed = True
+            if rid:
+                await self._say(mirror, self._remote_text(mirror))
+        if why is None:
+            return await self._end_wait(mirror) or changed
+        wait = f"{entry.get('statusUpdatedAt', '')}|{why}"
+        if mirror.waiting_key == wait:
+            return changed  # the same wait: said already (or the message couldn't be sent; no retry every poll)
+        await self._end_wait(mirror)
+        what = registry.describe_wait(why)
+        text = "⏳ **Waiting for you on the computer**" + (f": {render.plain(what, 120)}" if what else "")
+        link = registry.remote_link(mirror.remote_id)
+        text += (f"\nAnswer it in the Claude app: {link}" if link
+                 else "\nRemote Control is off, so answer it on the computer.")
+        buzz = self.bridge.buzzes(mirror, "question")
+        try:
+            mirror.waiting_event = await self.bridge.t.send(mirror.room_id, text, notice=not buzz) or ""
+        except Exception:
+            log.debug("posting a waiting alert failed", exc_info=True)
+            mirror.waiting_event = ""
+        mirror.waiting_key = wait
+        return True
+
+    async def _end_wait(self, mirror: Mirror) -> bool:
+        """The wait is over: the alert is edited to say so, which never buzzes."""
+        if not mirror.waiting_event and not mirror.waiting_key:
+            return False
+        event, mirror.waiting_event, mirror.waiting_key = mirror.waiting_event, "", ""
+        if event:
+            try:
+                await self.bridge.t.edit(mirror.room_id, event, "⏳ Waited for you on the computer.\n"
+                                         "**→ No longer waiting.**", notice=True)
+            except Exception:
+                log.debug("marking a waiting alert failed", exc_info=True)
+        return True
+
     # the owner typing in a mirror chat
 
     async def on_message(self, room_id: str, text: str) -> bool:
@@ -325,14 +391,21 @@ class Mirrors:
         if mirror is None:
             return False
         word = text.strip().casefold()
+        parts = word[1:].split() if word.startswith("!") else []
         if word == "!take":
             await self.take(mirror)
+        elif word == "!link":
+            await self._say(mirror, self._remote_text(mirror))
+        elif parts and parts[0] in ("mute", "unmute"):
+            # Only the "waiting for you" alerts ever buzz here, so `!mute` silences them as `!mute all` does
+            await self._say(mirror, self.bridge.set_mute(mirror, ["all"], unmute=parts[0] == "unmute"))
         elif word == "!close":
             await self._remove(mirror, "Closed. The session itself carries on on the computer.")
             self.bridge._save()
         else:
             await self._say(mirror, "This chat only shows a session running on your computer: messages here can't "
-                            "reach it. Send `!take` to carry the conversation on here, or `!close` to remove this chat.")
+                            "reach it. Send `!take` to carry the conversation on here, or `!close` to remove this chat. "
+                            "`!link` shows how to open it in the Claude app, and `!mute all` stops its alerts buzzing.")
         return True
 
     async def on_left(self, room_id: str) -> bool:
