@@ -327,9 +327,10 @@ class Mirrors:
     async def _remove(self, mirror: Mirror, why: str, archive: bool = False) -> None:
         self.state.mirrors.pop(mirror.session_id, None)
         self._steps.pop(mirror.session_id, None)
-        await self._say(mirror, why)
+        await self._say(mirror, why + (f" {self.bridge._closing_note()}" if archive else ""))
         if archive:
             await self.bridge.archive_room(mirror.room_id)
+            return
         try:
             await self.bridge.t.leave(mirror.room_id)
         except Exception:

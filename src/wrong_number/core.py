@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import shlex
+import sys
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -118,13 +119,39 @@ class Transport(Protocol):
     async def react(self, room_id: str, event_id: str, key: str) -> None: ...
     async def typing(self, room_id: str, on: bool) -> None: ...
     async def create_room(self, name: str, topic: str = "") -> str: ...
-    async def leave(self, room_id: str) -> None: ...
+    async def leave(self, room_id: str, reason: str = "") -> None: ...
     # optional: async def set_look(self, room_id: str, name: str, picture: Path | None) -> None
 
+
+from .joiner import CLOSED_REASON  # noqa: E402
 
 PICTURES = Path(__file__).resolve().parent / "pictures"
 LOBBY_LOOK = 1  # raise to give existing lobbies a new name or picture on the next start
 LOBBY_TOPIC = "wrong-number: open and manage Claude chats here. Send help."  # as `wrong-number setup` makes it
+
+
+_autojoin_seen: tuple[float, bool] = (0.0, False)
+
+
+def autojoin_active() -> bool:
+    """Whether the auto-join helper runs here (checked at most once a minute)."""
+    global _autojoin_seen
+    now = time.monotonic()
+    if now - _autojoin_seen[0] < 60:
+        return _autojoin_seen[1]
+    active = False
+    if sys.platform.startswith("linux"):
+        import shutil
+        import subprocess
+
+        if shutil.which("systemctl"):
+            try:
+                active = subprocess.run(["systemctl", "is-active", "--quiet", "wrong-number-joiner.service"],
+                                        timeout=5).returncode == 0
+            except (OSError, subprocess.SubprocessError):
+                active = False
+    _autojoin_seen = (now, active)
+    return active
 
 
 def find_session_cwd(session_id: str, projects: Path | None = None) -> str | None:
@@ -745,12 +772,8 @@ class Bridge(NotifyControls):
             log.warning("the new lobby %s isn't saved yet", room)
         await self._dress_lobby(room)
         await self.t.send(room, "This is your new lobby. Send help.", notice=True)
-        await self.t.send(old, "Moved to a new, empty lobby.", notice=True)
+        await self.t.send(old, "Moved to a new, empty lobby. " + self._closing_note(), notice=True)
         await self.archive_room(old)
-        try:
-            await self.t.leave(old)
-        except Exception:
-            log.exception("leaving the old lobby failed")
 
     async def notify(self, target: str, text: str, wake: bool = False, wait_wake: bool = True) -> str:
         """Post a message from outside (the notify command). Returns the room used."""
@@ -1577,26 +1600,33 @@ class Bridge(NotifyControls):
             await self._stop_session(live, everything=True)
         if leave:
             try:
-                await self.t.send(chat.room_id, "Chat closed. The session is saved, so `claude --resume` can open it in a terminal.", notice=True)
-                if archive and not chat.invited:
-                    # Only from rooms the bot made. A room you made and invited it to is yours: it just leaves.
+                note = f" {self._closing_note(chat.invited)}" if archive else ""
+                await self.t.send(chat.room_id, "Chat closed. The session is saved, so `claude --resume` can open it "
+                                  f"in a terminal.{note}", notice=True)
+                if archive:
                     await self.archive_room(chat.room_id)
-                await self.t.leave(chat.room_id)
+                else:
+                    await self.t.leave(chat.room_id)
             except Exception:
                 log.exception("leaving %s failed", chat.room_id)
         if tell_lobby and self.state.lobby:
             await self.t.send(self.state.lobby, f"Closed **{chat.name}**.", notice=True)
 
     async def archive_room(self, room_id: str) -> None:
-        """Take a closed chat off your chat list. The bot can't change your own list, so it removes you
-        from the room, which moves it to Element's archive (Historical). Turn off with archive_closed."""
-        archive = getattr(self.t, "remove_owner", None)
-        if archive is None or not self.cfg.archive_closed:
-            return
+        """The bot leaves a chat you closed, marked as closed. The bot can't change your chat list, so the
+        auto-join helper (which holds a sign-in for your account) sees the mark and leaves it for you, which
+        takes it off your list. Without the helper, you leave it yourself. archive_closed = false: no mark."""
+        reason = CLOSED_REASON if self.cfg.archive_closed else ""
         try:
-            await archive(room_id, "Chat closed")
+            await self.t.leave(room_id, reason=reason)
         except Exception:
-            log.exception("archiving %s failed", room_id)
+            log.exception("leaving %s failed", room_id)
+
+    def _closing_note(self, yours: bool = False) -> str:
+        """yours: a room you made and invited the bot to, which the helper never leaves for you."""
+        if self.cfg.archive_closed and autojoin_active() and not yours:
+            return "It leaves your chat list in a moment."
+        return "Leave it in your app to take it off your chat list."
 
     def _save(self) -> bool:
         """Save state.json. A failure (a full disk) is logged and reported in the lobby,

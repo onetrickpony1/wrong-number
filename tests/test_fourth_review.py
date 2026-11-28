@@ -419,6 +419,7 @@ def test_closing_only_removes_you_from_rooms_the_bot_made(make_bridge):
         assert await b.on_invite("!yours:test", OWNER, "Yours")
         await b.on_joined("!yours:test")
         await b.on_message("!yours:test", OWNER, "/exit")
-        assert "!yours:test" not in t.archived and "!yours:test" in t.left
+        # the bot leaves marked as closed either way; the helper only takes you out of rooms the bot made
+        assert "!yours:test" in t.archived and "!yours:test" in t.left
         assert s.chats["!yours:test"].closed
     run(go())

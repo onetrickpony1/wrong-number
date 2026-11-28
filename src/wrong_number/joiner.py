@@ -5,9 +5,9 @@ This file runs on its own, as a separate system user, from a root-owned copy
 account, so it is kept where your user account, and so any Claude session
 running as you, can't read it. It uses only the standard library, imports
 nothing from wrong-number, and does two things: join rooms the bot invited you
-to, and forget rooms the bot removed you from (a closed chat), so they leave
-your chat list (Element X keeps rooms you were removed from in the list). It
-never sends a message, so it can't answer a question for you.
+to, and leave chats the bot closed (it leaves them with CLOSED_REASON), since
+leaving is the only thing that takes a room off your chat list. It never sends
+a message, so it can't answer a question for you.
 """
 
 from __future__ import annotations
@@ -32,6 +32,8 @@ SYNC_FILTER = {
         "include_leave": True,
     },
 }
+CLOSED_REASON = "wrong-number: chat closed"  # the bot leaves a chat you closed with this reason
+LEAVE_DELAY = 3.0  # seconds, so the "Chat closed" note shows before the chat goes
 EXIT_SIGNED_OUT = 3  # the service file tells systemd not to restart on this one
 
 
@@ -53,15 +55,15 @@ def invites_to_accept(sync: dict, owner: str, bot: str) -> list[str]:
     return found
 
 
-def rooms_to_forget(sync: dict, owner: str, bot: str) -> list[str]:
-    """Rooms in a /sync response's leave section that the bot removed the owner from (a kick by the bot):
-    closed chats. Never rooms the owner left, or that someone else removed them from."""
+def rooms_to_leave(sync: dict, owner: str, bot: str) -> list[str]:
+    """Rooms in a /sync response that the bot left as a closed chat (its leave carries CLOSED_REASON) while
+    the owner is still in them. Leaving them yourself is what takes them off your chat list."""
     rooms = sync.get("rooms") if isinstance(sync, dict) else None
-    left = rooms.get("leave") if isinstance(rooms, dict) else None
-    if not isinstance(left, dict):
+    joined = rooms.get("join") if isinstance(rooms, dict) else None
+    if not isinstance(joined, dict):
         return []
     found = []
-    for room_id, room in left.items():
+    for room_id, room in joined.items():
         if not isinstance(room, dict):
             continue
         events = []
@@ -70,13 +72,27 @@ def rooms_to_forget(sync: dict, owner: str, bot: str) -> list[str]:
             got = part.get("events") if isinstance(part, dict) else None
             if isinstance(got, list):
                 events += [e for e in got if isinstance(e, dict)]
-        mine = [e for e in events if e.get("type") == "m.room.member" and e.get("state_key") == owner]
-        if not mine:
+        bots = [e for e in events if e.get("type") == "m.room.member" and e.get("state_key") == bot]
+        if not bots:
             continue
-        last = mine[-1]  # the newest change to your membership decides
-        if last.get("sender") == bot and (last.get("content") or {}).get("membership") == "leave":
+        last = bots[-1]  # the bot's newest membership change decides
+        content = last.get("content") or {}
+        if (last.get("sender") == bot and content.get("membership") == "leave"
+                and content.get("reason") == CLOSED_REASON):
             found.append(room_id)
     return found
+
+
+def made_by(state: list, bot: str) -> bool:
+    """Whether a room's state (GET /rooms/{id}/state) says the bot made it. Only such rooms are ever left for
+    you, so someone holding the bot's sign-in can't use a marked leave to take you out of your own rooms."""
+    if not isinstance(state, list):
+        return False
+    for event in state:
+        if isinstance(event, dict) and event.get("type") == "m.room.create" and event.get("state_key", "") == "":
+            creator = (event.get("content") or {}).get("creator")  # room versions up to 10
+            return event.get("sender") == bot and (creator is None or creator == bot)
+    return False
 
 
 class SignedOut(Exception):
@@ -115,14 +131,22 @@ def run(config_path: str) -> int:
             pending.update(invites_to_accept(sync, owner, bot))
             left = ((sync.get("rooms") or {}).get("leave") or {}) if isinstance(sync, dict) else {}
             pending.difference_update(left)  # invite withdrawn
-            for room_id in rooms_to_forget(sync, owner, bot):
+            closed = rooms_to_leave(sync, owner, bot)
+            if closed:
+                time.sleep(LEAVE_DELAY)
+            for room_id in closed:
                 try:
-                    _call(server, token, "POST", f"/_matrix/client/v3/rooms/{urllib.parse.quote(room_id)}/forget", {})
-                    print(f"auto-join: forgot closed chat {room_id}", flush=True)
+                    q = urllib.parse.quote(room_id)
+                    state = _call(server, token, "GET", f"/_matrix/client/v3/rooms/{q}/state", timeout=30)
+                    if not made_by(state, bot):
+                        print(f"auto-join: {room_id} wasn't made by the bot, so you stay in it", flush=True)
+                        continue
+                    _call(server, token, "POST", f"/_matrix/client/v3/rooms/{urllib.parse.quote(room_id)}/leave", {})
+                    print(f"auto-join: left closed chat {room_id}", flush=True)
                 except SignedOut:
                     raise
                 except Exception as exc:
-                    print(f"auto-join: forgetting {room_id} failed: {exc}", flush=True)
+                    print(f"auto-join: leaving {room_id} failed: {exc}", flush=True)
             for room_id in sorted(pending):
                 try:
                     _call(server, token, "POST", f"/_matrix/client/v3/rooms/{urllib.parse.quote(room_id)}/join", {})

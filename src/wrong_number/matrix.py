@@ -19,7 +19,6 @@ from datetime import datetime
 from pathlib import Path
 
 from nio import (
-    RoomKickResponse,
     RoomPutStateResponse,
     Api,
     AsyncClient,
@@ -192,21 +191,8 @@ class MatrixTransport:
             raise RuntimeError(resp.message)
         return resp.room_id
 
-    async def leave(self, room_id: str) -> None:
-        await self.room_leave(room_id)
-
-    async def remove_owner(self, room_id: str, reason: str) -> None:
-        """Remove the owner from a room (a kick), which moves it to their archive.
-
-        In a room you made yourself (chats from before `invited` was kept don't know they were invited)
-        the server refuses, because your power level is above the bot's: that is noted in the log only, and
-        the bot just leaves."""
-        resp = await self.client.room_kick(room_id, self.cfg.owner, reason=reason)
-        if not isinstance(resp, RoomKickResponse):
-            if getattr(resp, "status_code", "") == "M_FORBIDDEN":
-                log.info("not removing the owner from %s: the server says the bot may not (%s)", room_id, resp)
-            else:
-                log.warning("removing the owner from %s failed: %s", room_id, resp)
+    async def leave(self, room_id: str, reason: str = "") -> None:
+        await self.room_leave(room_id, reason)
 
     async def rename_room(self, room_id: str, name: str) -> None:
         resp = await self.client.room_put_state(room_id, "m.room.name", {"name": name})
@@ -249,9 +235,9 @@ class MatrixTransport:
         method, path = Api.join(self.client.access_token, room_id)
         return await self.client._send(JoinResponse, method, path, "{}")
 
-    async def room_leave(self, room_id: str):
+    async def room_leave(self, room_id: str, reason: str = ""):
         method, path = Api.room_leave(self.client.access_token, room_id)
-        return await self.client._send(RoomLeaveResponse, method, path, "{}")
+        return await self.client._send(RoomLeaveResponse, method, path, json.dumps({"reason": reason} if reason else {}))
 
     # running
 

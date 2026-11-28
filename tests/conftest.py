@@ -48,17 +48,16 @@ class FakeTransport:
         self.rooms += 1
         return f"!room{self.rooms}:test"
 
-    async def remove_owner(self, room_id, reason):
-        self.archived.append(room_id)
-
     async def rename_room(self, room_id, name):
         self.renamed.append((room_id, name))
 
     async def set_look(self, room_id, name, picture):
         self.looks.append((room_id, name, picture.name if picture else ""))
 
-    async def leave(self, room_id):
+    async def leave(self, room_id, reason=""):
         self.left.append(room_id)
+        if reason:
+            self.archived.append(room_id)  # left as a closed chat: the auto-join helper takes you out too
 
     def texts(self, room=None):
         return [t for r, t, _ in self.sent if room is None or r == room]
@@ -77,6 +76,12 @@ class FakeTransport:
                 self.event.clear()
                 await self.event.wait()
         await asyncio.wait_for(loop(), timeout)
+
+
+@pytest.fixture(autouse=True)
+def no_autojoin_here(monkeypatch):
+    """Tests don't depend on whether this computer runs the auto-join helper."""
+    monkeypatch.setattr("wrong_number.core.autojoin_active", lambda: False)
 
 
 @pytest.fixture

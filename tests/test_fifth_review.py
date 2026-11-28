@@ -317,32 +317,6 @@ def test_a_dismissed_running_session_is_saved_now_and_then(make_bridge, tmp_path
     run(go())
 
 
-def test_archiving_your_own_room_is_skipped_quietly(cfg, tmp_path):
-    from types import SimpleNamespace
-
-    import nio
-
-    from wrong_number.config import State
-    from wrong_number.matrix import MatrixTransport
-
-    async def go():
-        tr = MatrixTransport(cfg, State(tmp_path / "state.json"))
-        kicks = []
-
-        async def room_kick(room_id, user, reason=None):
-            kicks.append(room_id)
-            return nio.RoomKickError("forbidden", status_code="M_FORBIDDEN")
-
-        tr.client.room_kick = room_kick
-        await tr.remove_owner("!own:test", "Chat closed")  # refused by the server: noted in the log, no error
-        assert kicks == ["!own:test"]
-        await tr.client.close()
-    run(go())
-
-
-# 7. `clear` in the lobby: a fresh, empty lobby
-
-
 def test_clear_moves_to_a_new_empty_lobby(make_bridge):
     from wrong_number.config import State
     from wrong_number.core import LOBBY_TOPIC
@@ -364,7 +338,7 @@ def test_clear_moves_to_a_new_empty_lobby(make_bridge):
         assert new != old and made[-1] == ("Lobby", LOBBY_TOPIC)
         assert State(s.path).lobby == new  # saved
         assert "This is your new lobby. Send help." in t.texts(new)
-        assert t.texts(old)[-1] == "Moved to a new, empty lobby."
+        assert t.texts(old)[-1].startswith("Moved to a new, empty lobby.") and old in t.archived
         assert old in t.archived and old in t.left
         assert (new, "Lobby") in t.renamed and (new, "Lobby", "lobby.png") in t.looks
         # the new lobby works, the old one is ignored, and notifications go to the new one
