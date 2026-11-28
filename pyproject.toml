@@ -1,6 +1,6 @@
 [project]
 name = "wrong-number"
-version = "0.2.0"
+version = "0.3.0"
 description = "Talk to Claude Code sessions on your own computer from Matrix chats: one chat per session, permission prompts in the chat, notifications from scripts"
 readme = "README.md"
 license = "GPL-3.0-or-later"

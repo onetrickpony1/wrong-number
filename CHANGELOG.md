@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.0 - 2026-11-28
+
 ### Features
 - **A chat for each subagent.** Each subagent Claude starts gets its own view-only chat, named after its chat
   (`Site fix › 2. Find the auth code`), with the task Claude gave it, its steps as it works, the text it writes,
