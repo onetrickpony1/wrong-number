@@ -37,6 +37,7 @@ LOBBY_HELP = """**wrong-number lobby.** Each chat with me is its own Claude sess
 - `quiet 23-08` keeps every chat from buzzing your phone between those hours, questions included. `quiet off` ends it.
 - `close NAME` ends a chat. Its session stays on disk, so `claude --resume` still finds it.
 - `find TEXT` searches what you and Claude said in all your chats, newest first.
+- `clear` gives you a new, empty lobby and puts this one with your old chats. Your chats stay open.
 - `screen` sends a screenshot of this computer's screen. `screen window` sends the active window.
 - `help` shows this.
 
@@ -123,6 +124,7 @@ class Transport(Protocol):
 
 PICTURES = Path(__file__).resolve().parent / "pictures"
 LOBBY_LOOK = 1  # raise to give existing lobbies a new name or picture on the next start
+LOBBY_TOPIC = "wrong-number: open and manage Claude chats here. Send help."  # as `wrong-number setup` makes it
 
 
 def find_session_cwd(session_id: str, projects: Path | None = None) -> str | None:
@@ -700,17 +702,7 @@ class Bridge(NotifyControls):
     async def dress_all(self) -> None:
         """Chats from before pictures existed get theirs, and the lobby is named Lobby with its bell."""
         if self.state.lobby and self.cfg.chat_pictures and self.state.lobby_look < LOBBY_LOOK:
-            rename = getattr(self.t, "rename_room", None)
-            set_look = getattr(self.t, "set_look", None)
-            try:
-                if rename is not None:
-                    await rename(self.state.lobby, "Lobby")
-                if set_look is not None:
-                    await set_look(self.state.lobby, "Lobby", PICTURES / "lobby.png")
-                self.state.lobby_look = LOBBY_LOOK
-                self._save()
-            except Exception:
-                log.exception("naming the lobby failed")
+            await self._dress_lobby(self.state.lobby)
         for chat in self.state.open_chats():
             if not chat.picture:
                 await self.dress(chat.room_id, chat.name, chat)
@@ -718,6 +710,47 @@ class Bridge(NotifyControls):
             for mirror in list(self.state.mirrors.values()):
                 if not mirror.taken and not mirror.picture:
                     await self.dress(mirror.room_id, mirror.name, mirror)
+
+    async def _dress_lobby(self, room: str) -> None:
+        """Name the lobby Lobby, and give it (and Claude in it) the bell picture."""
+        rename = getattr(self.t, "rename_room", None)
+        set_look = getattr(self.t, "set_look", None)
+        try:
+            if rename is not None:
+                await rename(room, "Lobby")
+            if set_look is not None and self.cfg.chat_pictures:
+                await set_look(room, "Lobby", PICTURES / "lobby.png")
+            self.state.lobby_look = LOBBY_LOOK
+            self._save()
+        except Exception:
+            log.exception("naming the lobby failed")
+
+    async def _clear_lobby(self) -> None:
+        """`clear` in the lobby: a fresh, empty lobby. Deleting messages one by one leaves a "message deleted"
+        line for each in Element, so a new room takes over and the old one goes to your old chats."""
+        old = self.state.lobby
+        try:
+            room = await self.t.create_room("Lobby", topic=LOBBY_TOPIC)
+        except Exception as exc:
+            log.exception("creating a new lobby failed")
+            room, why = "", str(exc)
+        else:
+            why = "the server didn't make the room"
+        if not room:
+            await self.t.send(old, f"I couldn't make a new lobby ({render.plain(why, 200)}), so this one stays.",
+                              notice=True)
+            return
+        self.state.lobby = room
+        if not self._save():
+            log.warning("the new lobby %s isn't saved yet", room)
+        await self._dress_lobby(room)
+        await self.t.send(room, "This is your new lobby. Send help.", notice=True)
+        await self.t.send(old, "Moved to a new, empty lobby.", notice=True)
+        await self.archive_room(old)
+        try:
+            await self.t.leave(old)
+        except Exception:
+            log.exception("leaving the old lobby failed")
 
     async def notify(self, target: str, text: str, wake: bool = False, wait_wake: bool = True) -> str:
         """Post a message from outside (the notify command). Returns the room used."""
@@ -832,6 +865,8 @@ class Bridge(NotifyControls):
                               notice=True)
         elif cmd == "screen":
             await screenshot.post(self, self.state.lobby, args)
+        elif cmd == "clear" and not args:
+            await self._clear_lobby()
         elif cmd == "close" and args:
             chat = self.state.find(" ".join(args))
             if not chat:

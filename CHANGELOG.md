@@ -64,8 +64,8 @@
   seen is saved every 10 minutes while it runs.
 - **`wrong-number open` needs a real folder.** The control port opened a chat in any folder it was sent; now the
   folder must exist and can't be `/`.
-- **Closing an old chat in a room you made no longer tries to remove you.** Chats from before `invited` was
-  kept could try; the refusal is now only noted in the log and the bot just leaves.
+- **Closing an old chat in a room you made is quiet.** Chats from before `invited` was kept still try to remove
+  you, which the server refuses; that is now only noted in the log, and the bot just leaves.
 - **Chats you invite the bot to get their picture at once**, instead of on the next restart.
 - **Two waits in a row each get their "waiting for you" alert**, also when Claude Code doesn't say when the wait
   started.
