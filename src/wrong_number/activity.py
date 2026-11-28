@@ -33,6 +33,8 @@ class Subagent:
     background: bool = False
     task_id: str = ""
     announced: bool = False  # its finish was posted to the chat
+    prompt: str = ""  # the task Claude gave it
+    parent: str = ""  # the subagent that started this one ("": the chat's Claude)
 
     @property
     def running(self) -> bool:
@@ -88,6 +90,8 @@ class Activity:
                     agent = self.agents[parent]
                     agent.tools += 1
                     agent.last_action = tool_summary(name, tool_input, 60)
+                    if name in AGENT_TOOLS and block.get("id"):
+                        self._start_agent(block["id"], tool_input, parent=parent)  # a subagent's own subagent
                     changed = True
                 elif not parent:
                     self.turn_tools += 1
@@ -97,7 +101,8 @@ class Activity:
                         self._add_line("→ " + tool_summary(name, tool_input, 120))
                     changed = True
             return changed
-        if kind == "user" and not parent:
+        if kind == "user":
+            # A subagent's result comes in its parent's user event: the chat's (no parent) or a subagent's
             changed = False
             content = event.get("message", {}).get("content")
             for block in content if isinstance(content, list) else []:
@@ -150,16 +155,21 @@ class Activity:
             return None
         return next((a for a in self.agents.values() if a.task_id == task_id), None)
 
-    def _start_agent(self, tool_use_id: str, tool_input: dict[str, Any]) -> None:
+    def _start_agent(self, tool_use_id: str, tool_input: dict[str, Any], parent: str = "") -> None:
+        if tool_use_id in self.agents:
+            return
         agent = Subagent(
             tool_use_id=tool_use_id,
-            kind=tool_input.get("subagent_type") or "agent",
+            kind=str(tool_input.get("subagent_type") or "agent"),
             description=str(tool_input.get("description") or "subagent")[:120],
             background=bool(tool_input.get("run_in_background")),
+            prompt=str(tool_input.get("prompt") or ""),
+            parent=parent,
         )
         self.agents[tool_use_id] = agent
         self.order.append(tool_use_id)
-        self.segment_agents.append(tool_use_id)
+        if not parent:
+            self.segment_agents.append(tool_use_id)  # nested ones show in their parent's own chat
         if len(self.order) > 50:  # keep the list bounded
             old = self.order.pop(0)
             self.agents.pop(old, None)
