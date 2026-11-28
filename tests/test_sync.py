@@ -215,3 +215,91 @@ def test_terminal_and_phone_see_each_other(make_bridge, tmp_path):
         await t.wait_for(lambda: "allow:" in t.texts(room))
         await b.shutdown()
     run(go())
+
+
+def test_mirror_chats_use_the_name_you_gave_the_session(make_bridge, tmp_path):
+    async def go():
+        b, t, s = make_bridge()
+        site = tmp_path / "site"
+        site.mkdir()
+        path = transcript(tmp_path, str(site), "sid-1")
+        path.write_text(line({"type": "ai-title", "aiTitle": "Fix the form", "sessionId": "sid-1"})
+                        + line({"type": "custom-title", "customTitle": "jasp sweep", "sessionId": "sid-1"})
+                        + line({"type": "ai-title", "aiTitle": "Later idea", "sessionId": "sid-1"}))
+        m = Mirrors(b, ["claude"], projects=tmp_path / "projects")
+        b.mirrors = m
+
+        async def listing():
+            return [{"sessionId": "sid-1", "cwd": str(site), "name": "site-a3", "kind": "interactive", "pid": 1}]
+
+        m.list_sessions = listing
+        await m.poll()
+        await m.poll()
+        mirror = s.mirrors["sid-1"]
+        assert mirror.name == "jasp sweep" and mirror.title_kind == "custom"  # not the list's name, not Claude's
+        assert t.looks[-1][1] == "jasp sweep"
+        # Claude's own names don't replace yours
+        with path.open("a") as fh:
+            fh.write(line({"type": "ai-title", "aiTitle": "Something else", "sessionId": "sid-1"}))
+        await m.poll()
+        assert mirror.name == "jasp sweep"
+        # a /rename later renames the chat and Claude in it
+        with path.open("a") as fh:
+            fh.write(line({"type": "custom-title", "customTitle": "sweep v2", "sessionId": "sid-1"}))
+        await m.poll()
+        assert mirror.name == "sweep v2"
+        assert t.renamed[-1] == (mirror.room_id, "🖥 sweep v2") and t.looks[-1][:2] == (mirror.room_id, "sweep v2")
+        assert not any("title" in x for x in t.texts(mirror.room_id))  # names aren't posted as messages
+        await b.on_message(mirror.room_id, OWNER, "!take")
+        assert s.chats[mirror.room_id].name == "sweep v2"
+
+    asyncio.run(go())
+
+
+def test_unnamed_session_uses_claudes_name_then_yours(make_bridge, tmp_path):
+    async def go():
+        b, t, s = make_bridge()
+        site = tmp_path / "site"
+        site.mkdir()
+        path = transcript(tmp_path, str(site), "sid-2")
+        path.write_text(line({"type": "ai-title", "aiTitle": "Minecraft progress", "sessionId": "sid-2"}))
+        m = Mirrors(b, ["claude"], projects=tmp_path / "projects")
+        b.mirrors = m
+
+        async def listing():
+            return [{"sessionId": "sid-2", "cwd": str(site), "name": "minecraft-e3", "pid": 2}]
+
+        m.list_sessions = listing
+        await m.poll()
+        await m.poll()
+        mirror = s.mirrors["sid-2"]
+        assert mirror.name == "Minecraft progress"
+        with path.open("a") as fh:
+            fh.write(line({"type": "custom-title", "customTitle": "malta", "sessionId": "sid-2"}))
+        await m.poll()
+        assert mirror.name == "malta" and t.renamed[-1] == (mirror.room_id, "🖥 malta")
+
+    asyncio.run(go())
+
+
+def test_mirrors_from_before_pick_up_their_name_on_start(make_bridge, tmp_path):
+    async def go():
+        b, t, s = make_bridge()
+        site = tmp_path / "site"
+        site.mkdir()
+        path = transcript(tmp_path, str(site), "sid-3")
+        path.write_text(line({"type": "custom-title", "customTitle": "named earlier", "sessionId": "sid-3"}))
+        from wrong_number.config import Mirror
+        s.mirrors["sid-3"] = Mirror(session_id="sid-3", room_id="!m:test", name="site-x", cwd=str(site),
+                                    transcript=str(path), offset=path.stat().st_size)
+        m = Mirrors(b, ["claude"], projects=tmp_path / "projects")
+        b.mirrors = m
+
+        async def listing():
+            return [{"sessionId": "sid-3", "cwd": str(site), "name": "site-x", "pid": 3}]
+
+        m.list_sessions = listing
+        await m.poll()
+        assert s.mirrors["sid-3"].name == "named earlier" and t.renamed[-1] == ("!m:test", "🖥 named earlier")
+
+    asyncio.run(go())

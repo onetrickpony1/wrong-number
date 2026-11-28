@@ -9,6 +9,8 @@
   start. `chat_pictures = false` turns this off.
 
 ### Fixes
+- **Mirror chats have the session's own name**, the one you gave it with `/rename` (or else the title Claude gave
+  it), instead of the made-up name in Claude's session list, and they follow a later `/rename`.
 - **Mirror chats no longer post the summary Claude writes when a long session is shortened.** It showed up as
   a long message from "You, on the computer".
 

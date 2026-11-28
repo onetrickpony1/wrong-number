@@ -204,6 +204,7 @@ class Mirror:
     ended_at: float = 0.0  # when the session stopped running (0: still running)
     taken: bool = False  # carried on in a wrong-number chat (!take): not followed any more
     picture: int = 0
+    title_kind: str = ""  # where the name came from: "custom" (/rename), "ai" (Claude's own) or "" (the session list)
 
 
 class State:

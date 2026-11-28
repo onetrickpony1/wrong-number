@@ -72,6 +72,44 @@ def read_new(path: Path, offset: int) -> tuple[list[dict[str, Any]], int]:
     return events, offset + end + 1
 
 
+def title_of(event: dict[str, Any]) -> tuple[str, str] | None:
+    """The session's name from a transcript event: ("custom", name) for one you gave it with /rename,
+    ("ai", name) for the one Claude made up."""
+    kind = event.get("type")
+    key = {"custom-title": "customTitle", "ai-title": "aiTitle"}.get(kind or "")
+    value = event.get(key) if key else None
+    if not isinstance(value, str):
+        return None
+    value = re.sub(r"[\x00-\x1f\x7f]", " ", value).strip()[:100]
+    return ("custom" if kind == "custom-title" else "ai", value) if value else None
+
+
+def last_title(path: Path) -> tuple[str, str] | None:
+    """The newest name in a transcript, a /rename one before Claude's own. Claude writes the
+    name again every turn, so the end of the file is enough."""
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as fh:
+            fh.seek(max(0, size - 4 * 1024 * 1024))
+            data = fh.read()
+    except OSError:
+        return None
+    found: dict[str, str] = {}
+    for line in data.splitlines():
+        if b"-title" not in line:
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        title = title_of(event) if isinstance(event, dict) else None
+        if title:
+            found[title[0]] = title[1]
+    if "custom" in found:
+        return "custom", found["custom"]
+    return ("ai", found["ai"]) if "ai" in found else None
+
+
 def shown(event: dict[str, Any]) -> list[tuple[str, str]]:
     """What a transcript event shows in the chat: ("text" | "you" | "step", text)."""
     if any(event.get(k) for k in ("isSidechain", "isMeta", "isCompactSummary", "isVisibleInTranscriptOnly")):
@@ -101,6 +139,7 @@ class Mirrors:
         self.command = command
         self.projects = projects or Path.home() / ".claude" / "projects"
         self._steps: dict[str, list[str]] = {}
+        self._titled: set[str] = set()  # sessions whose name was checked since the start
         self._seen: set[str] = set()
 
     @property
@@ -189,8 +228,9 @@ class Mirrors:
 
     async def _open(self, s: dict[str, Any]) -> Mirror | None:
         sid, cwd = s["sessionId"], s.get("cwd") or ""
-        name = s.get("name") or Path(cwd).name or sid[:8]
         path = transcript_path(self.projects, cwd, sid)
+        title = await asyncio.to_thread(last_title, path) if path else None
+        name = (title[1] if title else "") or s.get("name") or Path(cwd).name or sid[:8]
         try:
             room = await self.bridge.t.create_room(f"🖥 {name}", f"Read-only view of a Claude session running on your "
                                                    f"computer in {cwd}. Send !take to carry it on here.")
@@ -198,7 +238,9 @@ class Mirrors:
             log.exception("creating a mirror chat failed")
             return None
         offset = path.stat().st_size if path else 0  # from now on, not the whole history
-        mirror = Mirror(session_id=sid, room_id=room, name=name, cwd=cwd, transcript=str(path or ""), offset=offset)
+        mirror = Mirror(session_id=sid, room_id=room, name=name, cwd=cwd, transcript=str(path or ""), offset=offset,
+                        title_kind=title[0] if title else "")
+        self._titled.add(sid)
         self.state.mirrors[sid] = mirror
         await self.bridge.dress(room, name, mirror)
         await self._say(mirror, f"Following **{render.plain(name, 80)}**, a Claude session running on your computer "
@@ -212,8 +254,17 @@ class Mirrors:
             return
         if str(path) != mirror.transcript:
             mirror.transcript = str(path)
+        if mirror.session_id not in self._titled:  # once per start, for chats from before
+            self._titled.add(mirror.session_id)
+            title = await asyncio.to_thread(last_title, path)
+            if title:
+                await self._retitle(mirror, *title)
         events, mirror.offset = await asyncio.to_thread(read_new, path, mirror.offset)
         for event in events:
+            title = title_of(event)
+            if title:
+                await self._retitle(mirror, *title)
+                continue
             for kind, text in shown(event):
                 if kind == "step":
                     steps = self._steps.setdefault(mirror.session_id, [])
@@ -226,6 +277,23 @@ class Mirrors:
                     for part in render.split_message(text):
                         await self._say(mirror, part)
         await self._flush(mirror)
+
+    async def _retitle(self, mirror: Mirror, kind: str, name: str) -> None:
+        """The session got a name (/rename, or Claude's own): the chat takes it."""
+        if kind == "ai" and mirror.title_kind == "custom":
+            return  # a name you gave wins over Claude's
+        mirror.title_kind = kind
+        if name == mirror.name:
+            return
+        mirror.name = name
+        self.bridge._save()
+        rename = getattr(self.bridge.t, "rename_room", None)
+        try:
+            if rename is not None:
+                await rename(mirror.room_id, f"🖥 {name}")
+        except Exception:
+            log.exception("renaming a mirror chat failed")
+        await self.bridge.dress(mirror.room_id, name, mirror)
 
     async def _flush(self, mirror: Mirror) -> None:
         steps = self._steps.pop(mirror.session_id, [])

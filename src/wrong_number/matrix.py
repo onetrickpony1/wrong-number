@@ -170,6 +170,11 @@ class MatrixTransport:
     async def leave(self, room_id: str) -> None:
         await self.room_leave(room_id)
 
+    async def rename_room(self, room_id: str, name: str) -> None:
+        resp = await self.client.room_put_state(room_id, "m.room.name", {"name": name})
+        if not isinstance(resp, RoomPutStateResponse):
+            log.warning("renaming %s failed: %s", room_id, resp)
+
     async def set_look(self, room_id: str, name: str, picture: Path | None) -> None:
         """Give Claude this chat's name and picture inside the room (so "typing" shows the chat's
         name), and give the room the same picture."""

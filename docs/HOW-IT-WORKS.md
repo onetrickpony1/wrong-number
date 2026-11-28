@@ -114,6 +114,10 @@ Every ten seconds wrong-number lists the Claude sessions running on the computer
 one it didn't start itself gets a chat named "🖥 NAME". It follows the session's transcript file from that moment:
 what you type at the computer, Claude's replies, and its steps, grouped. Subagents' own steps are left out.
 
+The chat takes the session's name from its transcript: the one you gave it with `/rename`, or else the title
+Claude gave it, or else the name in the session list. A later `/rename` renames the chat too. Sessions run with
+transcripts turned off have nothing to follow, so they get no chat.
+
 Messages in a mirror chat can't reach the session, because Claude Code has no supported way to type into a
 session another program started. `!take` turns the chat into a normal one that carries the conversation on:
 where it stopped, or as a copy (`--fork-session`) while the original still runs, so two processes never write
