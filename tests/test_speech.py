@@ -101,3 +101,12 @@ def test_dashes_between_numbers_are_to_and_spaced_ones_a_pause():
 def test_vs_is_versus_only_in_lower_case():
     assert speakable("Tabs vs spaces in VS Code") == "Tabs versus spaces in VS Code."
     assert speakable("E.g. this") == "for example this."
+
+
+def test_durations_and_decades():
+    assert speakable("It took 2m 13s") == "It took 2 minutes 13 seconds."
+    assert speakable("About 1h 30m left") == "About 1 hour 30 minutes left."
+    assert speakable("Build: 1h30m") == "Build: 1 hour 30 minutes."
+    assert speakable("Music from the 90s and the 2010s") == "Music from the 90s and the 2010s."
+    assert speakable("A 30s timeout and a 10 m cable") == "A 30 seconds timeout and a 10 metres cable."
+    assert speakable("Use 1x speed, 1,000 m") == "Use 1 time speed, 1,000 metres."

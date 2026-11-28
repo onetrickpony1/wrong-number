@@ -61,7 +61,8 @@ _UNITS = {
 }
 # /etc/hosts, ~/.config, ./run.sh, or a relative path ending in a file name: tests/test_load.py
 _PATH = re.compile(r"(?<![\w/])(?:~|\.{1,2})?(?:/[\w.@-]+)+/?|(?<![\w/~.])[\w.@-]+(?:/[\w.@-]+)*/[\w@-]*\.[A-Za-z]\w*")
-_UNIT = re.compile(r"(\d)\s?(" + "|".join(sorted(map(re.escape, _UNITS), key=len, reverse=True)) + r")\b")
+_UNIT = re.compile(r"(?<![\w.])(\d+(?:[.,]\d+)*)(\s?)(" + "|".join(sorted(map(re.escape, _UNITS), key=len, reverse=True)) + r")\b")
+_DURATION = re.compile(r"\b(?:(\d+)\s?h\s?)?(\d+)\s?m(?:in)?\b(?:\s?(\d+(?:\.\d+)?)\s?s\b)?")
 
 
 def _say_code(code: str) -> str:
@@ -112,11 +113,28 @@ def _say_slashes(t: str) -> str:
     return re.sub(r"(?<=[A-Za-z])/(?=[A-Za-z])", " or ", t)
 
 
+def _count(number: str, word: str) -> str:
+    return f"{number} {word[:-1] if number == '1' and word.endswith('s') else word}"
+
+
 def _say_unit(m: re.Match) -> str:
-    word = _UNITS[m.group(2)]
-    if m.group(1) == "1" and not re.search(r"[\d.,]$", m.string[: m.start(1)]) and word.endswith("s"):
-        word = word[:-1]
-    return f"{m.group(1)} {word}"
+    number, space, unit = m.groups()
+    before = m.string[max(0, m.start() - 4) : m.start()].lower()
+    decade = not space and unit == "s" and (
+        re.fullmatch(r"1\d\d0|20\d0", number) or (re.fullmatch(r"\d0", number) and before.endswith(("the ", "'")))
+    )
+    if decade:  # the 1990s, the 90s
+        return m.group(0)
+    return _count(number, _UNITS[unit])
+
+
+def _say_duration(m: re.Match) -> str:
+    """1h 30m and 2m 13s: an m beside hours or seconds is minutes, not metres."""
+    hours, minutes, seconds = m.groups()
+    if [hours, minutes, seconds].count(None) > 1:
+        return m.group(0)
+    parts = [_count(n, w) for n, w in ((hours, "hours"), (minutes, "minutes"), (seconds, "seconds")) if n]
+    return " ".join(parts)
 
 
 def _say_time(m: re.Match) -> str:
@@ -143,6 +161,7 @@ def _say_line(t: str) -> str:
         t = re.sub(pattern, words, t, flags=0 if case else re.IGNORECASE)
     t = re.sub(r"\b([01]?\d|2[0-3]):([0-5]\d)\b", _say_time, t)
     t = re.sub(r"#(\d+)", r"number \1", t)
+    t = _DURATION.sub(_say_duration, t)
     t = _UNIT.sub(_say_unit, t)
     t = _say_slashes(t)
     t = re.sub(r"(?<=\d)–(?=\d)", " to ", t)  # 10–20; a spaced dash is a pause, below
