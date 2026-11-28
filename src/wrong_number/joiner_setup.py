@@ -12,6 +12,11 @@ the release, and run this copy with the system's Python in isolated mode:
 
 It uses only the standard library, imports nothing from wrong-number, and
 refuses to run from anywhere but a root-owned copy in that folder.
+
+config.toml is yours, so a Claude session could have changed the server in it
+to one that collects your password. So the server is shown and must be
+confirmed (or given with --server, which --password-stdin needs) before the
+password is asked for.
 """
 
 from __future__ import annotations
@@ -36,6 +41,7 @@ CODE = CODE_DIR / "joiner.py"
 SETUP = CODE_DIR / "joiner_setup.py"
 UNIT = Path("/etc/systemd/system") / f"{USER}.service"
 DEVICE_NAME = "wrong-number auto-join"
+MAX_CONFIG_BYTES = 256 * 1024  # config.toml is a few lines; anything bigger isn't it
 
 
 def unit_text(python: str) -> str:
@@ -132,6 +138,23 @@ def _invoking_user_config() -> Path:
     return home / ".config" / "wrong-number" / "config.toml"
 
 
+def config_owner(path: Path) -> int:
+    """The account whose config.toml this must be: the one that ran sudo, or else the one whose home folder
+    holds the file. Root reads it only if that account owns it, so it can't be pointed at someone else's
+    file (or a root-only one) through a link."""
+    uid = os.environ.get("SUDO_UID") or ""
+    if uid.isdigit():
+        return int(uid)
+    import pwd
+
+    path = Path(os.path.abspath(path))
+    homes = [(Path(u.pw_dir), u.pw_uid) for u in pwd.getpwall() if u.pw_dir not in ("", "/")]
+    owners = [(len(home.parts), uid) for home, uid in homes if home in path.parents]
+    if not owners:
+        raise SystemExit(f"{path} isn't in anyone's home folder: run this with sudo from your own account.")
+    return max(owners)[1]
+
+
 def _post(url: str, body: dict, token: str = "") -> dict:
     headers = {"Content-Type": "application/json"}
     if token:
@@ -146,15 +169,43 @@ def _run(*cmd: str) -> None:
     subprocess.run(cmd, check=True)
 
 
-def read_settings(path: Path) -> tuple[str, str, str]:
-    """The server, your account and the bot's account from wrong-number's config.toml (read as data only)."""
+def read_owned(path: Path, uid: int, limit: int = MAX_CONFIG_BYTES) -> bytes:
+    """A file's bytes, read as root without following a link at its end: it must be a regular file owned by
+    uid and no bigger than limit, checked on the opened file itself."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0))
+    except FileNotFoundError:
+        raise SystemExit(f"No wrong-number settings at {path}: run `wrong-number setup` first.") from None
+    except OSError as exc:
+        raise SystemExit(f"Can't open {path} ({exc.strerror}); it must be a plain file, not a link.") from None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise SystemExit(f"{path} isn't a plain file.")
+        if st.st_uid != uid:
+            raise SystemExit(f"{path} isn't owned by your account, so it isn't read.")
+        if st.st_size > limit:
+            raise SystemExit(f"{path} is too big to be wrong-number's settings.")
+        data = os.read(fd, limit + 1)
+        if len(data) > limit:
+            raise SystemExit(f"{path} is too big to be wrong-number's settings.")
+        return data
+    finally:
+        os.close(fd)
+
+
+def read_settings(path: Path, uid: int | None = None) -> tuple[str, str, str]:
+    """The server, your account and the bot's account from wrong-number's config.toml (read as data only).
+    uid: the account that must own it (default: see config_owner)."""
     try:
         import tomllib
     except ImportError:  # Python before 3.11
         raise SystemExit("The system's Python is older than 3.11; auto-join needs 3.11 or newer.") from None
-    if not path.is_file():
-        raise SystemExit(f"No wrong-number settings at {path}: run `wrong-number setup` first.")
-    cfg = tomllib.loads(path.read_text(encoding="utf-8"))
+    data = read_owned(path, config_owner(path) if uid is None else uid)
+    try:
+        cfg = tomllib.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+        raise SystemExit(f"{path} isn't valid TOML.") from None  # no details: they could quote the file
     server, owner, bot = (cfg.get("homeserver") or "").rstrip("/"), cfg.get("owner") or "", cfg.get("user_id") or ""
     if not (server and owner and bot):
         raise SystemExit(f"{path} is missing the server, your account or the bot's account.")
@@ -163,12 +214,64 @@ def read_settings(path: Path) -> tuple[str, str, str]:
     return server, owner, bot
 
 
-def setup(config: str = "", password_stdin: bool = False) -> int:
+def confirm_server(server: str, given: str = "", password_stdin: bool = False, ask=input) -> None:
+    """Make sure your password goes to the server you mean. config.toml is yours, so a Claude session could
+    have changed the address in it to one of its own. With --server, it must match; without, you confirm
+    the address shown. --password-stdin can't ask, so it needs --server."""
+    print(f"\nYour Matrix password will be sent to:\n\n    {server}\n")
+    if given:
+        if given.rstrip("/") != server:
+            raise SystemExit(f"--server {given} doesn't match the server in config.toml ({server}). Nothing was "
+                             "sent. If you didn't change config.toml, a program on this computer may have.")
+        return
+    if password_stdin:
+        raise SystemExit("--password-stdin needs --server with your Matrix server's address, so the password "
+                         "can't be sent to a server that config.toml was changed to.")
+    try:
+        answer = ask("Is this your own Matrix server's address? Type yes to go on: ")
+    except EOFError:
+        answer = ""
+    if answer.strip().casefold() != "yes":
+        raise SystemExit("Stopped; nothing was sent. If this isn't your server, a program on this computer may "
+                         "have changed config.toml.")
+
+
+def write_config(data: dict, uid: int, gid: int, state: Path | None = None, config: Path | None = None) -> None:
+    """Write joiner.json in the helper's folder. The folder belongs to the helper's user, which could have left
+    a link where the temporary file goes, so the old one is removed first, the new one is made fresh
+    without following links, and it is handed over by its open file, never by name."""
+    state, config = state or STATE, config or CONFIG
+    if state.is_symlink():
+        raise SystemExit(f"{state} is a link; remove it and run this again.")
+    state.mkdir(mode=0o700, exist_ok=True)
+    os.chown(state, uid, gid, follow_symlinks=False)
+    os.chmod(state, 0o700)
+    tmp = config.with_name(config.name + ".tmp")
+    try:
+        tmp.unlink()
+    except FileNotFoundError:
+        pass
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0), 0o600)
+    try:
+        os.fchown(fd, uid, gid)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fd = -1
+            json.dump(data, fh)
+            fh.flush()
+            os.fsync(fh.fileno())
+    finally:
+        if fd != -1:
+            os.close(fd)
+    os.replace(tmp, config)
+
+
+def setup(config: str = "", password_stdin: bool = False, server_given: str = "") -> int:
     _check_self()
     server, owner, bot = read_settings(Path(config) if config else _invoking_user_config())
     python = root_owned_python()
 
     print(f"Auto-join signs in as {owner} and accepts invites from {bot}, nothing else.")
+    confirm_server(server, server_given, password_stdin)
     password = sys.stdin.readline().rstrip("\n") if password_stdin else getpass.getpass(f"Password for {owner}: ")
     try:
         login = _post(server + "/_matrix/client/v3/login", {
@@ -189,34 +292,58 @@ def setup(config: str = "", password_stdin: bool = False) -> int:
     import pwd
 
     pw = pwd.getpwnam(USER)
-    old = _read_config()
-    STATE.mkdir(mode=0o700, exist_ok=True)
-    os.chown(STATE, pw.pw_uid, pw.pw_gid)
-    os.chmod(STATE, 0o700)
-    fd = os.open(str(CONFIG) + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as fh:
-        json.dump({"homeserver": server, "owner": owner, "bot": bot, "access_token": token}, fh)
-    os.chown(str(CONFIG) + ".tmp", pw.pw_uid, pw.pw_gid)
-    os.replace(str(CONFIG) + ".tmp", CONFIG)
-
-    UNIT.write_text(unit_text(python), encoding="utf-8")
-    os.chmod(UNIT, 0o644)
-    _run("systemctl", "daemon-reload")
-    _run("systemctl", "enable", f"{USER}.service")
-    _run("systemctl", "restart", f"{USER}.service")
-    if old.get("access_token") and old.get("access_token") != token:
-        _logout(old)  # the previous sign-in isn't needed any more
+    new = {"homeserver": server, "owner": owner, "bot": bot, "access_token": token}
+    install(new, python, pw.pw_uid, pw.pw_gid)
     print(f"Done. New chats now appear in your list without an invite to accept.\n"
           f"Your sign-in for it is in {CONFIG}, readable only by the {USER} user.\n"
           "This only keeps it from Claude sessions if they can't become root: check that sudo asks for a password.")
     return 0
 
 
-def _read_config() -> dict:
+def install(new: dict, python: str, uid: int, gid: int) -> None:
+    """Put the new sign-in in place and start the helper with it. Whatever fails, no sign-in is left behind
+    unused: if joiner.json can't be written the new one is signed out, and once it is written the old one
+    is signed out even when a systemctl step fails (it is only the helper's, and joiner.json no longer
+    holds it). The old one is only sent to its server when that is the same server as the new one: the
+    file is the helper user's, so its server address can't be trusted otherwise."""
+    old = _read_config()
     try:
-        return json.loads(CONFIG.read_text(encoding="utf-8"))
+        write_config(new, uid, gid)
+    except BaseException:
+        _logout(new)
+        raise
+    try:
+        UNIT.write_text(unit_text(python), encoding="utf-8")
+        os.chmod(UNIT, 0o644)
+        _run("systemctl", "daemon-reload")
+        _run("systemctl", "enable", f"{USER}.service")
+        _run("systemctl", "restart", f"{USER}.service")
+    finally:
+        old_token = old.get("access_token")
+        if old_token and old_token != new["access_token"]:
+            if str(old.get("homeserver") or "").rstrip("/") == new["homeserver"]:
+                _logout(old)  # the previous sign-in isn't needed any more
+            else:
+                print("The old auto-join sign-in was for another server, so it wasn't signed out there; remove "
+                      "it in that account's sessions list if it is still listed.")
+
+
+def _read_config() -> dict:
+    """The helper's current joiner.json, read without following a link at its end (the helper's user owns
+    the folder), or {} when there is none."""
+    try:
+        fd = os.open(CONFIG, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0))
+    except OSError:
+        return {}
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return {}
+        cfg = json.loads(os.read(fd, MAX_CONFIG_BYTES))
+        return cfg if isinstance(cfg, dict) else {}
     except (OSError, ValueError):
         return {}
+    finally:
+        os.close(fd)
 
 
 def _logout(cfg: dict) -> None:
@@ -255,10 +382,13 @@ def main(argv: list[str]) -> int:
     p = argparse.ArgumentParser(prog="joiner_setup.py", description="Install or remove wrong-number's auto-join helper (as root).")
     p.add_argument("action", choices=["setup", "remove"])
     p.add_argument("--config", help="wrong-number's config.toml; default: that of the account that ran sudo")
-    p.add_argument("--password-stdin", action="store_true", help="read your Matrix password from standard input")
+    p.add_argument("--password-stdin", action="store_true",
+                   help="read your Matrix password from standard input (needs --server)")
+    p.add_argument("--server", default="", help="your Matrix server's address, typed by you; it must match "
+                   "config.toml. Without it, the address is shown for you to confirm")
     args = p.parse_args(argv)
     if args.action == "setup":
-        return setup(args.config or "", args.password_stdin)
+        return setup(args.config or "", args.password_stdin, args.server)
     return remove()
 
 

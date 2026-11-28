@@ -12,6 +12,11 @@ standalone installer joiner_setup.py into the root-owned
 /usr/local/lib/wrong-number with the system's `install`, show their SHA-256 sums
 to compare with the release, and run that root-owned copy with the system's
 Python in isolated mode.
+
+The server address is never put in the printed command: config.toml (and this
+code) could have been changed by a Claude session, so the root step shows the
+address your password goes to and you confirm it, or you type it yourself with
+--server.
 """
 
 from __future__ import annotations
@@ -65,7 +70,7 @@ def steps(action: str, config: str = "", password_stdin: bool = False) -> str:
 
         run += f" --config {shlex.quote(config or str(config_dir() / 'config.toml'))}"
         if password_stdin:
-            run += " --password-stdin"
+            run += " --password-stdin --server YOUR-SERVER-ADDRESS"
     lines = []
     if action == "setup" or not chain_root_owned(SETUP):
         if action == "remove":
@@ -83,8 +88,13 @@ def steps(action: str, config: str = "", password_stdin: bool = False) -> str:
     else:
         lines.append("Run this to remove auto-join (it runs the root-owned copy installed with it):")
     lines += ["", f"  {run}"]
-    if action == "setup":
-        lines += ["", "It asks for your own Matrix password once."]
+    if action == "setup" and password_stdin:
+        lines += ["", "Put your Matrix server's address in place of YOUR-SERVER-ADDRESS, typed by you, not copied "
+                  "from config.toml: it must match config.toml, and your password is only sent if it does."]
+    elif action == "setup":
+        lines += ["", "It shows the server address your password goes to: check it is your own Matrix server "
+                  "before typing yes (a program on this computer could have changed config.toml). Then it asks "
+                  "for your own Matrix password once."]
     return "\n".join(lines)
 
 
