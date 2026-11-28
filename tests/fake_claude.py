@@ -6,6 +6,12 @@ Each user message is answered according to its text:
 - "cancelme": asks permission, then withdraws the request
 - "big": a very long reply
 - "crash": exits with code 3
+- "hold": a turn that runs until the message "release" comes (side questions are answered meanwhile)
+- "agents2": two subagents at once, the second starting one of its own
+- "bgagent": a subagent in the background, finished by task_updated and then task_notification
+- side_question control requests are answered at any time: "fail ..." gives an error, "busy" the CLI's
+  side_question_busy, "silent" no answer at all, "null" a null response; otherwise "side:" + the question
+  and how many earlier pairs came with it
 - containing "slowturn": waits for the next message and folds it into this turn
   (one result for both), like the real CLI does with a message sent during a tool call
 - anything else: echoes it back
@@ -33,13 +39,39 @@ def result():
     out({"type": "result", "subtype": "success", "is_error": False, "session_id": sid})
 
 
+def side(msg):
+    """Answer a side_question control request, as the real CLI does (checked with 2.1.332)."""
+    rid, q = msg["request_id"], msg["request"].get("question", "")
+    out({"type": "system", "subtype": "control_request_progress", "request_id": rid, "status": "started"})
+    if q.startswith("fail"):
+        out({"type": "control_response", "response": {"subtype": "error", "request_id": rid, "error": "it broke"}})
+    elif q == "busy":
+        out({"type": "control_response", "response": {"subtype": "error", "request_id": rid, "error": "side_question_busy"}})
+    elif q == "silent":
+        pass
+    else:
+        answer = None if q == "null" else f"side:{q}|history:{len(msg['request'].get('history') or [])}"
+        out({"type": "control_response", "response": {"subtype": "success", "request_id": rid,
+                                                      "response": {"response": answer, "synthetic": False}}})
+
+
 def control(request):
     rid = str(uuid.uuid4())
     out({"type": "control_request", "request_id": rid, "request": request})
     while True:
         msg = json.loads(sys.stdin.readline())
-        if msg.get("type") == "control_response" and msg["response"]["request_id"] == rid:
+        if msg.get("type") == "control_request" and msg["request"].get("subtype") == "side_question":
+            side(msg)
+        elif msg.get("type") == "control_response" and msg["response"]["request_id"] == rid:
             return msg["response"]["response"]
+
+
+def tool_use(parent, tid, name, tool_input):
+    out({"type": "assistant", "parent_tool_use_id": parent, "message": {"content": [{"type": "tool_use", "id": tid, "name": name, "input": tool_input}]}})
+
+
+def tool_result(parent, tid, content):
+    out({"type": "user", "parent_tool_use_id": parent, "message": {"content": [{"type": "tool_result", "tool_use_id": tid, "content": content}]}})
 
 
 out({"type": "system", "subtype": "init", "session_id": sid})
@@ -55,6 +87,8 @@ for line in sys.stdin:
                 out({"type": "control_response", "response": {"subtype": "error", "request_id": msg["request_id"], "error": "unknown model bogus"}})
             else:
                 out({"type": "control_response", "response": {"subtype": "success", "request_id": msg["request_id"], "response": {"model": "claude-" + model}}})
+        elif sub == "side_question":
+            side(msg)
         elif sub == "set_permission_mode":
             out({"type": "control_response", "response": {"subtype": "success", "request_id": msg["request_id"], "response": {"mode": msg["request"]["mode"]}}})
         continue
@@ -114,6 +148,48 @@ for line in sys.stdin:
             out({**folded, "isReplay": True})
         out({"type": "user", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_result", "tool_use_id": "ts", "content": ""}]}})
         text("slow done, also answered: " + folded["message"]["content"].split("\n")[1])
+    elif body == "hold":
+        tool_use(None, "th", "Bash", {"command": "sleep 20"})
+        while True:
+            held = json.loads(sys.stdin.readline())
+            if held.get("type") == "control_request" and held["request"].get("subtype") == "side_question":
+                side(held)
+            elif held.get("type") == "user":
+                if replay:
+                    out({**held, "isReplay": True})
+                if held["message"]["content"] == "release":
+                    break
+        tool_result(None, "th", "")
+        text("held done")
+    elif body == "agents2":
+        a, b, c = "toolu_a", "toolu_b", "toolu_c"
+        tool_use(None, a, "Agent", {"description": "Find the auth code", "subagent_type": "Explore", "prompt": "Look for the login code."})
+        tool_use(None, b, "Agent", {"description": "Check the tests", "subagent_type": "general-purpose", "prompt": "Run the tests."})
+        out({"type": "system", "subtype": "task_started", "task_id": "ta", "tool_use_id": a, "description": "Find the auth code"})
+        out({"type": "system", "subtype": "task_started", "task_id": "tb", "tool_use_id": b, "description": "Check the tests"})
+        out({"type": "user", "parent_tool_use_id": a, "message": {"content": [{"type": "text", "text": "Look for the login code."}]}})
+        tool_use(a, "toolu_a1", "Grep", {"pattern": "login"})
+        tool_use(b, "toolu_b1", "Bash", {"command": "pytest -q"})
+        tool_result(a, "toolu_a1", "auth.py:3")
+        out({"type": "assistant", "parent_tool_use_id": a, "message": {"content": [{"type": "text", "text": "Found it in auth.py."}]}})
+        tool_use(b, c, "Agent", {"description": "Read the failing test", "subagent_type": "Explore", "prompt": "Read test_x."})
+        tool_use(c, "toolu_c1", "Read", {"file_path": "/x/test_x.py"})
+        tool_result(c, "toolu_c1", "...")
+        tool_result(b, c, [{"type": "text", "text": "test_x expects 3."}])
+        tool_result(None, a, [{"type": "text", "text": "The login code is in auth.py:3."}])
+        out({"type": "user", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_result", "tool_use_id": b, "is_error": True, "content": "crashed"}]}})
+        text("both done")
+    elif body == "bgagent":
+        g = "toolu_g"
+        tool_use(None, g, "Agent", {"description": "Watch the build", "subagent_type": "general-purpose", "prompt": "Watch it.", "run_in_background": True})
+        out({"type": "system", "subtype": "task_started", "task_id": "tg", "tool_use_id": g, "description": "Watch the build"})
+        tool_result(None, g, "Async agent launched successfully.")
+        tool_use(g, "toolu_g1", "Bash", {"command": "make"})
+        text("started it")
+        result()
+        out({"type": "system", "subtype": "task_updated", "task_id": "tg", "patch": {"status": "completed"}})
+        out({"type": "system", "subtype": "task_notification", "task_id": "tg", "tool_use_id": g, "status": "completed", "summary": "The build passed."})
+        continue
     elif body == "big":
         text("ħ" * 30000)
     elif body == "crash":

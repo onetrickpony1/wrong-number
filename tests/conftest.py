@@ -21,10 +21,14 @@ class FakeTransport:
         self.archived: list[str] = []
         self.renamed: list[tuple[str, str]] = []
         self.looks: list[tuple[str, str, str]] = []  # (room, Claude's name there, picture file)
+        self.replies: list[tuple[str, str, str]] = []  # (room, the reply's event, the event it replies to)
+        self.created: list[tuple[str, str, str]] = []  # (room, name, topic)
         self.event = asyncio.Event()
 
-    async def send(self, room_id, text, *, notice=False):
+    async def send(self, room_id, text, *, notice=False, reply_to=""):
         self.sent.append((room_id, text, notice))
+        if reply_to:
+            self.replies.append((room_id, f"$ev{len(self.sent)}", reply_to))
         self.event.set()
         return f"$ev{len(self.sent)}"
 
@@ -44,8 +48,9 @@ class FakeTransport:
     async def typing(self, room_id, on):
         self.typing_log.append((room_id, on))
 
-    async def create_room(self, name, topic=""):
+    async def create_room(self, name, topic="", from_invite=False):
         self.rooms += 1
+        self.created.append((f"!room{self.rooms}:test", name, topic))
         return f"!room{self.rooms}:test"
 
     async def rename_room(self, room_id, name):
