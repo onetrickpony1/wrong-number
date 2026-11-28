@@ -26,9 +26,12 @@
 - **`/exit` closes a chat**, as in Claude Code (`/quit` and `/close` too), and closing a chat yourself takes it
   off your chat list: the bot removes you from the room, so Element files it with your old chats. Only rooms the
   bot made: from a room you made and invited it to, it just leaves. Turn this off with `archive_closed = false`.
-- **New chats without an invite to accept (Linux).** `sudo wrong-number auto-join setup` installs a small helper
-  that accepts the bot's invites to you. It runs as its own system user from root-owned code, and its sign-in for
-  your account is readable by that user only, so Claude sessions can't use it, as long as they can't become root.
+- **New chats without an invite to accept (Linux).** `wrong-number auto-join setup` prints the steps to install
+  a small helper that accepts the bot's invites to you: copy it and its installer into a root-owned folder, check
+  their SHA-256 sums against the release notes, and run that copy with the system's Python. Nothing from your home
+  folder, where Claude sessions could change it, runs as root or sees your password. The helper runs as its own
+  system user from root-owned code, and its sign-in for your account is readable by that user only, so Claude
+  sessions can't use it, as long as they can't become root.
   It never sends messages. The setup guide now also says plainly that the recommended Matrix server runs as your
   own user, so a Claude session could read its database or change its settings; run it as its own system user
   for full separation.

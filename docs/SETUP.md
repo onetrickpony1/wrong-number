@@ -161,10 +161,37 @@ Matrix never puts you in a room without your say, so each new chat arrives as an
 that, a small helper can accept the bot's invites for you:
 
 ```sh
-sudo wrong-number auto-join setup     # asks for your own Matrix password once
+wrong-number auto-join setup     # prints the steps to run; it does nothing as root itself
 wrong-number auto-join status
-sudo wrong-number auto-join remove    # undo: signs the helper out and deletes it
+wrong-number auto-join remove    # prints the step that signs the helper out and deletes it
 ```
+
+Run these as yourself, without sudo. `setup` prints four commands for you to run:
+
+```sh
+sudo install -d -m 755 -o root -g root /usr/local/lib/wrong-number
+sudo install -m 644 -o root -g root .../wrong_number/joiner.py .../wrong_number/joiner_setup.py /usr/local/lib/wrong-number/
+sha256sum /usr/local/lib/wrong-number/joiner.py /usr/local/lib/wrong-number/joiner_setup.py
+sudo /usr/bin/python3 -I /usr/local/lib/wrong-number/joiner_setup.py setup --config ~/.config/wrong-number/config.toml
+```
+
+The first two copy the helper (`joiner.py`) and its installer (`joiner_setup.py`) into a folder only root can
+change. The third shows their SHA-256 sums: compare them with the release notes of the version you installed
+before the last step. `setup` prints the sums too, but that printout comes from your home folder, where a Claude
+session could have changed wrong-number, so the release notes are what counts. Both files are short and use only
+Python's standard library, so you can also read the copies before running them. The last step runs the checked,
+root-owned installer with the system's Python in isolated mode (`-I`, which loads nothing from your folders). It
+refuses to run from anywhere else. It asks for your Matrix password once, signs the helper in, and sets up its
+user and service. Running `setup` again after an update prints the same steps, which replace the files.
+
+**Why not just `sudo wrong-number auto-join setup`?** wrong-number is installed in your home folder, which Claude
+sessions can change. Run as root, a changed copy would get root and your password. Earlier versions worked that
+way; now running it with sudo is refused.
+
+**One thing this doesn't cover: your terminal.** Your shell reads start-up files a session could have changed
+(trust always asks about those, but a session you allowed could still do it), for example to put its own `sudo`
+in front of the real one. If that worries you, run the four commands from a text console (Ctrl+Alt+F3) logged in
+as root, with the paths written out.
 
 The helper needs a sign-in for your own account, and anything holding that could post as you, including answering
 Claude's questions. So it is kept away from your user account, and from every Claude session, which runs as you:
@@ -172,7 +199,7 @@ Claude's questions. So it is kept away from your user account, and from every Cl
 - it runs as its own system user, `wrong-number-joiner`, and its sign-in is in `/var/lib/wrong-number-joiner`,
   readable by that user only;
 - its code is a root-owned copy in `/usr/local/lib/wrong-number`, run by the system's Python, so your account
-  can't change what runs with the key;
+  can't change what runs with the key, and the step that runs as root is a checked, root-owned copy too;
 - it only joins rooms the bot invited you to. It never sends a message.
 
 **This only helps if Claude can't become root.** If your account can use `sudo` without a password (a

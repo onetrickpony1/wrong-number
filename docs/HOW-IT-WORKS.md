@@ -355,7 +355,9 @@ is also sent to Claude as a message starting with `[notification]`.
 - `screenshot.py`: `!screen`, finding and running a screenshot tool
 - `search.py`: the lobby's `find`, searching every chat's transcript
 - `joiner.py`: the auto-join helper (standard library only; runs as its own user from a root-owned copy)
-- `autojoin.py`: `wrong-number auto-join setup | remove | status`
+- `joiner_setup.py`: installs and removes the helper as root (standard library only; runs only as a root-owned
+  copy in `/usr/local/lib/wrong-number`)
+- `autojoin.py`: `wrong-number auto-join setup | remove | status`; prints the root steps and never runs as root
 - `registry.py`: reading Claude Code's running-session files (`~/.claude/sessions`)
 - `notifying.py`: what buzzes (mute, quiet hours, long turns) and the lobby's `status`
 - `config.py`: settings and state files

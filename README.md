@@ -61,8 +61,9 @@ Claude:             Fixed: the handler was attached twice. Tests pass. Want me t
   Control, each get a read-only chat that follows what they do. When one stops at a permission prompt or a
   question, its chat buzzes you, with a link that opens the session in the Claude app if Remote Control is on.
   `!take` carries one on in the chat.
-- **No invites to accept (Linux, optional).** `sudo wrong-number auto-join setup` installs a helper, running as
-  its own system user, that accepts the bot's invites for you. See [SETUP.md](docs/SETUP.md) for how its key is
+- **No invites to accept (Linux, optional).** `wrong-number auto-join setup` prints the steps to install a
+  helper, running as its own system user, that accepts the bot's invites for you, and forgets chats the bot
+  closed so they leave your list. See [SETUP.md](docs/SETUP.md) for how its key is
   kept away from Claude and when that holds.
 - **Easy to tell apart.** Each chat gets its own picture, one of 30 animals handed out in turn, and Claude
   takes the chat's name in it, so "typing" shows which chat is busy.

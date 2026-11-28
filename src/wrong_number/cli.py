@@ -412,10 +412,10 @@ def build_parser() -> argparse.ArgumentParser:
     c = sub.add_parser("chats", help="list open chats")
     c.set_defaults(func=cmd_chats)
 
-    a = sub.add_parser("auto-join", help="join new chats without accepting an invite (Linux, run with sudo)")
+    a = sub.add_parser("auto-join", help="join new chats without accepting an invite (Linux; prints the steps to run as root)")
     a.add_argument("action", choices=["setup", "remove", "status"])
-    a.add_argument("--config", help="wrong-number's config.toml; default: that of the account that ran sudo")
-    a.add_argument("--password-stdin", action="store_true", help="read your Matrix password from standard input")
+    a.add_argument("--config", help="wrong-number's config.toml; default: yours")
+    a.add_argument("--password-stdin", action="store_true", help="have the root step read your Matrix password from standard input")
     a.set_defaults(func=cmd_auto_join)
     return p
 

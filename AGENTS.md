@@ -24,6 +24,10 @@ the CLI changes, check with a real run (see Tests) before trusting the fake.
 - Bump the version in `pyproject.toml`, `src/wrong_number/__init__.py`, and `VERSION` / `$Version` in `install.sh`
   and `install.ps1`: the installers install that release's wheel, so the release must attach
   `wrong_number-X.Y.Z-py3-none-any.whl`.
+- Put the SHA-256 sums of `src/wrong_number/joiner.py` and `src/wrong_number/joiner_setup.py` in the release
+  notes: owners compare their root-owned copies with them before running the auto-join installer as root.
+- `joiner.py` and `joiner_setup.py` use the standard library only and import nothing from wrong-number. Nothing
+  else in wrong-number may run as root.
 
 ## Tests
 
