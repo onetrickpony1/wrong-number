@@ -22,6 +22,28 @@ for replies, questions and problems, not for progress. When Claude writes text p
 steps start a new progress message below it, so the chat reads in order. If a turn ends with no text, a short
 `✓ Done.` message is sent so you still hear about it.
 
+## What buzzes your phone
+
+Whether a message buzzes is only a matter of how it is sent: as a normal message (buzzes) or as a notice (doesn't).
+Each message wrong-number sends is either a reply (Claude's text, `✓ Done.`) or a question (permission prompts,
+Claude's questions, Claude stopping, a mirror chat's "waiting for you", `wrong-number notify`), and:
+
+- In quiet hours (`quiet 23-08` in the lobby, on the computer's clock, across midnight too) nothing buzzes.
+- `!mute all` in a chat: nothing in it buzzes.
+- `!mute`: replies don't buzz, questions do.
+- Otherwise replies and questions buzz, as before.
+
+With `buzz_after_seconds` above 0, Claude's text during a turn is sent quietly, because only the end of the turn
+says whether it was a long one. When a turn that took at least that long ends, one short normal message follows,
+`✓ Done after 4 min 10 s: ` and the start of Claude's last reply, so the phone's notification shows what came of
+it. Quick turns, which you are probably watching anyway, don't buzz at all. Mute and quiet hours win over this.
+Mute is kept per chat and quiet hours for all chats in `state.json`. Chat help and `!status` show how a chat
+stands.
+
+`status` in the lobby lists every chat and mirror chat in one message: what it is doing (running a turn, idle,
+asleep, waiting for your answer), the current step and how long the turn has run, its model and mode, and whether
+it is muted, with quiet hours at the top.
+
 ## Subagents
 
 When Claude starts a subagent (the Agent tool), the progress message shows it with its type, task, tool count,
@@ -118,6 +140,31 @@ The chat takes the session's name from its transcript: the one you gave it with 
 Claude gave it, or else the name in the session list. A later `/rename` renames the chat too. Sessions run with
 transcripts turned off have nothing to follow, so they get no chat.
 
+### Waiting for you
+
+Claude Code keeps a small file per running session in `~/.claude/sessions/<pid>.json`, and `claude agents --json`
+shows the same `status`. Checked with Claude Code 2.1.332 in a real terminal session: while it is stopped at a
+permission prompt both show
+
+```
+"status": "waiting", "waitingFor": "permission prompt"
+```
+
+and while Claude's AskUserQuestion is up, `"status": "waiting", "waitingFor": "input needed"`. Otherwise `status`
+is `"busy"` or `"idle"` and `waitingFor` is absent; `statusUpdatedAt` (milliseconds) changes with each status.
+The CLI also knows a `"blocked"` status, which isn't treated as waiting for you. The file has `bridgeSessionId`
+(like `session_01...`) only while Remote Control is on; `https://claude.ai/code/<bridgeSessionId>` opens the
+session in the Claude app.
+
+When a mirrored session starts waiting, its chat gets one message that buzzes (`⏳ Waiting for you on the
+computer: a permission question`), once per wait: a wait is known by its `statusUpdatedAt`, saved in `state.json`,
+so a restart doesn't repeat it. When the wait ends, that message is edited to say so, which doesn't buzz. With
+Remote Control on, the message, the chat's first message and `!link` give the link, where you can type to the
+session and answer its questions; with it off, the chat says so and that `!take` carries the chat on here.
+`!mute` (or `!mute all`) in a mirror chat stops these alerts buzzing. The files are read with care: a missing
+file, half-written JSON, an oversized file or one whose `sessionId` doesn't match (a dead process whose pid was
+reused) counts as "nothing known". Nothing read from them goes anywhere but your own chat.
+
 Messages in a mirror chat can't reach the session, because Claude Code has no supported way to type into a
 session another program started. `!take` turns the chat into a normal one that carries the conversation on:
 where it stopped, or as a copy (`--fork-session`) while the original still runs, so two processes never write
@@ -188,4 +235,6 @@ is also sent to Claude as a message starting with `[notification]`.
 - `control.py`: the local control port and the run lock
 - `accounts.py`: following a Claude account switch
 - `mirror.py`: mirror chats of sessions started outside wrong-number
+- `registry.py`: reading Claude Code's running-session files (`~/.claude/sessions`)
+- `notifying.py`: what buzzes (mute, quiet hours, long turns) and the lobby's `status`
 - `config.py`: settings and state files
