@@ -2,15 +2,70 @@
 
 ## Unreleased
 
+## 0.1.1 - 2026-11-28
+
+### Features
+- **Renamed to wrong-number**, to match the naming of the other tools: the command is `wrong-number`, the
+  settings folder `~/.config/wrong-number` (`%APPDATA%\wrong-number` on Windows) and the variables `WRONG_NUMBER_*`.
+  Old settings move over on first start, the old `WRONGNUMBER_*` variables still work, and `wrongnumber` stays as
+  a second name for the command. The installers remove the old copy. If you run it as a service, rename the
+  service file and change its command (see SETUP.md).
+- **Terminal and phone together.** `wrong-number open` starts a chat in the current folder that you can type into
+  from the terminal and from your phone at once. `--chat NAME` joins an open chat.
+- **Mirror chats for your other sessions.** Claude sessions you start on the computer yourself (in a terminal,
+  with Remote Control or in the background) each get a read-only "🖥" chat that follows what they say and do.
+  `!take` carries one on as a normal chat, as a copy while the original still runs.
+- **Follows your Claude account.** When Claude Code is signed in to another account, open chats move to it: idle
+  ones at once, busy ones after their turn, each with a note. Signing out is reported in the lobby.
+- **Answered questions are marked.** A question now shows → Allowed, → Denied, or that it is no longer waiting.
+
+### Fixes
+- **A "yes" only answers the question you saw.** Before, a message written before a question appeared (queued
+  behind a download or a transcription), or a reply to any other message, could approve whatever was waiting.
+  Now only messages that arrive after the question count, and a reply counts only on the question itself.
+- **Spoken answers must be a plain "yes" or "no".** Before, a misheard "Okay." approved a request, and "always"
+  could be said. Now anything else is a no, and "always" needs typing.
+- **Prompts show what really runs.** Before, Claude's description could fake a prompt and push the real command
+  off screen, long commands and huge edits were cut without the rest attached, settings such as running outside
+  the sandbox or replacing every occurrence weren't shown, and hidden characters passed through. All are shown
+  or attached now, and diff lines no longer run together.
+- **Approving a plan never turns on "always".**
+- **Messages from `wrong-number notify` are marked** as coming from a program on your computer, so one can't pass
+  for a question.
+- **Forwarded file names can't pose as your words** in what Claude is told about a file.
+- **Other people in a room.** Before, anyone invited to a chat's room saw everything in it. Now the chat closes
+  and the bot leaves, and it won't use a room with someone else in it. Two chats can't share a name.
+- **The local control port is safer.** Its token is new on every start, clients check that the bridge really runs
+  before sending it, it never goes through an HTTP proxy, and idle connections are dropped.
+- **Saved files are private.** Diffs, long replies and spoken replies were readable by other users of the
+  computer; now files and folders are yours only. `wrong-number send` opens a file once and checks it as opened.
+- **Background subagents are no longer stopped as idle**, and a chat moving to a new account waits for them.
+- **A full disk no longer turns an approved plan into no** or leaves `!close` half done.
+- **`!stop` is no longer lost** while a chat is starting, and messages queued before it are dropped, with a note.
+- **A stuck Claude process can't freeze a chat.** A line over 64 MB, or a helper holding its output open, used to
+  hang the chat, `!restart` and even shutdown.
+- **Nothing is handled twice after a crash**, and messages still arriving at shutdown are handled.
+- **The progress message keeps up** with steps that come in while it is being updated, and is posted anew when
+  it grows too big to edit.
+- **`wrong-number notify` reports a slow bridge** instead of printing a traceback.
+- **Voice messages sent while Claude is working** no longer leave the chat looking busy for ever.
+- **Installers install the release**, not the newest unreleased code, and install without voice messages where
+  those can't be installed (Windows on ARM). Overrides are printed, and `UV_INSTALL_DIR` is honoured.
+- **Speech models are pinned** to checked versions.
+- **`wrong-number setup`** signs out the device from the last setup, and refuses plain `http://` except for this
+  computer. The service no longer restarts in a loop after the bot is signed out.
+- **SETUP.md**: the download step now works as written (the file name was wrong), with a stable version, a
+  checksum, the `well_known` setting Element X needs, and advice on Tailscale access and passwords.
+
 ## 0.1.0 - 2026-11-27
 
 ### Features
 - **First version.** One Matrix chat per Claude Code session, opened from a lobby chat or a direct chat with the
-  bot. Permission prompts and multiple-choice questions are answered in the chat. `wrongnumber notify` posts into a
+  bot. Permission prompts and multiple-choice questions are answered in the chat. `wrong-number notify` posts into a
   chat from scripts, and `--wake` hands the message to Claude too. Quiet chats sleep and wake with their
   conversation intact.
 - **Photos, files and voice messages.** Photos reach Claude as images and other files as saved paths. English
-  voice messages are transcribed on your computer (the `voice` extra) and can answer questions. `wrongnumber send`
+  voice messages are transcribed on your computer (the `voice` extra) and can answer questions. `wrong-number send`
   posts a file into a chat.
 - **Answer by tapping.** Questions come with 👍 and 👎, or number, reactions to tap.
 - **One quiet progress message per turn**, edited in place, with each subagent's task, steps and status.
@@ -19,5 +74,5 @@
 - **`!model`, `!mode` and `!usage`.** Switch model or permission mode per chat without a restart, and see how much
   of your Claude limits is used.
 - **Long edits come with a `.diff` file.**
-- **Old files are cleaned up.** Files wrongnumber saved or made are deleted after 30 days (`files_keep_days`).
-- **Online notices.** The lobby says when wrongnumber starts and when the computer wakes from sleep.
+- **Old files are cleaned up.** Files wrong-number saved or made are deleted after 30 days (`files_keep_days`).
+- **Online notices.** The lobby says when wrong-number starts and when the computer wakes from sleep.

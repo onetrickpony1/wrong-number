@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 from . import __version__
-from .config import Config, State, config_dir, load_config, save_config
+from .config import Config, State, config_dir, env, load_config, save_config
 
 
 def _ask(prompt: str, default: str = "") -> str:
@@ -22,11 +22,23 @@ def _ask(prompt: str, default: str = "") -> str:
     return answer or default
 
 
+def _safe_server(url: str) -> bool:
+    from urllib.parse import urlparse
+
+    u = urlparse(url)
+    if u.scheme == "https":
+        return True
+    return u.scheme == "http" and (u.hostname or "") in ("127.0.0.1", "localhost", "::1")
+
+
+EXIT_SIGNED_OUT = 3  # the service file tells systemd not to restart on this one
+
+
 def cmd_setup(args: argparse.Namespace) -> int:
     from nio import AsyncClient, LoginResponse
 
     cfg = load_config()
-    print("wrongnumber setup. Press Enter to keep the value in brackets.\n")
+    print("wrong-number setup. Press Enter to keep the value in brackets.\n")
     cfg.homeserver = (args.homeserver or _ask("Matrix server address (https://...)", cfg.homeserver)).rstrip("/")
     cfg.user_id = args.bot or _ask("Bot account, like @claude:example.org", cfg.user_id)
     cfg.owner = args.owner or _ask("Your own account, like @you:example.org", cfg.owner)
@@ -34,24 +46,39 @@ def cmd_setup(args: argparse.Namespace) -> int:
     if not (cfg.homeserver and cfg.user_id and cfg.owner):
         print("The server, the bot account and your account are all needed.", file=sys.stderr)
         return 2
-    password = os.environ.get("WRONGNUMBER_PASSWORD") or getpass.getpass(f"Password for {cfg.user_id}: ")
+    if not _safe_server(cfg.homeserver):
+        print("The server address must start with https:// (plain http:// is only allowed for this computer, "
+              "like http://127.0.0.1:6167), or the password and token would cross the network unencrypted.", file=sys.stderr)
+        return 2
+    old_token = cfg.access_token
+    password = env("PASSWORD") or getpass.getpass(f"Password for {cfg.user_id}: ")
 
     async def login_and_lobby() -> int:
         client = AsyncClient(cfg.homeserver, cfg.user_id)
         try:
-            resp = await client.login(password, device_name="wrongnumber")
+            resp = await client.login(password, device_name="wrong-number")
             if not isinstance(resp, LoginResponse):
                 print(f"Sign-in failed: {getattr(resp, 'message', resp)}", file=sys.stderr)
                 return 1
             cfg.access_token, cfg.device_id, cfg.user_id = resp.access_token, resp.device_id, resp.user_id
             path = save_config(cfg)
             print(f"Signed in. Settings saved to {path}")
+            if old_token and old_token != cfg.access_token:
+                # Sign out the device from the last setup, so its token stops working
+                old = AsyncClient(cfg.homeserver, cfg.user_id)
+                old.access_token = old_token
+                try:
+                    await old.logout()
+                except Exception:
+                    pass
+                finally:
+                    await old.close()
             state = State()
             if not state.lobby:
                 from nio import RoomCreateError, RoomPreset
 
                 room = await client.room_create(
-                    name="wrongnumber",
+                    name="wrong-number",
                     topic="Open and manage Claude chats here. Send help.",
                     invite=[cfg.owner],
                     is_direct=True,
@@ -69,14 +96,14 @@ def cmd_setup(args: argparse.Namespace) -> int:
 
     code = asyncio.run(login_and_lobby())
     if code == 0:
-        print("\nNext: wrongnumber run   (or install the background service: see docs/SETUP.md)")
+        print("\nNext: wrong-number run   (or install the background service: see docs/SETUP.md)")
     return code
 
 
 def cmd_run(args: argparse.Namespace) -> int:
     cfg = load_config()
     if not (cfg.homeserver and cfg.access_token and cfg.owner):
-        print("Not set up yet. Run: wrongnumber setup", file=sys.stderr)
+        print("Not set up yet. Run: wrong-number setup", file=sys.stderr)
         return 2
     if not shutil.which(cfg.claude_command) and not Path(cfg.claude_command).exists():
         print(f"Can't find the Claude command {cfg.claude_command!r}. Set claude_command in {config_dir() / 'config.toml'}", file=sys.stderr)
@@ -85,16 +112,13 @@ def cmd_run(args: argparse.Namespace) -> int:
         level=logging.DEBUG if args.verbose else logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
-    logging.getLogger("nio").setLevel(logging.WARNING)
-    from .control import list_chats
+    # nio logs every malformed event in full at warning level: anyone in a room could fill the disk
+    logging.getLogger("nio").setLevel(logging.ERROR)
+    from .control import acquire_run_lock
 
-    state = State()
-    try:
-        list_chats(state)
-    except (ConnectionError, RuntimeError):
-        pass
-    else:
-        print("wrongnumber is already running on this computer.", file=sys.stderr)
+    lock = acquire_run_lock()
+    if lock is None:
+        print("wrong-number is already running on this computer.", file=sys.stderr)
         return 1
     try:
         asyncio.run(_run(cfg))
@@ -104,9 +128,11 @@ def cmd_run(args: argparse.Namespace) -> int:
         from .matrix import SignedOut
 
         if isinstance(exc, SignedOut):
-            print(f"wrongnumber: {exc}", file=sys.stderr)
-            return 1
+            print(f"wrong-number: {exc}", file=sys.stderr)
+            return EXIT_SIGNED_OUT
         raise
+    finally:
+        lock.close()
     return 0
 
 
@@ -128,6 +154,14 @@ async def _run(cfg: Config) -> None:
     speaker = Speaker(cfg.tts_voice) if cfg.voice_replies and Speaker.available() else None
     bridge = Bridge(cfg, state, transport, transcriber=transcriber, speaker=speaker)
     control = await start_control(bridge, state)
+    from .accounts import AccountWatcher
+    from .mirror import Mirrors
+    from .session import resolve_command
+
+    claude = resolve_command(cfg.claude_command)
+    accounts = AccountWatcher(bridge, claude) if cfg.follow_account_switch else None
+    if cfg.mirror_sessions:
+        bridge.mirrors = Mirrors(bridge, claude)
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -137,7 +171,7 @@ async def _run(cfg: Config) -> None:
             pass
 
     async def reaper() -> None:
-        await bridge.announce("wrongnumber is online.")
+        await bridge.announce("wrong-number is online.")
         last = _time.time()
         last_prune = -1.0
         while True:
@@ -157,9 +191,25 @@ async def _run(cfg: Config) -> None:
             except Exception:
                 logging.exception("idle check failed")
 
-    tasks = [asyncio.create_task(transport.run(bridge)), asyncio.create_task(reaper())]
+    async def watcher() -> None:
+        """Every few seconds: a Claude account switch, and sessions to show in mirror chats."""
+        if accounts:
+            await accounts.start()
+        while True:
+            try:
+                if accounts:
+                    await accounts.check()
+                    await bridge.apply_account_switch()  # chats still waiting to move over
+                if bridge.mirrors is not None:
+                    await bridge.mirrors.poll()
+            except Exception:
+                logging.exception("session watch failed")
+            await asyncio.sleep(10)
+
+    tasks = [asyncio.create_task(transport.run(bridge)), asyncio.create_task(reaper()),
+             asyncio.create_task(watcher())]
     waiter = asyncio.create_task(stop.wait())
-    logging.info("wrongnumber %s running as %s for %s", __version__, cfg.user_id, cfg.owner)
+    logging.info("wrong-number %s running as %s for %s", __version__, cfg.user_id, cfg.owner)
     try:
         done, _ = await asyncio.wait([waiter, *tasks], return_when=asyncio.FIRST_COMPLETED)
         for t in done:
@@ -171,7 +221,8 @@ async def _run(cfg: Config) -> None:
         for t in tasks + [waiter]:
             t.cancel()
         await bridge.shutdown()
-        await control.cleanup()
+        control.close()
+        await control.wait_closed()
         state.control_port = 0
         state.save()
         await transport.close()
@@ -184,11 +235,11 @@ def cmd_notify(args: argparse.Namespace) -> int:
     if not text.strip():
         print("Nothing to send.", file=sys.stderr)
         return 2
-    chat = args.chat if args.chat is not None else os.environ.get("WRONGNUMBER_CHAT", "")
+    chat = args.chat if args.chat is not None else env("CHAT")
     try:
         send_notify(State(), text.strip(), chat=chat, wake=args.wake)
     except (ConnectionError, RuntimeError) as exc:
-        print(f"wrongnumber notify: {exc}", file=sys.stderr)
+        print(f"wrong-number notify: {exc}", file=sys.stderr)
         return 1
     return 0
 
@@ -198,15 +249,99 @@ def cmd_send(args: argparse.Namespace) -> int:
 
     path = os.path.abspath(os.path.expanduser(args.path))
     if not os.path.isfile(path):
-        print(f"wrongnumber send: no file at {path}", file=sys.stderr)
+        print(f"wrong-number send: no file at {path}", file=sys.stderr)
         return 2
-    chat = args.chat if args.chat is not None else os.environ.get("WRONGNUMBER_CHAT", "")
+    chat = args.chat if args.chat is not None else env("CHAT")
     try:
         send_file(State(), path, chat=chat, caption=args.caption or "")
     except (ConnectionError, RuntimeError) as exc:
-        print(f"wrongnumber send: {exc}", file=sys.stderr)
+        print(f"wrong-number send: {exc}", file=sys.stderr)
         return 1
     return 0
+
+
+def cmd_open(args: argparse.Namespace) -> int:
+    """A chat you use from this terminal and from your phone at once."""
+    import threading
+
+    from .control import events, open_chat, say
+
+    state = State()
+    cwd = os.path.abspath(os.path.expanduser(args.folder or os.getcwd()))
+    try:
+        info = open_chat(state, args.name or "", cwd, chat=args.chat or "")
+    except (ConnectionError, RuntimeError) as exc:
+        print(f"wrong-number open: {exc}", file=sys.stderr)
+        return 1
+    room = info["room"]
+    print(f"Chat {info['name']!r} in {info['cwd']}. It is also in your chat app: type here or there.")
+    print("Answer questions with yes, no or always. Commands: !stop, !status, !agents, !close. Ctrl+D leaves "
+          "(the chat stays open).\n")
+    done = threading.Event()
+
+    def typing() -> None:
+        try:
+            for line in sys.stdin:
+                if line.strip():
+                    try:
+                        say(state, room, line.rstrip("\n"))
+                    except (ConnectionError, RuntimeError) as exc:
+                        print(f"(not sent: {exc})", flush=True)
+        finally:
+            done.set()
+
+    threading.Thread(target=typing, daemon=True).start()
+    after, shown = 0, {}
+    try:
+        while not done.is_set():
+            try:
+                got = events(state, room, after)
+            except ConnectionError as exc:
+                print(f"wrong-number open: {exc}", file=sys.stderr)
+                return 1
+            except RuntimeError:
+                continue  # a slow answer: ask again
+            for number, kind, text, event_id in got.get("items", []):
+                after = max(after, number)
+                _print_item(kind, text, event_id, shown)
+            if got.get("closed"):
+                print("The chat was closed.")
+                return 0
+    except KeyboardInterrupt:
+        pass
+    print("Left the chat. It stays open in your chat app.")
+    return 0
+
+
+def _print_item(kind: str, text: str, event_id: str, shown: dict) -> None:
+    import re
+
+    from .render import reveal
+
+    # Escape codes in Claude's text could hide or rewrite what the terminal shows (or set the
+    # clipboard), so every control character is shown as a marker, not passed through.
+    text = reveal(text)
+
+    def plain(t: str) -> str:
+        return re.sub(r"\*\*(.+?)\*\*", r"\1", t)
+
+    if kind == "terminal":
+        return  # what was typed here
+    if kind == "you":
+        print(f"[phone] you: {text}", flush=True)
+    elif kind == "edit":
+        # Only what changed at the end, like "✓ Done in 3 s" or "→ Allowed"
+        last = plain(text.strip().splitlines()[-1]) if text.strip() else ""
+        if last and shown.get(event_id) != last:
+            shown[event_id] = last
+            print(f"  {last}", flush=True)
+    elif kind == "file":
+        print(f"[file] {text}", flush=True)
+    else:
+        if event_id:
+            shown[event_id] = plain(text.strip().splitlines()[-1]) if text.strip() else ""
+        print(plain(text), flush=True)
+        print(flush=True)
 
 
 def cmd_chats(args: argparse.Namespace) -> int:
@@ -217,8 +352,8 @@ def cmd_chats(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="wrongnumber", description="Talk to Claude Code sessions on this computer through Matrix chats.")
-    p.add_argument("--version", action="version", version=f"wrongnumber {__version__}")
+    p = argparse.ArgumentParser(prog="wrong-number", description="Talk to Claude Code sessions on this computer through Matrix chats.")
+    p.add_argument("--version", action="version", version=f"wrong-number {__version__}")
     sub = p.add_subparsers(dest="command")
 
     s = sub.add_parser("setup", help="sign the bot in and create the lobby chat")
@@ -243,6 +378,12 @@ def build_parser() -> argparse.ArgumentParser:
     f.add_argument("--chat", help="chat name; default is the chat this command runs in, else the lobby")
     f.add_argument("--caption", help="text to go with the file")
     f.set_defaults(func=cmd_send)
+
+    o = sub.add_parser("open", help="start (or join) a chat here in the terminal; it shows in your chat app too")
+    o.add_argument("folder", nargs="?", help="folder Claude works in; default: this one")
+    o.add_argument("-n", "--name", help="chat name; default: the folder's name")
+    o.add_argument("--chat", help="join an open chat by name instead of starting one")
+    o.set_defaults(func=cmd_open)
 
     c = sub.add_parser("chats", help="list open chats")
     c.set_defaults(func=cmd_chats)

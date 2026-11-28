@@ -1,12 +1,12 @@
 # Configuration
 
-Settings are in `config.toml` in wrongnumber's config folder:
+Settings are in `config.toml` in wrong-number's config folder:
 
-- Linux and macOS: `~/.config/wrongnumber/`
-- Windows: `%APPDATA%\wrongnumber\`
+- Linux and macOS: `~/.config/wrong-number/`
+- Windows: `%APPDATA%\wrong-number\`
 
-Set `WRONGNUMBER_HOME` to use another folder. `wrongnumber setup` writes the file. Edit it by hand for the rest, then
-restart wrongnumber.
+`XDG_CONFIG_HOME` moves the Linux and macOS folder as usual. Set `WRONG_NUMBER_HOME` to use another folder. `wrong-number setup` writes the file. Edit it by hand for the rest, then
+restart wrong-number.
 
 | Setting | Default | What it does |
 |---|---|---|
@@ -22,19 +22,32 @@ restart wrongnumber.
 | `idle_minutes` | `30` | quiet chats are stopped after this long. `0` keeps them running |
 | `max_running` | `4` | sessions running at once before the quietest idle one is put to sleep. Busy chats are never stopped, so more can run while all are busy |
 | `show_tools` | `true` | show Claude's steps and subagents in a progress message |
-| `voice_model` | `small.en` | speech model for voice messages. `base.en` is faster and smaller, `medium.en` more accurate |
+| `voice_model` | `small.en` | speech model for voice messages. `base.en` is faster and smaller, `medium.en` more accurate. The default is pinned to a checked version; other names are downloaded as they are |
 | `voice_language` | `en` | language of voice messages. Empty means detect it |
 | `files_dir` | `files` in the config folder | where files you send are saved, in one folder per chat |
-| `max_file_mb` | `100` | largest file you can send in, or `wrongnumber send` out |
-| `files_keep_days` | `30` | files wrongnumber saved or made (names starting with a date and time) older than this are deleted, in the chat folders and `outgoing` only. Other files are never touched, and nothing is pruned if `files_dir` holds the settings. `0` turns it off |
+| `max_file_mb` | `100` | largest file you can send in, or `wrong-number send` out |
+| `files_keep_days` | `30` | files wrong-number saved or made (names starting with a date and time) older than this are deleted, in the chat folders and `outgoing` only. Other files are never touched, and nothing is pruned if `files_dir` holds the settings. `0` turns it off |
 | `voice_replies` | `true` | answer voice messages with a voice message as well as text |
 | `tts_voice` | `en_GB-jenny_dioco-medium` | voice for spoken replies, any [Piper voice](https://huggingface.co/rhasspy/piper-voices) name, like `en_US-lessac-medium` |
-| `announce_online` | `true` | say in the lobby when wrongnumber starts, and when the computer wakes from sleep |
+| `announce_online` | `true` | say in the lobby when wrong-number starts, and when the computer wakes from sleep |
+| `follow_account_switch` | `true` | when you sign Claude Code in to another account, move open chats to it (idle ones at once, busy ones after their turn) |
+| `mirror_sessions` | `true` | give every Claude session started outside wrong-number on this computer a read-only chat (see SETUP.md) |
 
 `!model` and `!mode` settings are kept per chat in `state.json`, and win over `model` and `permission_mode`.
 
 Your normal Claude Code settings still apply on top: permission rules in `~/.claude/settings.json` decide what is
 allowed without asking, exactly as in a terminal.
 
-`state.json` in the same folder holds the chats, their session IDs and the local control port. You don't need to
-edit it.
+`state.json` in the same folder holds the chats, their session IDs, mirror chats and the local control port, and
+`run.lock` shows a running wrong-number. You don't need to edit either. The control token in `state.json` is new
+every time wrong-number starts.
+
+## Environment variables
+
+| Variable | What it does |
+|---|---|
+| `WRONG_NUMBER_HOME` | the config folder (instead of the default above) |
+| `WRONG_NUMBER_CHAT` | set by wrong-number in each chat's Claude process; `notify` and `send` post into that chat by default |
+| `WRONG_NUMBER_PASSWORD` | the bot's password for `wrong-number setup`, instead of asking (for scripted setups) |
+| `WRONG_NUMBER_SOURCE` | installers only: what to install instead of the release, like a local wheel. Printed when set |
+| `WRONG_NUMBER_PYTHON` | installers only: the Python version for wrong-number (default 3.12). Printed when set |

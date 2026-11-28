@@ -1,6 +1,6 @@
 """Speech to text for voice messages, on this computer, with faster-whisper.
 
-faster-whisper is an optional extra (``wrongnumber[voice]``). The model is
+faster-whisper is an optional extra (``wrong-number[voice]``). The model is
 loaded on the first voice message and unloaded again when voice messages stop
 for a while, so it only uses memory while you're using it.
 """
@@ -13,6 +13,9 @@ import time
 
 log = logging.getLogger(__name__)
 
+
+# Hugging Face commits checked when this release was made (Systran/faster-whisper-<name>)
+PINNED_MODELS = {"small.en": "d1d751a5f8271d482d14ca55d9e2deeebbae577f"}
 
 class VoiceUnavailable(RuntimeError):
     pass
@@ -40,10 +43,12 @@ class Transcriber:
             from faster_whisper import WhisperModel
         except ImportError:
             raise VoiceUnavailable(
-                "voice messages need the voice extra. Reinstall with: uv tool install --force 'wrongnumber[voice]'"
+                "voice messages need the voice extra. Reinstall with: uv tool install --force 'wrong-number[voice]'"
             ) from None
         log.info("loading speech model %s (downloaded on first use)", self.model_name)
-        return WhisperModel(self.model_name, device="cpu", compute_type="int8")
+        # The default model is pinned to a known revision, so a changed upload can't swap it
+        revision = PINNED_MODELS.get(self.model_name)
+        return WhisperModel(self.model_name, device="cpu", compute_type="int8", revision=revision)
 
     def _run(self, path: str) -> str:
         if self._model is None:

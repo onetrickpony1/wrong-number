@@ -1,6 +1,6 @@
 import asyncio
 
-from wrongnumber.config import Chat
+from wrong_number.config import Chat
 
 OWNER = "@me:test"
 
@@ -106,9 +106,9 @@ def test_notify_and_wake(make_bridge):
         await b.on_message(s.lobby, OWNER, "new pr watch")
         room = "!room1:test"
         await b.notify("", "lobby note")
-        assert "lobby note" in t.texts(s.lobby)
+        assert any(x.endswith("\n\nlobby note") and x.startswith("📣") for x in t.texts(s.lobby))
         await b.notify("PR watch", "PR #12 is ready", wake=True)
-        assert "PR #12 is ready" in t.texts(room)
+        assert any(x.endswith("PR #12 is ready") for x in t.texts(room))
         await t.wait_for(lambda: "echo:[notification] PR #12 is ready" in t.texts(room))
         try:
             await b.notify("nope", "x")
@@ -169,7 +169,7 @@ def test_list_and_close_from_lobby(make_bridge):
 
 def test_resume_finds_session_folder(make_bridge, tmp_path, monkeypatch):
     import json
-    from wrongnumber import core
+    from wrong_number import core
 
     proj = tmp_path / "projects" / "-x"
     proj.mkdir(parents=True)

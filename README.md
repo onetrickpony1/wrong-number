@@ -1,4 +1,4 @@
-# wrongnumber
+# wrong-number
 
 Talk to Claude Code sessions on your own computer from a Matrix chat app, such as Element on your phone. Each
 chat is its own Claude Code session with the same tools, settings and folders as one started in a terminal.
@@ -6,11 +6,11 @@ Permission prompts and questions arrive in the chat, and scripts can message you
 
 ```
 You (lobby):        new site fixes in ~/Apps/site
-wrongnumber:        Opened site fixes. Look for it in your chat list.
+wrong-number:        Opened site fixes. Look for it in your chat list.
 
 You (site fixes):   The contact form sends twice. Find out why and fix it.
-wrongnumber:        → Bash: grep -rn "submit" src/
-wrongnumber:        Allow Edit? src/form.js  ...  Reply yes, no, or always.
+wrong-number:        → Bash: grep -rn "submit" src/
+wrong-number:        Allow Edit? src/form.js  ...  Reply yes, no, or always.
 You:                yes
 Claude:             Fixed: the handler was attached twice. Tests pass. Want me to open a PR?
 ```
@@ -23,7 +23,7 @@ Claude:             Fixed: the handler was attached twice. Tests pass. Want me t
   files, memory, MCP servers, skills and permission rules, exactly as a terminal session does.
 - **Photos, files and voice.** Send a photo and Claude sees it. Send a PDF or any other file and it is saved on
   your computer for Claude to open. English voice messages are transcribed on your computer (nothing is sent
-  anywhere else), and you see what was heard. Claude sends files back with `wrongnumber send`, and images show
+  anywhere else), and you see what was heard. Claude sends files back with `wrong-number send`, and images show
   inline.
 - **Permission prompts in the chat.** Tap 👍 or 👎, or reply `yes`, `no` or `always`. Any other reply is a no,
   and Claude gets your words as the reason. Claude's multiple-choice questions arrive as numbered lists you can
@@ -36,13 +36,21 @@ Claude:             Fixed: the handler was attached twice. Tests pass. Want me t
   computer, as well as in text.
 - **Per-chat model and mode.** `!model opus` or `!mode plan` changes one chat without a restart. `!usage`
   shows how much of your Claude limits is used.
-- **Messages at set points.** `wrongnumber notify "PR #12 is ready"` posts into a chat from any script, cron job or
+- **Messages at set points.** `wrong-number notify "PR #12 is ready"` posts into a chat from any script, cron job or
   Claude itself. `--wake` also hands the message to Claude, so it can act on it.
 - **Carry on anywhere.** Sessions are saved as usual: `claude --resume` opens a chat's session in a terminal, and
   `resume SESSION-ID` in the lobby opens a terminal session as a chat.
+- **Terminal and phone together.** `wrong-number open` starts a chat you can type into from the terminal and from
+  your phone at once.
+- **See your other sessions.** Claude sessions you start on the computer yourself, in a terminal or with Remote
+  Control, each get a read-only chat that follows what they do. `!take` carries one on in the chat.
+- **Follows your Claude account.** Sign Claude Code in to another account and open chats move to it, each when it
+  is idle, with a note in the chat.
 - **Light on memory.** Quiet chats are put to sleep after 30 minutes and wake up on your next message, with the
-  conversation intact. Past four running chats, the quietest idle one is put to sleep. A busy chat is never stopped.
-- **Only you.** The bot obeys one Matrix account, yours, and ignores everyone else.
+  conversation intact. Past four running chats, the quietest idle one is put to sleep. A busy chat, or one with a
+  background subagent still working, is never stopped.
+- **Only you.** The bot obeys one Matrix account, yours, and ignores everyone else. If anyone else joins a chat's
+  room, the chat is closed, because they would see everything in it.
 
 ## Install
 
@@ -52,17 +60,17 @@ shows how to run a small private Matrix server on your own computer, reachable o
 Windows:
 
 ```
-powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/onetrickpony1/wrongnumber/main/install.ps1 | iex"
+powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/onetrickpony1/wrong-number/main/install.ps1 | iex"
 ```
 
 Linux / macOS:
 
 ```
-curl -LsSf https://raw.githubusercontent.com/onetrickpony1/wrongnumber/main/install.sh | sh
+curl -LsSf https://raw.githubusercontent.com/onetrickpony1/wrong-number/main/install.sh | sh
 ```
 
 Or download `install.cmd` (Windows) or `install.command` (macOS) from the
-[latest release](https://github.com/onetrickpony1/wrongnumber/releases/latest) and double-click it. Run the same
+[latest release](https://github.com/onetrickpony1/wrong-number/releases/latest) and double-click it. Run the same
 line, or the same file, again to update.
 
 The installer includes voice messages. About 500 MB of speech model is downloaded on the first voice message.
@@ -70,8 +78,8 @@ The installer includes voice messages. About 500 MB of speech model is downloade
 ## Use
 
 ```
-wrongnumber setup     # sign the bot in and create the lobby chat
-wrongnumber run       # run the bridge; leave it running (docs/SETUP.md has a background service)
+wrong-number setup     # sign the bot in and create the lobby chat
+wrong-number run       # run the bridge; leave it running (docs/SETUP.md has a background service)
 ```
 
 Accept the lobby invite in your app and send `help`.
@@ -85,6 +93,17 @@ In the lobby:
 | `list` | shows your chats and what each is doing |
 | `close NAME` | ends a chat; its session stays on disk |
 
+In a terminal on the computer:
+
+```
+wrong-number open              # a new chat for this folder, used here and on your phone at once
+wrong-number open --chat NAME  # join an open chat from the terminal
+```
+
+Type in either place: both see everything, and questions can be answered from either. Claude sessions you start
+with plain `claude` (in a terminal or with Remote Control) get a read-only "🖥" chat each; send `!take` there
+to carry one on as a normal chat.
+
 In a chat:
 
 | Command | What it does |
@@ -94,30 +113,33 @@ In a chat:
 | `!model NAME`, `!mode NAME` | switches model or permission mode for this chat |
 | `!usage` | shows how much of your Claude limits is used |
 | `!restart` | restarts Claude with the conversation intact |
-| `!status`, `!close` | shows the folder and session ID, ends the chat |
+| `!status`, `!close` | shows the folder and session ID, ends the chat (also: leave the room in your app) |
 
 Everything else goes to Claude.
 
 From scripts:
 
 ```
-wrongnumber notify "Nightly build finished"                  # into the lobby
-wrongnumber notify --chat "site fixes" "CI is green"         # into one chat
-gh pr checks 12 --watch && wrongnumber notify --wake "PR #12 checks passed"
-wrongnumber send screenshot.png --caption "The new header"   # a file into the chat
+wrong-number notify "Nightly build finished"                  # into the lobby
+wrong-number notify --chat "site fixes" "CI is green"         # into one chat
+gh pr checks 12 --watch && wrong-number notify --wake "PR #12 checks passed"
+wrong-number send screenshot.png --caption "The new header"   # a file into the chat
 ```
 
-Inside a chat, Claude already knows about `wrongnumber notify`: ask it to "tell me when the PR is ready" and it
+Inside a chat, Claude already knows about `wrong-number notify`: ask it to "tell me when the PR is ready" and it
 starts a detached watcher that messages you, even if the chat has gone to sleep by then.
 
 ## Notes
 
 - **Anyone who controls your Matrix account controls your computer.** Use a strong password, and prefer a private
   server you run yourself.
-- wrongnumber doesn't support end-to-end encryption. Chats it opens are unencrypted, and it leaves encrypted rooms
+- wrong-number doesn't support end-to-end encryption. Chats it opens are unencrypted, and it leaves encrypted rooms
   with a message saying why. On a server that runs on your own computer and is reachable only over Tailscale,
   messages never leave your devices.
-- Linux and Windows are supported. macOS should work but is untested.
+- Linux and Windows are supported. macOS is tested in CI but not used day to day.
+- Answers to a question count only when they arrive after it, so a "yes" you wrote to something else never approves
+  a request. A reply (the app's Reply) counts only on the question itself. Spoken answers must be a plain "yes" or
+  "no".
 - More detail: [docs/SETUP.md](docs/SETUP.md), [docs/CONFIGURATION.md](docs/CONFIGURATION.md),
   [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
 

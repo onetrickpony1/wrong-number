@@ -41,6 +41,70 @@ def _short(value: Any, limit: int, note: bool = False) -> str:
     return text[: limit - 1] + "…"
 
 
+# Characters that reorder or hide text (Trojan Source style), shown as visible markers instead
+_HIDDEN = re.compile("[\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\u00ad\u2028\u2029\u2800\u3164\uffa0"
+                     "\u061c\u180e\u034f\u115f\u1160\ufe00-\ufe0f\U000e0000-\U000e007f\U000e0100-\U000e01ef"
+                     # every control character but line break and tab, including carriage return:
+                     # Markdown shows \r as a new line, the shell doesn't
+                     "\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def reveal(text: str) -> str:
+    """Make invisible and direction-changing characters visible, like ⟨U+202E⟩."""
+    return _HIDDEN.sub(lambda m: f"⟨U+{ord(m.group()):04X}⟩", text)
+
+
+def inline_code(text: str) -> str:
+    """An inline code span that the text inside can't break out of, on one line."""
+    text = reveal(text).replace("\r", "").replace("\n", "⏎")
+    longest = max((len(m) for m in re.findall(r"`+", text)), default=0)
+    fence = "`" * (longest + 1)
+    pad = " " if text.startswith("`") or text.endswith("`") or not text else ""
+    return f"{fence}{pad}{text}{pad}{fence}"
+
+
+def plain(text: str, limit: int = 200) -> str:
+    """Untrusted text as one plain line: no markdown, no line breaks, no padding."""
+    text = re.sub(r"\s+", " ", reveal(str(text))).strip()
+    if len(text) > limit:
+        text = text[: limit - 1] + "…"
+    # Only what can start formatting mid-line (and # or a list marker at the start), so the
+    # plain-text copy apps show in notifications stays readable
+    text = re.sub(r"([\\`*_\[\]|~<>])", r"\\\1", text)
+    return re.sub(r"^([#+\-]|\d+\.)", r"\\\1", text)
+
+
+def command_view(command: str, limit: int = 3000) -> tuple[str, bool]:
+    """A command for display, and whether it was shortened (then the full one is attached).
+
+    Runs of blank lines and long runs of spaces, which could push the real
+    command out of view, are collapsed and counted."""
+    text = reveal(command.strip())
+    shortened = False
+
+    def blank_lines(m: re.Match) -> str:
+        nonlocal shortened
+        shortened = True
+        return f"\n⟨{m.group().count(chr(10)) - 1} blank lines removed⟩\n"
+
+    def spaces(m: re.Match) -> str:
+        nonlocal shortened
+        shortened = True
+        return f" ⟨{len(m.group())} spaces⟩ "
+
+    # Any kind of space counts as padding (no-break and ideographic spaces too)
+    text = re.sub(r"\n(?:[^\S\n]*\n){2,}", blank_lines, text)
+    text = re.sub(r"[^\S\n]{40,}", spaces, text)
+    if len(text) > limit:
+        head, tail = text[: limit * 2 // 3], text[-limit // 4:]
+        text = f"{head}\n⟨… {len(text) - len(head) - len(tail):,} characters not shown …⟩\n{tail}"
+        shortened = True
+    lines = command.count("\n") + 1
+    if lines > 20:
+        text = f"⟨{lines} lines⟩\n{text}"
+    return text, shortened
+
+
 def code_block(text: str) -> str:
     """A fenced block that the text inside can't break out of."""
     longest = max((len(m) for m in re.findall(r"`+", text)), default=0)
@@ -58,15 +122,59 @@ def tool_summary(name: str, tool_input: dict[str, Any], limit: int = 200) -> str
     return name
 
 
+# The input fields each prompt shows itself; any other field is listed, so nothing that
+# changes what runs is approved unseen.
+SHOWN_FIELDS = {
+    "Bash": {"command", "description"},
+    "Edit": {"file_path", "old_string", "new_string"},
+    "MultiEdit": {"file_path", "edits"},
+    "Write": {"file_path", "content"},
+    "NotebookEdit": {"notebook_path", "new_source"},
+    "ExitPlanMode": {"plan"},
+}
+WARNINGS = {
+    "dangerouslyDisableSandbox": "⚠ **Runs outside the sandbox.**",
+    "replace_all": "⚠ **Replaces every occurrence**, not only the one shown.",
+    "run_in_background": "Runs in the background.",
+}
+
+
+def _path_line(path: str) -> str:
+    import os
+
+    shown = inline_code(os.path.normpath(path) if path else "")
+    if path and (".." in path.replace("\\", "/").split("/") or "\n" in path or _HIDDEN.search(path)):
+        shown += f" ⚠ as given: {inline_code(path)}"
+    return shown
+
+
+def _other_fields(name: str, tool_input: dict[str, Any]) -> str:
+    shown = SHOWN_FIELDS.get(name)
+    if shown is None:
+        return ""
+    lines = []
+    edits = tool_input.get("edits") if name == "MultiEdit" else None
+    if any(isinstance(e, dict) and e.get("replace_all") for e in edits or []):
+        lines.append(WARNINGS["replace_all"])
+    for key, value in tool_input.items():
+        if key in shown or value in (None, False, "", [], {}):
+            continue
+        lines.append(WARNINGS.get(key) or f"Also: {inline_code(key)} = {inline_code(_short(value, 200))}")
+    return "\n".join(lines)
+
+
 def permission_prompt(name: str, tool_input: dict[str, Any], diff: str | None = None) -> str:
     if name == "Bash":
-        detail = code_block(_short(tool_input.get("command", ""), 3000, note=True))
+        command, shortened = command_view(str(tool_input.get("command", "")))
+        detail = code_block(command)
+        if shortened:
+            detail += "\n\nShortened for the phone: the full command is in the attached file."
         why = tool_input.get("description")
-        head = f"**Allow Bash?** {why}" if why else "**Allow Bash?**"
+        head = f"**Allow Bash?** {plain(why)}" if why else "**Allow Bash?**"
     elif name in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
-        head = f"**Allow {name}?** `{tool_input.get('file_path') or tool_input.get('notebook_path', '')}`"
+        head = f"**Allow {name}?** {_path_line(str(tool_input.get('file_path') or tool_input.get('notebook_path') or ''))}"
         body = diff if diff is not None else edit_diff(name, tool_input)
-        detail = code_block(_short(body, 1500, note=True)) if body else ""
+        detail = code_block(reveal(_short(body, 1500, note=True))) if body else ""
         if name == "Write":
             note = overwrite_note(tool_input.get("file_path", ""))
             if not body:
@@ -74,13 +182,17 @@ def permission_prompt(name: str, tool_input: dict[str, Any], diff: str | None = 
             detail = (note + "\n\n" + detail).strip()
     elif name == "ExitPlanMode":
         head = "**Ready to start on this plan?**"
-        detail = _short(tool_input.get("plan", ""), 6000, note=True)
+        detail = reveal(_short(tool_input.get("plan", ""), 6000, note=True))
     else:
-        head = f"**Allow {name}?**"
-        detail = code_block(_short(tool_input, 1500, note=True)) if tool_input else ""
-    tail = ("Tap 👍 or 👎, or reply **yes**, **no** or **always** (yes to everything in this chat until it restarts). "
-            "Anything else is sent to Claude as the reason for no.")
-    return "\n\n".join(p for p in (head, detail, tail) if p)
+        head = f"**Allow {plain(name, 80)}?**"
+        detail = code_block(reveal(_short(tool_input, 1500, note=True))) if tool_input else ""
+    other = _other_fields(name, tool_input)
+    if name == "ExitPlanMode":
+        tail = "Tap 👍 or 👎, or reply **yes** or **no**. Anything else is sent to Claude as the reason for no."
+    else:
+        tail = ("Tap 👍 or 👎, or reply **yes**, **no** or **always** (yes to everything in this chat until it restarts). "
+                "Anything else is sent to Claude as the reason for no.")
+    return "\n\n".join(p for p in (head, detail, other, tail) if p)
 
 
 YES = {"y", "yes", "ok", "okay", "allow", "sure", "go", "yep", "yeah", "approve", "👍"}
@@ -126,12 +238,49 @@ def edit_diff(name: str, tool_input: dict[str, Any]) -> str:
     else:
         return tool_input.get("new_source") or json.dumps(tool_input, ensure_ascii=False)
     if sum(len(a) + len(b) for a, b in pairs) > MAX_DIFF_INPUT:
-        return "\n".join(f"Replaces {len(a):,} characters with {len(b):,} characters." for a, b in pairs)
+        sizes = "\n".join(f"Replaces {len(a):,} characters with {len(b):,} characters." for a, b in pairs)
+        return (f"{sizes}\nToo big to show here: the old and new text are in the attached file. "
+                "Say no unless you expected an edit this big.")
     out: list[str] = []
     for old, new in pairs:
+        # Both sides end in a line break, or a changed last line runs into the next one
+        old = old if not old or old.endswith("\n") else old + "\n"
+        new = new if not new or new.endswith("\n") else new + "\n"
         out += difflib.unified_diff(old.splitlines(keepends=True), new.splitlines(keepends=True),
                                     fromfile=f"a/{Path(path).name}", tofile=f"b/{Path(path).name}", n=2)
     return "".join(out).rstrip("\n")
+
+
+def full_input_text(name: str, tool_input: dict[str, Any]) -> str | None:
+    """For a prompt that shortens a tool's input, the whole input, for an attached file.
+    (Edits and Bash have their own attachments.)"""
+    if name in ("Bash", "Edit", "Write", "MultiEdit"):
+        return None
+    if name == "ExitPlanMode":
+        plan = str(tool_input.get("plan", ""))
+        return plan if len(plan.strip()) > 6000 else None
+    if name == "NotebookEdit":
+        body = str(tool_input.get("new_source") or "")
+        full = json.dumps(tool_input, ensure_ascii=False, indent=2)
+        return full if len(body.strip()) > 1500 else None
+    full = json.dumps(tool_input, ensure_ascii=False, indent=2)
+    return full if len(json.dumps(tool_input, ensure_ascii=False)) > 1500 else None
+
+
+def big_edit_text(name: str, tool_input: dict[str, Any]) -> str | None:
+    """For an edit too big to diff, its old and new text in full, for an attached file."""
+    if name == "Edit":
+        pairs = [(tool_input.get("old_string", ""), tool_input.get("new_string", ""))]
+    elif name == "MultiEdit":
+        pairs = [(e.get("old_string", ""), e.get("new_string", "")) for e in tool_input.get("edits") or []]
+    else:
+        return None
+    if sum(len(a) + len(b) for a, b in pairs) <= MAX_DIFF_INPUT:
+        return None
+    parts = []
+    for n, (old, new) in enumerate(pairs, 1):
+        parts.append(f"===== edit {n}: old text =====\n{old}\n===== edit {n}: new text =====\n{new}\n")
+    return "\n".join(parts)
 
 
 REACTION_ANSWERS = {"👍": "yes", "✅": "yes", "👌": "yes", "👎": "no", "❌": "no", "🛑": "no"}
@@ -154,9 +303,20 @@ def reaction_answer(key: str) -> str | None:
     return None
 
 
-def parse_permission_reply(text: str) -> tuple[str, str]:
-    """Return ("yes"|"no"|"always", message). Free text counts as no with a reason."""
+def parse_permission_reply(text: str, spoken: bool = False) -> tuple[str, str]:
+    """Return ("yes"|"no"|"always", message). Free text counts as no with a reason.
+
+    spoken: a transcribed voice message. Only a plain "yes" or "no" counts, so a
+    misheard word (speech models write "Okay." for near silence) is never a yes,
+    and "always" can't be said."""
     clean = text.strip()
+    if spoken:
+        word = re.sub(r"[^\w ]", "", clean.casefold()).strip()
+        if word == "yes":
+            return "yes", ""
+        if word == "no":
+            return "no", ""
+        return "no", f"(voice message) {clean}"
     word = clean.casefold().rstrip(".!")
     if word in ALWAYS:
         return "always", ""
@@ -204,10 +364,15 @@ def to_html(markdown_text: str) -> str:
 
         return "<p>" + escape(markdown_text).replace("\n", "<br>") + "</p>"
     md = markdown.Markdown(extensions=["fenced_code", "tables", "sane_lists", "nl2br"])
-    # Show raw HTML as text, so tool input can't restyle or hide parts of a prompt.
+    # Show raw HTML and entities (like &nbsp;) as text, so tool input can't restyle,
+    # pad out or hide parts of a prompt.
     md.preprocessors.deregister("html_block")
     md.inlinePatterns.deregister("html")
-    return md.convert(markdown_text)
+    md.inlinePatterns.deregister("entity")
+    # Markdown still passes things like &nbsp; through: hide every & while converting,
+    # then put it back escaped, so entities show as typed.
+    amp = "\ue000"
+    return md.convert(markdown_text.replace(amp, "").replace("&", amp)).replace(amp, "&amp;")
 
 
 def strip_reply_fallback(body: str) -> str:

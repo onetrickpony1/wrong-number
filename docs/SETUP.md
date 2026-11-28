@@ -1,10 +1,10 @@
-# Setting up wrongnumber
+# Setting up wrong-number
 
-wrongnumber needs three things:
+wrong-number needs three things:
 
 1. a Matrix server with two accounts: yours and the bot's
 2. a Matrix app on your phone (Element works well)
-3. `wrongnumber run` running on the computer where Claude Code is installed
+3. `wrong-number run` running on the computer where Claude Code is installed
 
 Any Matrix server works. The steps below run a small private one on the same computer, reachable only from your
 own devices over Tailscale. Nothing goes through anyone else's server.
@@ -13,11 +13,23 @@ own devices over Tailscale. Nothing goes through anyone else's server.
 
 [continuwuity](https://continuwuity.org) is a light Matrix server in a single file.
 
-Download the `conduwuit-linux-static-amd64` file from its
-[releases page](https://forgejo.ellis.link/continuwuation/continuwuity/releases) into
-`~/.local/share/continuwuity/`, make it executable, and save this as `~/.config/continuwuity/continuwuity.toml`.
-Replace the server name with your computer's Tailscale name (`tailscale status --self` shows it), and pick a
-long random registration token:
+Download a stable release (not an `-alpha` or `-rc` one) from its
+[releases page](https://forgejo.ellis.link/continuwuation/continuwuity/releases), check it, and make it private
+and executable. For version 26.9.4 on a 64-bit Intel or AMD computer:
+
+```
+mkdir -p ~/.local/share/continuwuity && cd ~/.local/share/continuwuity
+curl -LO https://forgejo.ellis.link/continuwuation/continuwuity/releases/download/v26.9.4/conduwuit-linux-static-amd64
+echo "06d27e760351a2396080168af1457206fe0da0ec902bbd9484d2617267f220a2  conduwuit-linux-static-amd64" | sha256sum -c
+mv conduwuit-linux-static-amd64 conduwuit && chmod 700 conduwuit
+mkdir -m 700 -p data ~/.config/continuwuity
+```
+
+The project doesn't publish checksums; the one above is of the file as downloaded when this guide was written.
+For another version, compare it with a second download from another network, or build it yourself.
+
+Save this as `~/.config/continuwuity/continuwuity.toml` (then `chmod 600` it). Replace the server name with your
+computer's Tailscale name (`tailscale status --self` shows it), and pick a long random registration token:
 
 ```toml
 [global]
@@ -28,6 +40,10 @@ port = 6167
 allow_federation = false
 allow_registration = true
 registration_token = "CHANGE-ME-long-random-text"
+
+[global.well_known]
+# Element X signs in through this address. Without it, it tries port 443 and fails.
+client = "https://your-pc.your-tailnet.ts.net:8448"
 ```
 
 Run it as a user service. Save as `~/.config/systemd/user/continuwuity.service`:
@@ -57,30 +73,29 @@ Make it reachable from your tailnet, with HTTPS (phones need it):
 tailscale serve --bg --https=8448 http://127.0.0.1:6167
 ```
 
-The server address for apps is now `https://your-pc.your-tailnet.ts.net:8448`. Only devices on your tailnet can
-reach it.
+The server address for apps is now `https://your-pc.your-tailnet.ts.net:8448`. Every device on your tailnet can
+reach it, including devices of other people you share the tailnet with. If you do, limit port 8448 to your own
+devices with a [Tailscale access rule](https://tailscale.com/kb/1018/acls), because past Tailscale the only lock
+is the Matrix password. Matrix has no second sign-in step, so give both accounts long random passwords.
 
 ## 2. The two accounts
 
 In Element on your phone, choose "Sign up", edit the server to `https://your-pc.your-tailnet.ts.net:8448`, and
 register your own account with the registration token. The first account on a continuwuity server is its admin.
 
-Create the bot account the same way (for example in a private browser window), or send this in the server's admin
-room, which continuwuity opens for you:
-
-```
-!admin users create-user claude A-LONG-PASSWORD
-```
+Create the bot account the same way, in a private browser window (app.element.io) so you stay signed in on your
+phone. Don't create it with the admin room's `create-user` command: the password would stay in that room's
+history on the server and on every device you use.
 
 Then turn registration off: set `allow_registration = false` in the config and run
 `systemctl --user restart continuwuity`.
 
-## 3. wrongnumber
+## 3. wrong-number
 
 Install it (see the README), then:
 
 ```
-wrongnumber setup
+wrong-number setup
 ```
 
 It asks for the server address, the bot's ID (`@claude:your-pc.your-tailnet.ts.net`), your ID, the folder new
@@ -90,27 +105,29 @@ invite in Element.
 Try it in the foreground first:
 
 ```
-wrongnumber run
+wrong-number run
 ```
 
 Send `help` in the lobby, then `new test`, and say hello in the new chat.
 
 Open new chats with `new NAME` in the lobby. Element turns on encryption for direct chats you start from the app,
-and wrongnumber can't read encrypted rooms, so it leaves them with a message saying so.
+and wrong-number can't read encrypted rooms, so it leaves them with a message saying so.
 
 ### Run it in the background (Linux)
 
-Save as `~/.config/systemd/user/wrongnumber.service`:
+Save as `~/.config/systemd/user/wrong-number.service`:
 
 ```ini
 [Unit]
-Description=wrongnumber
+Description=wrong-number
 After=network-online.target continuwuity.service
 
 [Service]
-ExecStart=%h/.local/bin/wrongnumber run
+ExecStart=%h/.local/bin/wrong-number run
 Restart=on-failure
 RestartSec=10
+# Exit code 3: the server signed the bot out. Restarting won't help; run wrong-number setup.
+RestartPreventExitStatus=3
 
 [Install]
 WantedBy=default.target
@@ -118,8 +135,8 @@ WantedBy=default.target
 
 ```
 systemctl --user daemon-reload
-systemctl --user enable --now wrongnumber
-journalctl --user -u wrongnumber -f      # the log
+systemctl --user enable --now wrong-number
+journalctl --user -u wrong-number -f      # the log
 ```
 
 So it also starts after a reboot before you log in, run `loginctl enable-linger "$USER"` once.
@@ -129,13 +146,21 @@ config file.
 
 ### Run it in the background (Windows)
 
-Use Task Scheduler: a task that runs `wrongnumber run` "At log on", with "Restart if the task fails" turned on.
+Use Task Scheduler: a task that runs `wrong-number run` "At log on", with "Restart if the task fails" turned on.
+
+## Sessions you start on the computer
+
+Every Claude Code session running on the computer (in a terminal, with Remote Control, or in the background) gets
+a chat of its own named "🖥 NAME", which shows what it says and does. Messages typed there can't reach a session
+wrong-number didn't start: send `!take` to carry the conversation on in that chat instead (a copy, while the
+original still runs). To work on one chat from the terminal and the phone at once, start it with
+`wrong-number open` (see the README). Turn mirror chats off with `mirror_sessions = false`.
 
 ## When the computer is asleep
 
 The Matrix server runs on the same computer, so while it is asleep your phone can't reach anything. Wake it from
 your phone with a Wake-on-LAN app, for example [TailWake](https://github.com/onetrickpony1/tailwake) running on a
-device that stays on. When wrongnumber notices the computer has woken, it says so in the lobby, so you know when
+device that stays on. When wrong-number notices the computer has woken, it says so in the lobby, so you know when
 to start typing.
 
 ## Phone notifications

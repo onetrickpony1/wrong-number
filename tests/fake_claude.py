@@ -6,6 +6,8 @@ Each user message is answered according to its text:
 - "cancelme": asks permission, then withdraws the request
 - "big": a very long reply
 - "crash": exits with code 3
+- containing "slowturn": waits for the next message and folds it into this turn
+  (one result for both), like the real CLI does with a message sent during a tool call
 - anything else: echoes it back
 """
 import json
@@ -15,6 +17,7 @@ import uuid
 argv = sys.argv[1:]
 sid = argv[argv.index("--session-id") + 1] if "--session-id" in argv else argv[argv.index("--resume") + 1]
 resumed = "--resume" in argv
+replay = "--replay-user-messages" in argv
 
 
 def out(obj):
@@ -57,6 +60,8 @@ for line in sys.stdin:
         continue
     if msg.get("type") != "user":
         continue
+    if replay:
+        out({**msg, "isReplay": True})
     body = msg["message"]["content"]
     if isinstance(body, list):
         kinds = ",".join(b["type"] for b in body)
@@ -102,10 +107,26 @@ for line in sys.stdin:
     elif body.startswith("write "):
         r = control({"subtype": "can_use_tool", "tool_name": "Write", "input": {"file_path": body[6:], "content": "NEW CONTENT"}})
         text(f"{r['behavior']}:")
+    elif "slowturn" in body:
+        out({"type": "assistant", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_use", "id": "ts", "name": "Bash", "input": {"command": "sleep 300"}}]}})
+        folded = json.loads(sys.stdin.readline())  # arrives while the tool runs
+        if replay:
+            out({**folded, "isReplay": True})
+        out({"type": "user", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_result", "tool_use_id": "ts", "content": ""}]}})
+        text("slow done, also answered: " + folded["message"]["content"].split("\n")[1])
     elif body == "big":
         text("ħ" * 30000)
     elif body == "crash":
         sys.exit(3)
+    elif body == "giant":
+        sys.stdout.write("x" * (65 * 1024 * 1024) + "\n")
+        sys.stdout.flush()
+        import time
+        time.sleep(60)
+    elif body == "orphan":
+        import subprocess
+        subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])  # keeps stdout open
+        sys.exit(4)
     else:
         text(("resumed " if resumed else "") + "echo:" + body)
     result()

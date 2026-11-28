@@ -1,8 +1,8 @@
 import asyncio
 import threading
 
-from wrongnumber import cli
-from wrongnumber.config import State
+from wrong_number import cli
+from wrong_number.config import State
 
 
 def test_help_and_version(capsys):
@@ -16,7 +16,7 @@ def test_notify_without_bridge_fails_cleanly(home, capsys):
 
 
 def test_notify_reaches_running_control_port(home, make_bridge, monkeypatch):
-    from wrongnumber.control import start_control
+    from wrong_number.control import acquire_run_lock, start_control
 
     results = {}
     ready = threading.Event()
@@ -28,20 +28,23 @@ def test_notify_reaches_running_control_port(home, make_bridge, monkeypatch):
             state = State()
             state.lobby = "!lobby:test"
             b.state = state
+            lock = acquire_run_lock()
             runner = await start_control(b, state)
             ready.set()
             while not done.is_set():
                 await asyncio.sleep(0.05)
             results["sent"] = t.texts()
-            await runner.cleanup()
+            runner.close()
+            await runner.wait_closed()
+            lock.close()
         asyncio.run(go())
 
     th = threading.Thread(target=serve)
     th.start()
     ready.wait(10)
-    monkeypatch.delenv("WRONGNUMBER_CHAT", raising=False)
+    monkeypatch.delenv("WRONG_NUMBER_CHAT", raising=False)
     assert cli.main(["notify", "build", "finished"]) == 0
     assert cli.main(["notify", "--chat", "nope", "x"]) == 1
     done.set()
     th.join(10)
-    assert results["sent"] == ["build finished"]
+    assert results["sent"] == ["📣 **Message from a program on your computer**\n\nbuild finished"]

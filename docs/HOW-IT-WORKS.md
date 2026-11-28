@@ -1,15 +1,15 @@
 # How it works
 
 ```
-phone app  <->  Matrix server  <->  wrongnumber run  <->  claude -p (one per chat)
+phone app  <->  Matrix server  <->  wrong-number run  <->  claude -p (one per chat)
                                          ^
-                       wrongnumber notify (local control port)
+                       wrong-number notify (local control port)
 ```
 
 ## Chats and sessions
 
 The bot is a single Matrix account. Each chat is a direct-message room with its own name, so your app lists each
-session separately. The lobby is one more room, created by `wrongnumber setup`.
+session separately. The lobby is one more room, created by `wrong-number setup`.
 
 Each chat runs `claude -p --input-format stream-json --output-format stream-json` in the chat's folder, with
 `--session-id` the first time and `--resume` after that. The process stays alive between messages, so a chat
@@ -39,16 +39,37 @@ without a restart. Both are saved per chat and used when the chat starts again. 
 
 Questions come with ready-made reactions: 👍 and 👎 on permission prompts, and number reactions on
 multiple-choice questions. Tapping one answers, as does typing. For an edit too long to read in the prompt, the
-whole change is attached as a `.diff` file just before it. A Write prompt says whether it replaces an existing
-file and how big it is, but never shows that file's current contents: those would reach the chat before you had
-approved anything.
+whole change is attached as a `.diff` file just before it (for a huge edit, the old and new text in full). A
+Write prompt says whether it replaces an existing file and how big it is, but never shows that file's current
+contents: those would reach the chat before you had approved anything.
 
-wrongnumber starts Claude with `--permission-prompt-tool stdio`, so anything Claude Code would ask about in a
-terminal comes to wrongnumber as a `can_use_tool` request. wrongnumber sends the question to the chat and waits for
+Prompts are built so what you see is what runs:
+
+- Claude's description of a command is shown as one plain line. The command itself is in a code block.
+- Runs of blank lines and long runs of spaces are collapsed and counted, and invisible or direction-changing
+  characters are shown as markers like `⟨U+202E⟩`. When a command is shortened for the phone, the whole command
+  is attached.
+- Settings that change what runs are listed, with a warning for running outside the sandbox and for replacing
+  every occurrence. A path with `..` in it is shown resolved, followed by the path as given.
+- Once answered, a question is marked (→ Allowed, → Denied), and one Claude withdraws is marked as no longer
+  waiting, so an old question never looks open.
+
+Which message answers a question:
+
+- Only messages that arrive after the question appeared. A "yes" you wrote to something else, still waiting
+  behind a download or a transcription, goes to Claude as a message instead.
+- A reply (your app's Reply) counts only when it is on the question itself.
+- A voice message answers a permission question only when it is a plain "yes" or "no". Anything else, like a
+  misheard "Okay.", is a no with the words as the reason, and "always" can't be said.
+- `wrong-number notify` messages are marked as coming from a program on your computer, so one can't pass for a
+  question.
+
+wrong-number starts Claude with `--permission-prompt-tool stdio`, so anything Claude Code would ask about in a
+terminal comes to wrong-number as a `can_use_tool` request. wrong-number sends the question to the chat and waits for
 your reply. Your permission rules in Claude Code's settings still decide what needs asking in the first place.
 
 `always` answers yes to every later request in that chat until it is restarted or goes to sleep. It never
-approves a plan (ExitPlanMode): that is always asked.
+approves a plan (ExitPlanMode): that is always asked, and `always` given to a plan counts as a plain yes.
 
 While a question is waiting, `!stop` answers it with no and interrupts Claude, and the other `!` commands still
 work. If Claude withdraws a question, your next message goes to Claude as normal. Replies to a question that quote
@@ -69,12 +90,44 @@ background tasks, so Claude is told to start long watchers as detached processes
   messages are still handled in order.
 - Long messages are split to stay under Matrix's event size limit. If a question can't be delivered, the request
   is answered no, so Claude never waits on a prompt you can't see.
-- If the server stops accepting the bot's sign-in, `wrongnumber run` exits and asks you to run `setup` again.
-- A second `wrongnumber run` on the same computer refuses to start.
+- If the server stops accepting the bot's sign-in, `wrong-number run` exits with code 3 and asks you to run
+  `setup` again. The service file in SETUP.md doesn't restart on that code.
+- A second `wrong-number run` with the same settings refuses to start: the first holds an OS lock on `run.lock`,
+  which the OS releases even if the bridge is killed.
+- If `state.json` can't be saved (a full disk), the lobby says so and chats carry on.
+- A `claude` process that writes garbage, a line over 64 MB, or leaves a helper holding its output open is
+  stopped and reported; it never freezes the chat.
+- The sync position is saved as soon as anything arrives, so nothing is handled twice after a crash.
+- If anyone other than you and the bot joins or is invited to a chat's room, the chat is closed and the bot
+  leaves: they would see everything in it. The bot also won't use a room someone else is already in.
+
+## Claude account switches
+
+wrong-number notes which Claude account the computer is signed in with (`claude auth status`). When the sign-in
+changes to another account, the lobby says so and each open chat restarts on the new account as soon as it is
+idle: at once if it is, after the current turn and its background subagents otherwise. The conversation carries
+on. Signing out is reported, and chats wait.
+
+## Mirror chats
+
+Every ten seconds wrong-number lists the Claude sessions running on the computer (`claude agents --json`). Each
+one it didn't start itself gets a chat named "🖥 NAME". It follows the session's transcript file from that moment:
+what you type at the computer, Claude's replies, and its steps, grouped. Subagents' own steps are left out.
+
+Messages in a mirror chat can't reach the session, because Claude Code has no supported way to type into a
+session another program started. `!take` turns the chat into a normal one that carries the conversation on:
+where it stopped, or as a copy (`--fork-session`) while the original still runs, so two processes never write
+into one session. When the session stops, the chat says so; it is closed a day later unless you `!take` it.
+
+## Terminal and phone
+
+`wrong-number open` asks the running bridge to open a chat for the current folder, then follows it in the
+terminal: everything the chat shows is printed, and lines you type go in as your messages (shown in the chat as
+"You, on the computer"). Questions can be answered from either side. Leaving with Ctrl+D keeps the chat open.
 
 ## Encryption
 
-wrongnumber doesn't read end-to-end encrypted messages. Chats it opens are unencrypted. If you invite it to an
+wrong-number doesn't read end-to-end encrypted messages. Chats it opens are unencrypted. If you invite it to an
 encrypted room, or turn encryption on in a chat, it says why and leaves.
 
 ## Photos, files and voice
@@ -86,7 +139,8 @@ Files you send are downloaded into `files/<chat name>/` in the config folder (se
 - **Other files** go to Claude as a note with the saved path, name, size and type.
 - **Audio files** that aren't voice messages (an mp3 you attach) go to Claude as files, not transcribed.
 - **Voice messages** (recorded in the app) are transcribed with faster-whisper on this computer. The text is posted back to you
-  (`🎤 ...`) and sent to Claude. If a question is waiting, the transcript answers it, so you can say "yes".
+  (`🎤 ...`) and sent to Claude. If a question is waiting, the transcript answers it, so you can say "yes" or
+  "no".
   The speech model loads on the first voice message and unloads after 10 quiet minutes.
 - **Spoken replies.** When a turn was started by a voice message, its reply is also read out with Piper
   (`tts_voice`) and sent back as a voice message. Code blocks and links are left out of the spoken version.
@@ -95,20 +149,25 @@ A download starts as soon as the file arrives and gives up after 10 minutes. Cla
 turn, so a photo and the text you type after it reach Claude in that order. `!stop` and answers to a waiting
 question never wait behind a download.
 Saved names include part of the message ID, so two files with the same name never overwrite each other. Files
-that wrongnumber saved or made and that are older than `files_keep_days` are deleted once an hour. Files you or
+that wrong-number saved or made and that are older than `files_keep_days` are deleted once an hour. Files you or
 Claude put there under other names are left alone.
 
-`wrongnumber send` refuses wrongnumber's own settings files (they hold the bot's sign-in) and anything over
-`max_file_mb`.
+`wrong-number send` refuses wrong-number's own settings files (they hold the bot's sign-in), system files under
+`/proc`, `/sys` and `/dev`, empty files and anything over `max_file_mb`. The file is opened once, without
+following links, and checked as opened. Downloads stop at `max_file_mb` while they stream. Saved files and their
+folders are readable only by you.
 
-`wrongnumber send FILE` uploads a file and posts it into the chat: images, audio and video as their own message
+`wrong-number send FILE` uploads a file and posts it into the chat: images, audio and video as their own message
 types, so they show inline, and anything else as a file.
 
 ## Notifications
 
-`wrongnumber run` listens on a random port on 127.0.0.1, protected by a random token stored in the private
-`state.json`. `wrongnumber notify` reads both and posts the message. Sessions get the variable `WRONGNUMBER_CHAT` set
-to their own room, so `wrongnumber notify` run by Claude goes into its own chat by default. With `--wake`, the text
+`wrong-number run` listens on a random port on 127.0.0.1, protected by a random token stored in the private
+`state.json`. The token is new on every start, the port drops connections that send nothing within a few
+seconds, and it takes at most 16 at once. `wrong-number notify` reads both, checks `run.lock` to be sure the
+bridge is running (so the token never goes to a program sitting on an old port), and posts the message, always
+straight to 127.0.0.1 and never through an HTTP proxy. Sessions get the variable `WRONG_NUMBER_CHAT` set
+to their own room, so `wrong-number notify` run by Claude goes into its own chat by default. With `--wake`, the text
 is also sent to Claude as a message starting with `[notification]`.
 
 ## Code map
@@ -122,5 +181,7 @@ is also sent to Claude as a message starting with `[notification]`.
 - `activity.py`: the progress message and subagent tracking
 - `voice.py`: speech to text for voice messages
 - `speech.py`: spoken replies
-- `control.py`: the local control port
+- `control.py`: the local control port and the run lock
+- `accounts.py`: following a Claude account switch
+- `mirror.py`: mirror chats of sessions started outside wrong-number
 - `config.py`: settings and state files

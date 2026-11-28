@@ -16,6 +16,7 @@ from pathlib import Path
 
 log = logging.getLogger(__name__)
 
+PIPER_VOICES_REVISION = "5ec43b186ef915a195d3ddbcfd9916e76c503c3f"
 MAX_SPOKEN = 1500  # characters; longer replies are cut, and the text is in the chat anyway
 
 
@@ -60,8 +61,9 @@ class Speaker:
         lang = lang_region.split("_")[0]
         base = f"{lang}/{lang_region}/{speaker}/{quality}/{self.voice_name}.onnx"
         log.info("loading voice %s (downloaded on first use)", self.voice_name)
-        model = hf_hub_download("rhasspy/piper-voices", base)
-        hf_hub_download("rhasspy/piper-voices", base + ".json")
+        # Pinned to the voices repository as it was checked for this release
+        model = hf_hub_download("rhasspy/piper-voices", base, revision=PIPER_VOICES_REVISION)
+        hf_hub_download("rhasspy/piper-voices", base + ".json", revision=PIPER_VOICES_REVISION)
         return PiperVoice.load(model)
 
     def _run(self, text: str, out: Path) -> float:

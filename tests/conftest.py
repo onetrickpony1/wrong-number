@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from wrongnumber.config import Config, State
+from wrong_number.config import Config, State
 
 FAKE = Path(__file__).with_name("fake_claude.py")
 
@@ -33,7 +33,7 @@ class FakeTransport:
     async def react(self, room_id, event_id, key):
         self.reactions.append((room_id, event_id, key))
 
-    async def send_file(self, room_id, path, caption="", voice_seconds=None):
+    async def send_file(self, room_id, path, caption="", voice_seconds=None, fileobj=None):
         self.files.append((room_id, path, caption))
         self.event.set()
         return "$file"
@@ -69,7 +69,7 @@ class FakeTransport:
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):
-    monkeypatch.setenv("WRONGNUMBER_HOME", str(tmp_path / "cfg"))
+    monkeypatch.setenv("WRONG_NUMBER_HOME", str(tmp_path / "cfg"))
     return tmp_path
 
 
@@ -91,8 +91,8 @@ def cfg(tmp_path):
 
 @pytest.fixture
 def make_bridge(cfg, tmp_path):
-    from wrongnumber import session
-    from wrongnumber.core import Bridge
+    from wrong_number import session
+    from wrong_number.core import Bridge
 
     def factory(handlers, **kw):
         s = session.ClaudeSession(handlers, **kw)
@@ -103,6 +103,7 @@ def make_bridge(cfg, tmp_path):
         state.lobby = "!lobby:test"
         t = FakeTransport()
         b = Bridge(cfg, state, t, session_factory=factory)
+        b.answer_gap = 0  # tests answer at once; test_security checks the gap itself
         return b, t, state
 
     return make
@@ -111,7 +112,7 @@ def make_bridge(cfg, tmp_path):
 @pytest.fixture(autouse=True)
 def fake_claude(monkeypatch):
     """Make build_argv run the fake script with the configured Python."""
-    from wrongnumber import session
+    from wrong_number import session
 
     real = session.build_argv
 

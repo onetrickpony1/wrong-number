@@ -1,5 +1,5 @@
-from wrongnumber import render
-from wrongnumber.core import _split_in
+from wrong_number import render
+from wrong_number.core import _split_in
 
 
 def test_split_keeps_short_text():
@@ -50,7 +50,7 @@ def test_html_has_code_blocks():
 def test_lobby_keeps_windows_paths(make_bridge, monkeypatch, tmp_path):
     import asyncio
 
-    from wrongnumber import core
+    from wrong_number import core
 
     seen = {}
 

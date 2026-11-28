@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from wrongnumber.activity import Activity
-from wrongnumber.matrix import _safe
+from wrong_number.activity import Activity
+from wrong_number.matrix import _safe
 
 OWNER = "@me:test"
 PNG = bytes.fromhex("89504e470d0a1a0a") + b"\0" * 40
@@ -85,7 +85,7 @@ def test_mislabelled_image_uses_its_real_type(make_bridge, tmp_path):
         sent = []
         real = b._to_claude
 
-        async def spy(live, content, voice=False):
+        async def spy(live, content, voice=False, arrived=None):
             sent.append(content)
             await real(live, content, voice)
 
@@ -97,7 +97,7 @@ def test_mislabelled_image_uses_its_real_type(make_bridge, tmp_path):
 
 
 def test_send_refuses_the_settings_files(make_bridge, home):
-    from wrongnumber.config import config_dir
+    from wrong_number.config import config_dir
 
     async def go():
         b, t, s = make_bridge()
@@ -176,8 +176,8 @@ def test_tools_only_turn_still_buzzes(make_bridge):
 def test_progress_sent_while_text_arrives_is_not_reused(tmp_path):
     async def go():
         from conftest import FakeTransport
-        from wrongnumber.config import Chat, Config, State
-        from wrongnumber.core import Bridge, Live
+        from wrong_number.config import Chat, Config, State
+        from wrong_number.core import Bridge, Live
 
         t = FakeTransport()
         gate = asyncio.Event()
@@ -232,7 +232,7 @@ def test_old_files_are_pruned(make_bridge, cfg):
     folder = cfg.files / "c"
     folder.mkdir(parents=True)
     old, new = folder / "2026-01-01 101010 abc old.txt", folder / "2026-11-01 101010 abc new.txt"
-    theirs = folder / "notes-i-made.txt"  # not a name wrongnumber gives: never deleted
+    theirs = folder / "notes-i-made.txt"  # not a name wrong-number gives: never deleted
     for f in (old, new, theirs):
         f.write_text("x")
     past = time.time() - 40 * 86400
@@ -243,7 +243,7 @@ def test_old_files_are_pruned(make_bridge, cfg):
 
 
 def test_prune_refuses_a_folder_holding_the_settings(make_bridge, cfg, home):
-    from wrongnumber.config import config_dir
+    from wrong_number.config import config_dir
 
     b, t, s = make_bridge()
     cfg.files_dir = str(config_dir().parent)

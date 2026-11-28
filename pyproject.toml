@@ -1,12 +1,12 @@
 [project]
-name = "wrongnumber"
-version = "0.1.0"
+name = "wrong-number"
+version = "0.1.1"
 description = "Talk to Claude Code sessions on your own computer from Matrix chats: one chat per session, permission prompts in the chat, notifications from scripts"
 readme = "README.md"
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
-dependencies = ["matrix-nio>=0.25,<1", "markdown>=3.5,<4"]
+dependencies = ["matrix-nio>=0.25,<1", "markdown>=3.5,<4", "aiohttp>=3.9,<4"]
 keywords = ["matrix", "claude-code", "chat", "bridge", "remote"]
 classifiers = [
     "Programming Language :: Python :: 3",
@@ -17,10 +17,12 @@ classifiers = [
 
 [project.optional-dependencies]
 test = ["pytest>=7"]
-voice = ["faster-whisper>=1.0,<2", "av>=11,<16", "piper-tts>=1.3,<2"]
+voice = ["faster-whisper>=1.1,<2", "av>=11,<16", "piper-tts>=1.3,<2", "huggingface-hub>=0.20,<2"]
 
 [project.scripts]
-wrongnumber = "wrongnumber.cli:main"
+wrong-number = "wrong_number.cli:main"
+# The name before 0.1.1, kept so scripts and running chats that call it still work
+wrongnumber = "wrong_number.cli:main"
 
 [build-system]
 requires = ["setuptools>=77"]

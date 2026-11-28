@@ -23,20 +23,20 @@ from typing import Any, Awaitable, Callable
 log = logging.getLogger(__name__)
 
 SYSTEM_NOTE = (
-    "You are being used through wrongnumber, a chat bridge: the user reads your replies "
+    "You are being used through wrong-number, a chat bridge: the user reads your replies "
     "in a chat app, often on a phone, so keep replies short and readable there. "
     "This session runs on the user's computer with the same tools as a terminal session. "
     "To message the user later, for example when a background job or a pull request is ready, "
-    'run `wrongnumber notify "text"` in a shell: it posts into this chat. '
+    'run `wrong-number notify "text"` in a shell: it posts into this chat. '
     "Add --wake to also hand the text to you as a new message, so you can act on it. "
     "To send the user a file, such as a screenshot, chart, PDF or audio, run "
-    '`wrongnumber send PATH --caption "text"`: images show inline in the chat. '
+    '`wrong-number send PATH --caption "text"`: images show inline in the chat. '
     "Files and photos the user sends are saved on this computer and their paths are given to you; "
     "voice messages arrive already transcribed. "
     "This chat's process is stopped when the chat is quiet for a while, which also stops "
     "your background tasks. So start any watcher that must outlast that as a detached "
     "process (on Linux or macOS: nohup setsid sh -c '...' >/dev/null 2>&1 &), and have it "
-    "call wrongnumber notify --wake when it is done."
+    "call wrong-number notify --wake when it is done."
 )
 
 
@@ -81,11 +81,16 @@ def resolve_command(command: str) -> list[str]:
         shim = _windows_npm_shim(found)
         if shim:
             return shim
-        return ["cmd", "/c", found]
+        return [_system32("cmd.exe"), "/c", found]
     return [found]
 
 
-_CMD_UNSAFE = set('&|<>^%!"()')
+_CMD_UNSAFE = set('&|<>^%!"()\r\n')
+
+
+def _system32(exe: str) -> str:
+    """A Windows system program by full path, never one found in the current folder."""
+    return str(Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / exe)
 
 
 def build_argv(
@@ -99,13 +104,14 @@ def build_argv(
     extra_args: list[str] | None = None,
 ) -> list[str]:
     prefix = resolve_command(command)
-    via_cmd = prefix[0] == "cmd"
+    via_cmd = Path(prefix[0]).name.lower() in ("cmd", "cmd.exe")
     argv = prefix + [
         "-p",
         "--input-format", "stream-json",
         "--output-format", "stream-json",
         "--verbose",
         "--permission-prompt-tool", "stdio",
+        "--replay-user-messages",  # tells when a sent message is taken (see _unread)
     ]
     if not via_cmd:
         # cmd.exe would read the quotes and symbols in the note as its own syntax
@@ -162,9 +168,11 @@ class ClaudeSession:
         self._tasks: set[asyncio.Task] = set()
         self._asks: dict[str, asyncio.Task] = {}
         self._controls: dict[str, asyncio.Future] = {}  # our control requests waiting for an answer
-        # Messages sent minus results received. The CLI answers queued messages
-        # one turn each (checked with a real run), so busy ends at zero.
-        self._pending = 0
+        # Messages sent that the CLI hasn't taken yet (it echoes each one back when it
+        # takes it, --replay-user-messages). A message sent during a tool call is folded
+        # into the running turn, so there is no result per message (checked with a real
+        # run): a result ends the turn only when nothing sent is still waiting.
+        self._unread = 0
 
     @property
     def running(self) -> bool:
@@ -183,6 +191,9 @@ class ClaudeSession:
         env = dict(os.environ)
         env.update(self.env)
         log.info("starting claude in %s (session %s, resume=%s)", self.cwd, self.session_id, self.resume)
+        extra: dict[str, Any] = {}
+        if sys.platform != "win32":
+            extra["start_new_session"] = True  # its own process group, so a stop reaches its children too
         self.proc = await asyncio.create_subprocess_exec(
             *argv,
             cwd=self.cwd,
@@ -191,6 +202,7 @@ class ClaudeSession:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             limit=64 * 1024 * 1024,
+            **extra,
         )
         # Later starts of this process continue the same conversation.
         self.resume = True
@@ -203,7 +215,7 @@ class ClaudeSession:
         if not self.running:
             raise BrokenPipeError("the Claude process has stopped")
         self.last_active = time.monotonic()
-        self._pending += 1
+        self._unread += 1
         await self._set_busy(True)
         await self._write(user_message(text))
 
@@ -231,7 +243,9 @@ class ClaudeSession:
 
     async def interrupt(self) -> None:
         if self.running:
-            self._pending = min(self._pending, 1)  # queued messages may be dropped with the turn
+            # Queued messages may be dropped with the turn. If they run after all,
+            # their assistant events mark the session busy again.
+            self._unread = 0
             await self._write({
                 "type": "control_request",
                 "request_id": str(uuid.uuid4()),
@@ -248,13 +262,14 @@ class ClaudeSession:
         try:
             if proc.stdin:
                 proc.stdin.close()
-            await asyncio.wait_for(proc.wait(), timeout)
+            await asyncio.wait_for(self._exited(), timeout)
         except (asyncio.TimeoutError, ProcessLookupError):
             self._kill(proc)
         except (BrokenPipeError, ConnectionResetError):
             pass
         if self._reader:
-            await asyncio.gather(self._reader, return_exceptions=True)
+            # The reader ends a few seconds after the process at the latest (see _read_stdout)
+            await asyncio.wait({self._reader}, timeout=timeout)
 
     # internals
 
@@ -262,9 +277,12 @@ class ClaudeSession:
         try:
             if sys.platform == "win32":
                 # terminate() would stop only the wrapper, not node under it
-                subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+                subprocess.run([_system32("taskkill.exe"), "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
             else:
-                proc.kill()
+                try:
+                    os.killpg(proc.pid, 9)  # the whole group: helpers holding its output pipe too
+                except (ProcessLookupError, PermissionError):
+                    proc.kill()
         except (ProcessLookupError, OSError):
             pass
 
@@ -288,31 +306,76 @@ class ClaudeSession:
 
     async def _read_stderr(self) -> None:
         assert self.proc and self.proc.stderr
-        async for raw in self.proc.stderr:
+        stream = self.proc.stderr
+        while True:
+            try:
+                raw = await stream.readline()
+            except (ValueError, asyncio.LimitOverrunError):
+                # A line longer than the buffer: drop what is buffered and carry on
+                await stream.read(64 * 1024 * 1024)
+                continue
+            if not raw:
+                return
             line = raw.decode(errors="replace").rstrip()
             if line:
-                log.debug("claude stderr: %s", line)
-                self._stderr_tail = (self._stderr_tail + [line])[-20:]
+                log.debug("claude stderr: %s", line[:2000])
+                self._stderr_tail = (self._stderr_tail + [line[:2000]])[-20:]
+
+    async def _read_lines(self) -> None:
+        assert self.proc and self.proc.stdout
+        while True:
+            try:
+                raw = await self.proc.stdout.readline()
+            except (ValueError, asyncio.LimitOverrunError):
+                # One line over 64 MB: the stream can't be followed any more, so stop the process
+                log.error("claude wrote a line too long to read; stopping it")
+                self._stderr_tail.append("wrong-number: Claude wrote a line too long to read, so it was stopped.")
+                self._kill(self.proc)
+                return
+            if not raw:
+                return
+            self.last_active = time.monotonic()
+            line = raw.decode(errors="replace").strip()
+            if not line:
+                continue
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                log.debug("not json: %s", line[:200])
+                continue
+            if not isinstance(event, dict):
+                continue
+            try:
+                await self._handle(event)
+            except Exception:  # keep reading whatever one event did
+                log.exception("handling event failed")
 
     async def _read_stdout(self) -> None:
-        assert self.proc and self.proc.stdout
+        assert self.proc
+        lines = asyncio.create_task(self._read_lines())
+        # Not proc.wait(): that only returns once every pipe is closed, which a helper
+        # the process left running can keep open for ever. returncode is set at exit.
+        exited = asyncio.create_task(self._exited())
         try:
-            async for raw in self.proc.stdout:
-                line = raw.decode(errors="replace").strip()
-                if not line:
-                    continue
-                try:
-                    event = json.loads(line)
-                except json.JSONDecodeError:
-                    log.debug("not json: %s", line[:200])
-                    continue
-                try:
-                    await self._handle(event)
-                except Exception:  # keep reading whatever one event did
-                    log.exception("handling event failed")
+            await asyncio.wait({lines, exited}, return_when=asyncio.FIRST_COMPLETED)
+            if not lines.done():
+                # The process is gone but something it started still holds the pipe:
+                # read what is left for a moment, then stop waiting for the end.
+                await asyncio.wait({lines}, timeout=3)
+                if not lines.done():
+                    self._kill(self.proc)  # its leftover helpers (detached ones, with setsid, are spared)
+                    lines.cancel()
+                    await asyncio.wait({lines})
+        except asyncio.CancelledError:
+            # Cancelled while the process still runs (shutdown): stop it, so the wait below ends
+            lines.cancel()
+            exited.cancel()
+            self._kill(self.proc)
+            raise
         finally:
+            exited.cancel()
             try:
-                code = await self.proc.wait()
+                code = self.proc.returncode if self.proc.returncode is not None else await self._exited()
             except asyncio.CancelledError:
                 # Cancelled while the process still runs (shutdown): stop it, don't wait forever.
                 self._kill(self.proc)
@@ -329,6 +392,11 @@ class ClaudeSession:
             except Exception:
                 log.exception("ended handler failed")
 
+    async def _exited(self) -> int | None:
+        while self.proc.returncode is None:
+            await asyncio.sleep(0.2)
+        return self.proc.returncode
+
     async def _handle(self, event: dict[str, Any]) -> None:
         kind = event.get("type")
         if self.h.raw:
@@ -341,6 +409,8 @@ class ClaudeSession:
             if sid and sid != self.session_id:
                 self.session_id = sid
             await self.h.session_id(self.session_id)
+        elif kind == "user" and event.get("isReplay"):
+            self._unread = max(0, self._unread - 1)  # the CLI took one of our messages
         elif kind == "assistant" and not event.get("parent_tool_use_id"):
             self.last_active = time.monotonic()
             await self._set_busy(True)
@@ -353,6 +423,10 @@ class ClaudeSession:
             request = event.get("request", {})
             rid = event.get("request_id", "")
             if request.get("subtype") == "can_use_tool":
+                if rid in self._asks:
+                    # The same request twice: answering it twice would be wrong, so refuse the copy
+                    await self._reply_control(rid, {"subtype": "error", "error": "duplicate request_id"})
+                    return
                 # Answer in the background so other events keep flowing.
                 task = self._spawn(self._answer_permission(rid, request))
                 self._asks[rid] = task
@@ -376,8 +450,7 @@ class ClaudeSession:
             if event.get("is_error") and self.h.error:
                 detail = event.get("result") or event.get("subtype") or "error"
                 await self.h.error(str(detail))
-            self._pending = max(0, self._pending - 1)
-            if self._pending == 0:
+            if self._unread == 0:
                 await self._set_busy(False)
 
     async def _answer_permission(self, request_id: str, request: dict[str, Any]) -> None:
@@ -398,7 +471,7 @@ class ClaudeSession:
                     return
             except Exception as exc:
                 log.exception("permission handler failed")
-                decision = Decision(False, f"wrongnumber could not ask the user: {exc}")
+                decision = Decision(False, f"wrong-number could not ask the user: {exc}")
         if decision.allow:
             body = {"behavior": "allow", "updatedInput": decision.updated_input or tool_input}
         else:

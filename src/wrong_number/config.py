@@ -16,18 +16,33 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
-APP = "wrongnumber"
+APP = "wrong-number"
+
+
+OLD_APP = "wrongnumber"  # the name before 0.1.1
+
+
+def env(name: str, default: str = "") -> str:
+    """A WRONG_NUMBER_ variable, or its name from before 0.1.1 (WRONGNUMBER_)."""
+    return os.environ.get(f"WRONG_NUMBER_{name}") or os.environ.get(f"WRONGNUMBER_{name}") or default
 
 
 def config_dir() -> Path:
-    override = os.environ.get("WRONGNUMBER_HOME")
+    override = env("HOME")
     if override:
         return Path(override)
     if sys.platform == "win32":
-        base = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
-        return Path(base) / APP
-    base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
-    return Path(base) / APP
+        base = Path(os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming"))
+    else:
+        base = Path(os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config"))
+    new, old = base / APP, base / OLD_APP
+    if not new.exists() and old.is_dir():
+        # Settings from before the rename move over once; if that fails they are used where they are
+        try:
+            old.rename(new)
+        except OSError:
+            return old
+    return new
 
 
 @dataclass
@@ -50,6 +65,8 @@ class Config:
     files_dir: str = ""
     max_file_mb: int = 100
     files_keep_days: int = 30
+    follow_account_switch: bool = True
+    mirror_sessions: bool = True
     voice_replies: bool = True
     tts_voice: str = "en_GB-jenny_dioco-medium"
     announce_online: bool = True
@@ -64,13 +81,25 @@ class Config:
         return Path(self.files_dir).expanduser() if self.files_dir else config_dir() / "files"
 
 
+def _toml_key(k: str) -> str:
+    import re
+
+    return k if re.fullmatch(r"[A-Za-z0-9_-]+", k) else json.dumps(k, ensure_ascii=False)
+
+
 def _toml_value(v: Any) -> str:
+    import datetime as dt
+
     if isinstance(v, bool):
         return "true" if v else "false"
-    if isinstance(v, int):
-        return str(v)
+    if isinstance(v, (int, float)):
+        return repr(v) if isinstance(v, float) else str(v)
+    if isinstance(v, (dt.datetime, dt.date, dt.time)):
+        return v.isoformat()
     if isinstance(v, list):
         return "[" + ", ".join(_toml_value(x) for x in v) + "]"
+    if isinstance(v, dict):
+        return "{" + ", ".join(f"{_toml_key(k)} = {_toml_value(x)}" for k, x in v.items()) + "}"
     return json.dumps(str(v), ensure_ascii=False)
 
 
@@ -87,37 +116,65 @@ def load_config(path: Path | None = None) -> Config:
 
 def save_config(cfg: Config, path: Path | None = None) -> Path:
     path = path or config_dir() / "config.toml"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    lines = ["# wrongnumber settings. See docs/CONFIGURATION.md.", ""]
+    private_dir(path.parent)
+    lines = ["# wrong-number settings. See docs/CONFIGURATION.md.", ""]
     for f in fields(Config):
         if f.name == "extra":
             continue
         lines.append(f"{f.name} = {_toml_value(getattr(cfg, f.name))}")
+    tables = []
     for k, v in cfg.extra.items():
-        if isinstance(v, (str, int, bool, list)):
-            lines.append(f"{k} = {_toml_value(v)}")
+        if isinstance(v, dict):
+            tables.append((k, v))  # tables go last, as TOML requires
+        else:
+            lines.append(f"{_toml_key(k)} = {_toml_value(v)}")
+    for k, v in tables:
+        lines += ["", f"[{_toml_key(k)}]"] + [f"{_toml_key(kk)} = {_toml_value(vv)}" for kk, vv in v.items()]
     _write_private(path, "\n".join(lines) + "\n")
     return path
 
 
-def _write_private(path: Path, text: str) -> None:
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    try:
-        tmp.unlink()
-    except FileNotFoundError:
-        pass
-    # Created owner-only from the start, so the tokens are never readable by others.
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(text)
-    for attempt in range(5):
+def private_dir(path: Path) -> Path:
+    """Create a folder only you can open (0700 where the OS has such modes)."""
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if sys.platform != "win32":
         try:
-            os.replace(tmp, path)
-            return
-        except PermissionError:  # Windows: another program has the file open
-            if attempt == 4:
-                raise
-            time.sleep(0.2)
+            if path.stat().st_mode & 0o077:
+                path.chmod(0o700)
+        except OSError:
+            pass
+    return path
+
+
+def write_new(path: Path, data: bytes) -> None:
+    """Write a new file, never overwriting one (O_EXCL), readable only by you."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data)
+
+
+def _write_private(path: Path, text: str) -> None:
+    import tempfile
+
+    # A temp file with its own unique name, owner-only from the start (mkstemp uses 0600),
+    # flushed to disk, then swapped in: two writers can't collide and a reader never sees half a file.
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        for attempt in range(5):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:  # Windows: another program has the file open
+                if attempt == 4:
+                    raise
+                time.sleep(0.2)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
 
 
 @dataclass
@@ -129,6 +186,21 @@ class Chat:
     closed: bool = False
     model: str = ""  # empty: the configured default
     mode: str = ""
+    fork: bool = False  # the next start copies session_id into a new conversation (--fork-session)
+
+
+@dataclass
+class Mirror:
+    """A read-only view of a Claude session started outside wrong-number."""
+
+    session_id: str
+    room_id: str
+    name: str
+    cwd: str
+    transcript: str = ""
+    offset: int = 0  # how far the transcript has been read
+    ended_at: float = 0.0  # when the session stopped running (0: still running)
+    taken: bool = False  # carried on in a wrong-number chat (!take): not followed any more
 
 
 class State:
@@ -141,6 +213,7 @@ class State:
         self.control_port: int = 0
         self.control_token: str = ""
         self.chats: dict[str, Chat] = {}
+        self.mirrors: dict[str, Mirror] = {}  # by session ID
         self._extra: dict[str, Any] = {}
         if self.path.exists():
             self._load()
@@ -151,6 +224,10 @@ class State:
         self.since = data.pop("since", "")
         self.control_port = data.pop("control_port", 0)
         self.control_token = data.pop("control_token", "")
+        for raw in data.pop("mirrors", []):
+            known = {f.name for f in fields(Mirror)}
+            mirror = Mirror(**{k: v for k, v in raw.items() if k in known})
+            self.mirrors[mirror.session_id] = mirror
         for raw in data.pop("chats", []):
             known = {f.name for f in fields(Chat)}
             chat = Chat(**{k: v for k, v in raw.items() if k in known})
@@ -158,7 +235,7 @@ class State:
         self._extra = data
 
     def save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        private_dir(self.path.parent)
         data = dict(self._extra)
         data.update(
             lobby=self.lobby,
@@ -166,6 +243,7 @@ class State:
             control_port=self.control_port,
             control_token=self.control_token,
             chats=[vars(c) for c in self.chats.values()],
+            mirrors=[vars(m) for m in self.mirrors.values()],
         )
         _write_private(self.path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 

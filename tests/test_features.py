@@ -136,8 +136,11 @@ class FakeSpeaker:
 
 
 class FakeTranscriber:
+    def __init__(self, *texts):
+        self.texts = list(texts) or ["how is it going"]
+
     async def transcribe(self, path):
-        return "how is it going"
+        return self.texts.pop(0) if len(self.texts) > 1 else self.texts[0]
 
 
 def test_voice_message_gets_a_spoken_reply(make_bridge, tmp_path):
@@ -161,14 +164,40 @@ def test_voice_message_gets_a_spoken_reply(make_bridge, tmp_path):
 
 
 def test_speakable_strips_code_and_links():
-    from wrongnumber.speech import speakable
+    from wrong_number.speech import speakable
 
     out = speakable("**Done.** See `app.py` and https://x.y/z\n```\ncode\n```\n- item")
     assert "```" not in out and "https" not in out and "app.py" in out and "item" in out
 
 
 def test_usage_text_formats_windows():
-    from wrongnumber.render import usage_text
+    from wrong_number.render import usage_text
 
     text = usage_text({"unifiedWindows": {"seven_day": {"utilization": 0.34, "resetsAt": 1796241600}}})
     assert "Weekly limit: 34% used, resets" in text
+
+
+def test_voice_sent_mid_turn_still_gets_a_spoken_reply(make_bridge, tmp_path):
+    # The CLI folds a message sent during a tool call into the running turn: two
+    # messages, one result. The turn must still end, with its spoken reply.
+    async def go():
+        b, t, s = make_bridge()
+        b.transcriber, b.speaker = FakeTranscriber("please do a slowturn", "what's happening"), FakeSpeaker()
+        room = await chat(b, s)
+        try:
+            clip = tmp_path / "v.ogg"
+            clip.write_bytes(b"OggS")
+            await b.on_media(room, OWNER, "voice", str(clip), "v.ogg", "audio/ogg")
+            await t.until(lambda: b.live[room].session and b.live[room].session.busy)
+            await b.on_media(room, OWNER, "voice", str(clip), "v.ogg", "audio/ogg")
+            await t.wait_for(lambda: bool(t.files))
+            assert "also answered: what's happening" in b.speaker.said[0]
+            assert not b.live[room].session.busy
+            # the next typed message is a turn of its own, without voice
+            await b.on_message(room, OWNER, "typed")
+            await t.wait_for(lambda: "echo:typed" in t.texts(room))
+            await t.until(lambda: not b.live[room].session.busy)
+            assert len(t.files) == 1
+        finally:
+            await b.shutdown()
+    run(go())

@@ -98,6 +98,7 @@ class Activity:
                     changed = True
             return changed
         if kind == "user" and not parent:
+            changed = False
             content = event.get("message", {}).get("content")
             for block in content if isinstance(content, list) else []:
                 if block.get("type") == "tool_result" and block.get("tool_use_id") in self.agents:
@@ -106,14 +107,15 @@ class Activity:
                     if text.startswith("Async agent launched"):
                         # Started in the background: it finishes later (task_notification).
                         agent.background = True
-                        return True
+                        changed = True
+                        continue
                     if text:
                         agent.result = text
                     if agent.running and not agent.background:
                         agent.status = "failed" if block.get("is_error") else "completed"
                         agent.ended = time.monotonic()
-                    return True
-            return False
+                    changed = True  # keep going: one event can carry several results
+            return changed
         if kind == "system":
             sub = event.get("subtype")
             agent = self.agents.get(event.get("tool_use_id", "")) or self._by_task(event.get("task_id", ""))
@@ -152,7 +154,7 @@ class Activity:
         agent = Subagent(
             tool_use_id=tool_use_id,
             kind=tool_input.get("subagent_type") or "agent",
-            description=tool_input.get("description") or "subagent",
+            description=str(tool_input.get("description") or "subagent")[:120],
             background=bool(tool_input.get("run_in_background")),
         )
         self.agents[tool_use_id] = agent
@@ -171,6 +173,10 @@ class Activity:
             self.dropped += 1
 
     # showing
+
+    def background_running(self) -> bool:
+        """A background subagent is still working: the chat isn't idle."""
+        return any(a.background and a.running for a in self.agents.values())
 
     def has_progress(self) -> bool:
         return bool(self.lines or self.segment_agents)

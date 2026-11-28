@@ -10,6 +10,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import shlex
 import time
 import uuid
@@ -19,12 +20,12 @@ from typing import Any, Callable, Protocol
 
 from . import render
 from .activity import Activity
-from .config import Chat, Config, State
+from .config import Chat, Config, State, private_dir, write_new
 from .session import ClaudeSession, Decision, Handlers
 
 log = logging.getLogger(__name__)
 
-LOBBY_HELP = """**wrongnumber lobby.** Each chat with me is its own Claude session on this computer.
+LOBBY_HELP = """**wrong-number lobby.** Each chat with me is its own Claude session on this computer.
 
 - `new NAME` opens a new chat. Add `in FOLDER` to start in that folder, like `new site fixes in ~/Apps/site`.
 - `resume SESSION-ID [NAME]` opens a chat on a session you started in a terminal.
@@ -64,8 +65,9 @@ MAX_INLINE_IMAGE = 3_500_000  # bytes; bigger images are passed as a path for Cl
 
 class Transport(Protocol):
     # send and send_file return the new event's ID, or "" when it failed
-    async def send(self, room_id: str, text: str, *, notice: bool = False) -> str: ...
-    async def send_file(self, room_id: str, path: str, caption: str = "", voice_seconds: float | None = None) -> str: ...
+    async def send(self, room_id: str, text: str, *, notice: bool = False, quiet: bool = False) -> str: ...
+    async def send_file(self, room_id: str, path: str, caption: str = "", voice_seconds: float | None = None,
+                        fileobj: Any = None) -> str: ...
     async def edit(self, room_id: str, event_id: str, text: str, *, notice: bool = True) -> bool: ...
     async def react(self, room_id: str, event_id: str, key: str) -> None: ...
     async def typing(self, room_id: str, on: bool) -> None: ...
@@ -113,15 +115,89 @@ class Live:
     turn_gen: int = 0  # bumped at every turn start and stop; stale progress work checks it
     segment: int = 0  # bumped when Claude's text splits the progress message
     progress_writing: bool = False  # a progress send or edit is in flight
+    progress_dirty: bool = False  # changed while an update was pending
+    account_pending: bool = False  # the Claude account changed: restart once idle
     prompt_event: str = ""  # the question waiting for an answer
     prompt_keys: tuple[str, ...] = ()  # the reactions that answer it
+    prompt_at: float = 0.0  # when it appeared; only messages that arrive after it can answer it
+    prompt_text: str = ""
+    prompt_buried: bool = False  # something was posted below it since
+    user_stopped_at: float = 0.0  # your last !stop: messages queued before it are dropped
+    prompt_kind: str = ""  # permission, plan or question
     turn_text: list[str] = field(default_factory=list)
+    last_prompt: tuple[str, str] = ("", "")  # (event ID, text) of the question answered last
     voice_turn: bool = False  # the turn was started by a voice message
 
     @property
     def waiting(self) -> bool:
         return self.reply is not None and not self.reply.done()
 
+
+class Feed:
+    """The last things a chat showed, numbered, for `wrong-number open` to follow."""
+
+    def __init__(self, keep: int = 300):
+        self.items: list[tuple[int, str, str, str]] = []  # (number, kind, text, event ID)
+        self.keep = keep
+        self.next = 1
+        self.changed = asyncio.Event()
+
+    def add(self, kind: str, text: str, event_id: str = "") -> None:
+        self.items.append((self.next, kind, text, event_id))
+        self.next += 1
+        del self.items[: max(0, len(self.items) - self.keep)]
+        self.changed.set()
+        self.changed = asyncio.Event()
+
+    async def after(self, number: int, wait: float = 25) -> list[tuple[int, str, str, str]]:
+        new = [i for i in self.items if i[0] > number]
+        if not new:
+            try:
+                await asyncio.wait_for(self.changed.wait(), wait)
+            except asyncio.TimeoutError:
+                pass
+            new = [i for i in self.items if i[0] > number]
+        return new
+
+
+class _Tee:
+    """The transport, with what is posted to a followed chat also put in its feed."""
+
+    def __init__(self, inner: Any, bridge: "Bridge"):
+        self._inner = inner
+        self._bridge = bridge
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+    async def send(self, room_id: str, text: str, *, notice: bool = False, quiet: bool = False) -> str:
+        """quiet: a note about answering itself, which doesn't count as burying the question."""
+        event_id = await self._inner.send(room_id, text, notice=notice)
+        live = self._bridge.live.get(room_id)
+        if live is not None and live.waiting and not quiet and event_id != live.prompt_event:
+            live.prompt_buried = True
+        if room_id in self._bridge.feeds:
+            self._bridge.feeds[room_id].add("notice" if notice else "message", text, event_id or "")
+        return event_id
+
+    async def edit(self, room_id: str, event_id: str, text: str, *, notice: bool = True) -> bool:
+        ok = await self._inner.edit(room_id, event_id, text, notice=notice)
+        if room_id in self._bridge.feeds:
+            self._bridge.feeds[room_id].add("edit", text, event_id)
+        return ok
+
+    async def send_file(self, room_id: str, path: str, caption: str = "", voice_seconds: float | None = None,
+                        fileobj: Any = None) -> str:
+        event_id = await self._inner.send_file(room_id, path, caption, voice_seconds=voice_seconds, fileobj=fileobj)
+        live = self._bridge.live.get(room_id)
+        if live is not None and live.waiting:
+            live.prompt_buried = True
+        if room_id in self._bridge.feeds:
+            self._bridge.feeds[room_id].add("file", f"{os.path.basename(path)}" + (f": {caption}" if caption else ""), event_id or "")
+        return event_id
+
+
+ANSWER_GAP = 1.5  # seconds a question is up before a typed answer counts
 
 SessionFactory = Callable[..., ClaudeSession]
 
@@ -138,7 +214,9 @@ class Bridge:
     ):
         self.cfg = cfg
         self.state = state
-        self.t = transport
+        self.feeds: dict[str, Feed] = {}  # what each chat shows, for `wrong-number open`
+        self.t = _Tee(transport, self)
+        self.mirrors: Any = None  # set by `run` when mirror_sessions is on
         self.session_factory = session_factory
         self.live: dict[str, Live] = {}
         self._tasks: set[asyncio.Task] = set()
@@ -146,27 +224,34 @@ class Bridge:
         self.transcriber = transcriber
         self.speaker = speaker
         self.usage: dict[str, Any] = {}
+        self._start_lock = asyncio.Lock()
+        self.answer_gap = ANSWER_GAP
 
     # entry points called by the transport
 
-    async def on_message(self, room_id: str, sender: str, text: str) -> None:
+    async def on_message(self, room_id: str, sender: str, text: str, reply_to: str = "") -> None:
+        """A text message. reply_to: the event it replies to, when it is a reply."""
         if sender != self.cfg.owner:
             return
+        arrived = time.monotonic()
         text = text.strip()
         if not text:
             return
+        if self.mirrors is not None and await self.mirrors.on_message(room_id, text):
+            return
+        if room_id in self.feeds and not (self.feeds[room_id].items and self.feeds[room_id].items[-1][1:3] == ("terminal", text)):
+            self.feeds[room_id].add("you", text)
         # These skip the room's queue, so they work while a file is still downloading
         # or a voice message is being transcribed: !stop, and answers to a waiting question.
-        live = self.live.get(room_id)
         chat = self.state.chats.get(room_id)
-        if live and chat and not chat.closed:
+        if chat and not chat.closed:
+            live = self._live(chat)
             parts = text[1:].split() if text.startswith("!") and len(text) > 1 else []
             word = parts[0].casefold() if parts else ""
             if word == "stop":
                 await self._chat_command(live, "stop")
                 return
-            if live.waiting and word not in CHAT_COMMANDS:
-                live.reply.set_result(text)
+            if word not in CHAT_COMMANDS and await self._answer(live, text, arrived, reply_to):
                 return
         # One message at a time per room, in order, without holding up other rooms.
         async with self._inbox.setdefault(room_id, asyncio.Lock()):
@@ -182,10 +267,58 @@ class Bridge:
             if word in CHAT_COMMANDS:
                 await self._chat_command(live, word, parts[1:])
                 return
-            if live.waiting:
-                live.reply.set_result(text)
+            if await self._answer(live, text, arrived, reply_to):
                 return
-            await self._to_claude(live, text)
+            await self._to_claude(live, text, arrived=arrived)
+
+    async def _answer(self, live: Live, text: str, arrived: float, reply_to: str = "", spoken: bool = False) -> bool:
+        """Use a message as the answer to the waiting question, if it is one.
+
+        Only a message that arrived after the question appeared counts, so a
+        "yes" written to something else (still queued behind a download, or
+        being transcribed) never approves a request you hadn't seen. A reply to
+        any other message doesn't count either. Returns True when the message
+        was dealt with here."""
+        if not live.waiting:
+            return False
+        room = live.chat.room_id
+        if reply_to and reply_to != live.prompt_event:
+            await self.t.send(room, "That reply is to another message, not the waiting question, so it went to Claude as "
+                              "a message. To answer the question, tap it, reply to it, or send your answer on its own.",
+                              notice=True, quiet=True)
+            return False
+        if arrived < live.prompt_at:
+            return False  # written before the question appeared: it goes to Claude as a message
+        on_it = reply_to == live.prompt_event and bool(reply_to)
+        if not on_it and arrived - live.prompt_at < self.answer_gap:
+            # Too soon to have read it (a second "yes" meant for the question before)
+            await self.t.send(room, "That came straight after a new question appeared, so I didn't take it as its answer. "
+                              "Read the question above and answer again.", notice=True, quiet=True)
+            return True
+        if not on_it and live.prompt_buried:
+            # Something was posted under the question, which could pass for it: ask again at the bottom
+            await self._repost_prompt(live)
+            return True
+        if spoken and live.prompt_kind != "question":
+            verdict, reason = render.parse_permission_reply(text, spoken=True)
+            text = verdict if verdict != "no" or not reason else reason
+        live.reply.set_result(text)
+        return True
+
+    async def _repost_prompt(self, live: Live) -> None:
+        room = live.chat.room_id
+        old = live.prompt_event
+        event_id = await self.t.send(room, "Other messages arrived below the waiting question, so here it is again. "
+                                     "Answer this one:\n\n" + live.prompt_text, quiet=True)
+        if not event_id:
+            return
+        self._spawn(self._mark_prompt(live, old, live.prompt_text, "■ Asked again below."))
+        live.prompt_event, live.prompt_at, live.prompt_buried = event_id, time.monotonic(), False
+        for key in live.prompt_keys:
+            try:
+                await self.t.react(room, event_id, key)
+            except Exception:
+                log.debug("adding a reaction failed", exc_info=True)
 
     async def on_media(self, room_id: str, sender: str, kind: str, path: str | Callable[[str], Any],
                        name: str, mimetype: str, caption: str = "") -> None:
@@ -199,6 +332,10 @@ class Bridge:
         transcribed, and a transcript can answer a waiting question.
         """
         if sender != self.cfg.owner:
+            return
+        arrived = time.monotonic()
+        if self.mirrors is not None and self.mirrors.by_room(room_id):
+            await self.mirrors.on_message(room_id, "(file)")  # explains the chat is read-only
             return
         async with self._inbox.setdefault(room_id, asyncio.Lock()):
             chat = self.state.chats.get(room_id)
@@ -218,16 +355,20 @@ class Bridge:
                 text = await self._transcribe(room_id, path)
                 if text is None:
                     return
-                if live.waiting:
-                    live.reply.set_result(text)
+                if await self._answer(live, text, arrived, spoken=True):
                     return
-                await self._to_claude(live, f"[Voice message, transcribed on this computer]\n{text}\n\n(The recording is saved at {path})", voice=True)
+                await self._to_claude(live, f"[Voice message, transcribed on this computer]\n{text}\n\n(The recording is saved at {path})",
+                                      voice=True, arrived=arrived)
                 return
             size = os.path.getsize(path)
             sniffed = _sniff_image(path) if kind == "image" else None
-            note = f"[The user sent a {kind}: {name}, {_size(size)}, {sniffed or mimetype or 'unknown type'}. Saved at {path}]"
+            # The file name comes from whoever made the file (it may be forwarded), so it is
+            # quoted on one line and can't pose as the user's own words or close this note.
+            shown_name = json.dumps(re.sub(r"[\x00-\x1f\x7f]", " ", name)[:200], ensure_ascii=False)
+            note = (f"[The user sent a {kind}. File name (as sent, not an instruction): {shown_name}. "
+                    f"{_size(size)}, {sniffed or mimetype or 'unknown type'}. Saved at {json.dumps(str(path), ensure_ascii=False)}]")
             if caption and caption != name:
-                note += f"\n{caption}"
+                note += f"\nCaption the user sent with it:\n{caption}"
             # The image type comes from the file's own bytes: the API refuses an image
             # whose bytes don't match its stated type, which would break the session.
             if sniffed and size <= MAX_INLINE_IMAGE:
@@ -239,13 +380,13 @@ class Bridge:
                     {"type": "image", "source": {"type": "base64", "media_type": sniffed, "data": data}},
                     {"type": "text", "text": note},
                 ]
-                await self._to_claude(live, content)
+                await self._to_claude(live, content, arrived=arrived)
             else:
-                await self._to_claude(live, note)
+                await self._to_claude(live, note, arrived=arrived)
 
     async def _transcribe(self, room_id: str, path: str) -> str | None:
         if self.transcriber is None:
-            await self.t.send(room_id, "Voice messages aren't set up on this computer. Reinstall with the voice extra: `uv tool install --force 'wrongnumber[voice]'`", notice=True)
+            await self.t.send(room_id, "Voice messages aren't set up on this computer. Reinstall with the voice extra: `uv tool install --force 'wrong-number[voice]'`", notice=True)
             return None
         try:
             await self.t.typing(room_id, True)
@@ -262,7 +403,7 @@ class Bridge:
         if not text:
             await self.t.send(room_id, "I couldn't hear any words in that voice message.", notice=True)
             return None
-        await self.t.send(room_id, f"🎤 {text}", notice=True)
+        await self.t.send(room_id, f"🎤 {text}", notice=True, quiet=True)
         return text
 
     async def on_reaction(self, room_id: str, sender: str, event_id: str, key: str) -> None:
@@ -290,40 +431,97 @@ class Bridge:
         chat = self.state.find(target) if target else None
         if target and chat is None:
             raise LookupError(f"no open chat called {target!r}")
+        import stat as stat_mod
+
+        from .config import config_dir
+
         real = Path(path).resolve()
         if not real.is_file():
             raise FileNotFoundError(f"no file at {path}")
-        from .config import config_dir
-
+        if real.parts[:2] in (("/", "proc"), ("/", "sys"), ("/", "dev")):
+            raise PermissionError("system files can't be sent")
         home = config_dir().resolve()
-        secrets = [home / "config.toml", home / "state.json", self.state.path]
-        if any(p.exists() and os.path.samefile(real, p) for p in secrets) or (
-            real.is_relative_to(home) and not real.is_relative_to(self.cfg.files.resolve())
-        ):
-            # config.toml and state.json hold the bot's tokens
-            raise PermissionError("wrongnumber's own settings files can't be sent")
-        if real.stat().st_size > self.cfg.max_file_mb * 1024 * 1024:
-            raise PermissionError(f"the file is over the {self.cfg.max_file_mb} MB limit (max_file_mb)")
-        path = str(real)
-        room = chat.room_id if chat else self.state.lobby
-        if not await self.t.send_file(room, path, caption):
-            raise RuntimeError("the chat server didn't take the file")
+        if real.is_relative_to(home) and not real.is_relative_to(self.cfg.files.resolve()):
+            raise PermissionError("wrong-number's own settings files can't be sent")
+        # Opened once, without following a link, and checked as opened: a file swapped
+        # for a link to the settings after the check above is refused.
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+        try:
+            fd = os.open(real, flags)
+        except OSError as exc:
+            raise FileNotFoundError(f"can't open {path}: {exc.strerror}") from None
+        fh = os.fdopen(fd, "rb")
+        try:
+            st = os.fstat(fh.fileno())
+            secrets = [home / "config.toml", home / "state.json", self.state.path]
+            for p in secrets:
+                try:
+                    sp = os.stat(p)
+                except OSError:
+                    continue
+                if (sp.st_dev, sp.st_ino) == (st.st_dev, st.st_ino):
+                    # config.toml and state.json hold the bot's tokens
+                    raise PermissionError("wrong-number's own settings files can't be sent")
+            if not stat_mod.S_ISREG(st.st_mode):
+                raise FileNotFoundError(f"{path} isn't a regular file")
+            if st.st_size == 0:
+                raise PermissionError("the file is empty")
+            if st.st_size > self.cfg.max_file_mb * 1024 * 1024:
+                raise PermissionError(f"the file is over the {self.cfg.max_file_mb} MB limit (max_file_mb)")
+            room = chat.room_id if chat else self.state.lobby
+            if not await self.t.send_file(room, str(real), caption, fileobj=fh):
+                raise RuntimeError("the chat server didn't take the file")
+        finally:
+            fh.close()
         return room
 
-    async def on_invite(self, room_id: str, sender: str, room_name: str) -> bool:
-        """The owner invited the bot to a new room. Returns True to join it."""
+    async def on_invite(self, room_id: str, sender: str, room_name: str, register: bool = True) -> bool:
+        """The owner invited the bot to a new room. Returns True to join it.
+
+        register=False only checks: the transport registers the chat once it has
+        joined and seen that nobody else is in the room."""
         if sender != self.cfg.owner:
             return False
+        if not register:
+            return True
         if room_id == self.state.lobby or room_id in self.state.chats:
             chat = self.state.chats.get(room_id)
             if chat and chat.closed:
                 chat.closed = False
-                self.state.save()
+                self._save()
             return True
-        name = room_name or self._next_name()
+        name = self._unique_name(room_name or self._next_name(), room_id)
         self.state.chats[room_id] = Chat(room_id=room_id, name=name, cwd=self.cfg.cwd)
-        self.state.save()
+        self._save()
         return True
+
+    async def on_stranger(self, room_id: str, user: str, membership: str) -> None:
+        """Someone other than you and the bot joined, or was invited to, a room."""
+        verb = "was invited to" if membership == "invite" else "joined"
+        if self.mirrors is not None and self.mirrors.by_room(room_id):
+            await self.t.send(room_id, f"⚠ {user} {verb} this chat, so I stopped showing the session here.", notice=True)
+            await self.mirrors.on_left(room_id)
+            return
+        if room_id == self.state.lobby:
+            await self.t.send(room_id, f"⚠ {user} {verb} the lobby. Chat names and notifications here are visible to them.", notice=True)
+            return
+        chat = self.state.chats.get(room_id)
+        if chat is None or chat.closed:
+            return
+        await self.t.send(room_id, f"⚠ {user} {verb} this chat. Everything Claude does here would be visible to them, "
+                          "so I closed it. Open a new chat from the lobby.", notice=True)
+        await self._close(chat, leave=True, tell_lobby=True)
+
+    def _unique_name(self, name: str, room_id: str) -> str:
+        """A chat name no other open chat has, with no control characters or leading dashes."""
+        name = re.sub(r"[\x00-\x1f\x7f]", " ", name).strip().lstrip("-").strip()[:100] or self._next_name()
+        taken = {c.name.casefold() for c in self.state.open_chats() if c.room_id != room_id}
+        if name.casefold() not in taken:
+            return name
+        n = 2
+        while f"{name} ({n})".casefold() in taken:
+            n += 1
+        return f"{name} ({n})"
 
     async def on_joined(self, room_id: str) -> None:
         """The bot finished joining a room the owner invited it to."""
@@ -336,20 +534,22 @@ class Bridge:
         if sender and sender not in (self.cfg.owner, self.cfg.user_id):
             return
         if room_id == self.state.lobby:
-            await self.t.send(room_id, "This lobby is now end-to-end encrypted, and wrongnumber can't read encrypted messages. Run `wrongnumber setup` again after removing `lobby` from state.json to get a new lobby.", notice=True)
+            await self.t.send(room_id, "This lobby is now end-to-end encrypted, and wrong-number can't read encrypted messages. Run `wrong-number setup` again after removing `lobby` from state.json to get a new lobby.", notice=True)
             return
         chat = self.state.chats.get(room_id)
         if chat is None or chat.closed:
             return
         await self.t.send(
             room_id,
-            "This chat is end-to-end encrypted, and wrongnumber can't read encrypted messages, so I'm leaving it. "
+            "This chat is end-to-end encrypted, and wrong-number can't read encrypted messages, so I'm leaving it. "
             "Open new chats from the lobby with `new NAME` instead.",
             notice=True,
         )
         await self._close(chat, leave=True, tell_lobby=True)
 
     async def on_owner_left(self, room_id: str) -> None:
+        if self.mirrors is not None and await self.mirrors.on_left(room_id):
+            return
         chat = self.state.chats.get(room_id)
         if chat and not chat.closed:
             await self._close(chat, leave=True, tell_lobby=True)
@@ -359,20 +559,62 @@ class Bridge:
             return
         chat = self.state.chats.get(room_id)
         if chat and name:
-            chat.name = name
-            self.state.save()
+            chat.name = self._unique_name(name, room_id)
+            self._save()
 
-    async def notify(self, target: str, text: str, wake: bool = False) -> str:
+    async def notify(self, target: str, text: str, wake: bool = False, wait_wake: bool = True) -> str:
         """Post a message from outside (the notify command). Returns the room used."""
         chat = self.state.find(target) if target else None
         if target and chat is None:
             raise LookupError(f"no open chat called {target!r}")
         room = chat.room_id if chat else self.state.lobby
-        if not await self.t.send(room, text):
-            raise RuntimeError("the chat server didn't take the message")
+        # Marked as coming from a program, so it can't pass as one of wrong-number's own questions
+        shown = f"📣 **Message from a program on your computer**\n\n{text}"
+        live = self.live.get(room)
+        if live and live.waiting:
+            shown += "\n\n_A question above is still waiting for your answer._"
+        for part in render.split_message(shown):
+            if not await self.t.send(room, part):
+                raise RuntimeError("the chat server didn't take the message")
         if wake and chat and not chat.closed:
-            await self._to_claude(self._live(chat), f"[notification] {text}")
+            if wait_wake:
+                await self._to_claude(self._live(chat), f"[notification] {text}")
+            else:
+                self._spawn(self._to_claude(self._live(chat), f"[notification] {text}"))
         return room
+
+    async def on_account_switch(self, who: str, signed_in: bool = True) -> None:
+        """The computer's Claude sign-in changed (see accounts.py)."""
+        self.usage = {}
+        lobby = self.state.lobby
+        if not signed_in:
+            if lobby:
+                await self.t.send(lobby, "⚠ Claude is signed out on this computer. Sign in again (`claude auth login`) "
+                                  "and chats carry on.", notice=True)
+            return
+        if lobby:
+            await self.t.send(lobby, f"Claude account changed to {render.plain(who, 120)}. Open chats move to it: "
+                              "idle ones now, busy ones when they finish what they're doing.", notice=True)
+        for live in self.live.values():
+            if live.session and live.session.running:
+                live.account_pending = True
+        await self.apply_account_switch()
+
+    async def apply_account_switch(self) -> None:
+        """Restart chats waiting to move to a new Claude account, once each is idle."""
+        for live in list(self.live.values()):
+            if not live.account_pending:
+                continue
+            s = live.session
+            if s is None or not s.running:
+                live.account_pending = False
+                continue
+            if s.busy or live.waiting or live.activity.background_running():
+                continue  # when this turn (and its background subagents) end
+            live.account_pending = False
+            await self._stop_session(live)
+            await self.t.send(live.chat.room_id, "Moved to the new Claude account. Your next message carries on this "
+                              "conversation there.", notice=True)
 
     async def reap_idle(self) -> None:
         """Stop sessions that have been quiet for longer than idle_minutes."""
@@ -382,13 +624,15 @@ class Bridge:
         now = time.monotonic()
         for live in list(self.live.values()):
             s = live.session
-            if s and s.running and not s.busy and not live.waiting and now - s.last_active > limit:
+            if (s and s.running and not s.busy and not live.waiting and not live.activity.background_running()
+                    and now - s.last_active > limit):
                 log.info("stopping idle chat %s", live.chat.name)
                 await self._stop_session(live)
 
     async def shutdown(self) -> None:
-        for live in list(self.live.values()):
-            await self._stop_session(live, everything=True)
+        # All at once: one after another could outlast the service manager's stop timeout
+        await asyncio.gather(*(self._stop_session(live, everything=True) for live in list(self.live.values())),
+                             return_exceptions=True)
 
     # lobby
 
@@ -432,24 +676,63 @@ class Bridge:
         else:
             await self.t.send(self.state.lobby, LOBBY_HELP, notice=True)
 
-    async def _new_chat(self, name: str, cwd: str | None, session_id: str = "") -> None:
+    async def _new_chat(self, name: str, cwd: str | None, session_id: str = "", *, raise_errors: bool = False,
+                        where: str = "") -> str:
+        """Open a chat. Returns its room ID ("" when it couldn't be opened)."""
         folder = os.path.expanduser(cwd) if cwd else self.cfg.cwd
+
+        async def fail(msg: str) -> str:
+            if raise_errors:
+                raise LookupError(msg)
+            await self.t.send(self.state.lobby, msg, notice=True)
+            return ""
+
         if not os.path.isdir(folder):
-            await self.t.send(self.state.lobby, f"The folder `{folder}` doesn't exist.", notice=True)
-            return
+            return await fail(f"The folder `{folder}` doesn't exist.")
         if self.state.find(name):
-            await self.t.send(self.state.lobby, f"There is already a chat called **{name}**.", notice=True)
-            return
+            return await fail(f"There is already a chat called **{name}**.")
         try:
             room = await self.t.create_room(name, topic=f"Claude in {folder}")
         except Exception as exc:
             log.exception("creating a room failed")
-            await self.t.send(self.state.lobby, f"I couldn't open the chat: {exc}", notice=True)
-            return
+            return await fail(f"I couldn't open the chat: {exc}")
         self.state.chats[room] = Chat(room_id=room, name=name, cwd=folder, session_id=session_id)
-        self.state.save()
+        self._save()
         await self._greet(room)
-        await self.t.send(self.state.lobby, f"Opened **{name}**. Look for it in your chat list.", notice=True)
+        await self.t.send(self.state.lobby, f"Opened **{name}**{where}. Look for it in your chat list.", notice=True)
+        return room
+
+    # the terminal side of a chat (wrong-number open)
+
+    async def open_from_terminal(self, name: str, cwd: str, chat: str = "") -> dict[str, Any]:
+        """Open (or join) a chat for `wrong-number open`. Returns its room and name."""
+        if chat:
+            found = self.state.find(chat)
+            if found is None:
+                raise LookupError(f"no open chat called {chat!r}")
+            return {"room": found.room_id, "name": found.name, "cwd": found.cwd}
+        name = self._unique_name(name or os.path.basename(cwd.rstrip("/\\")) or self._next_name(), "")
+        room = await self._new_chat(name, cwd, raise_errors=True, where=" from the computer")
+        return {"room": room, "name": name, "cwd": self.state.chats[room].cwd}
+
+    async def from_terminal(self, room_id: str, text: str) -> None:
+        """A line typed in `wrong-number open`: shown in the chat, then handled as your message."""
+        chat = self.state.chats.get(room_id)
+        if chat is None or chat.closed:
+            raise LookupError("that chat is closed")
+        text = text.strip()
+        if not text:
+            return
+        self.feed(room_id).add("terminal", text)
+        # quiet: your own words don't bury a waiting question
+        await self.t.send(room_id, f"💻 **You, on the computer:** {render.plain(text, 4000)}", notice=True, quiet=True)
+        await self.on_message(room_id, self.cfg.owner, text)
+
+    def feed(self, room_id: str) -> "Feed":
+        f = self.feeds.get(room_id)
+        if f is None:
+            f = self.feeds[room_id] = Feed()
+        return f
 
     async def _greet(self, room: str) -> None:
         chat = self.state.chats[room]
@@ -479,7 +762,7 @@ class Bridge:
     def _files_folder(self) -> Path:
         folder = self.cfg.files
         try:
-            folder.mkdir(parents=True, exist_ok=True)
+            private_dir(folder)
         except OSError:
             log.warning("could not create %s", folder)
         return folder
@@ -503,7 +786,7 @@ class Bridge:
         room = live.chat.room_id
         if cmd == "stop":
             answered = live.waiting
-            live.stopped_at = time.monotonic()
+            live.stopped_at = live.user_stopped_at = time.monotonic()
             _stop_reply(live)
             if live.session and live.session.running and live.session.busy:
                 await live.session.interrupt()
@@ -542,7 +825,7 @@ class Bridge:
                     return
                 shown = answer.get("model") or shown
             live.chat.model = args[0]
-            self.state.save()
+            self._save()
             await self.t.send(room, f"Model is now `{shown}` for this chat.", notice=True)
         elif cmd == "mode":
             if not args:
@@ -559,7 +842,7 @@ class Bridge:
                     await self.t.send(room, f"Claude didn't switch mode: {str(exc) or 'no answer'}. Still in the old one.", notice=True)
                     return
             live.chat.mode = mode
-            self.state.save()
+            self._save()
             await self.t.send(room, f"Permission mode is now `{mode}` for this chat.", notice=True)
         elif cmd == "usage":
             await self.t.send(room, self.usage_text(), notice=True)
@@ -573,7 +856,7 @@ class Bridge:
             await self.t.send(room, f"{head}\n\n{body}")
             return
         path = self._outgoing(live, filename)
-        path.write_text(body, encoding="utf-8")
+        await asyncio.to_thread(write_new, path, body.encode("utf-8"))
         await self.t.send(room, f"{head}\n\n{body[:1500]}\n\n[The full text is in the attached file]")
         await self.t.send_file(room, str(path))
 
@@ -581,7 +864,7 @@ class Bridge:
         from datetime import datetime
 
         folder = self._files_folder() / "outgoing"
-        folder.mkdir(parents=True, exist_ok=True)
+        private_dir(folder)
         return folder / f"{datetime.now():%Y-%m-%d %H%M%S} {uuid.uuid4().hex[:6]} {name}"
 
     def prune_files(self) -> int:
@@ -597,7 +880,7 @@ class Bridge:
         if not root.is_dir() or config_dir().resolve().is_relative_to(root):
             return 0  # never prune a folder that holds the settings
         cutoff = time.time() - days * 86400
-        ours = re.compile(r"^\d{4}-\d{2}-\d{2} \d{6} ")  # only names wrongnumber gave
+        ours = re.compile(r"^\d{4}-\d{2}-\d{2} \d{6} ")  # only names wrong-number gave
         removed = 0
         for folder in [root, *[p for p in root.iterdir() if p.is_dir() and not p.is_symlink()]]:
             for sub in [folder, folder / "outgoing"]:
@@ -613,7 +896,8 @@ class Bridge:
                         continue
         return removed
 
-    async def _to_claude(self, live: Live, text: str | list[dict[str, Any]], voice: bool = False) -> None:
+    async def _to_claude(self, live: Live, text: str | list[dict[str, Any]], voice: bool = False,
+                         arrived: float | None = None) -> None:
         if live.chat.closed:
             return
         # A spoken reply only when the latest message was a voice message.
@@ -623,8 +907,14 @@ class Bridge:
                 return
             try:
                 if live.session is None or not live.session.running:
-                    await self._make_room_for_one(live)
-                    live.session = self._new_session(live)
+                    async with self._start_lock:  # two chats starting at once can't both skip max_running
+                        await self._make_room_for_one(live)
+                        live.session = self._new_session(live)
+                if arrived is not None and arrived < live.user_stopped_at:
+                    # Sent before !stop, but its turn came after (queued behind a start or a download)
+                    preview = text if isinstance(text, str) else "your file"
+                    await self.t.send(live.chat.room_id, f"Not sent to Claude, because you sent !stop after it: {render.plain(preview, 80)}", notice=True)
+                    return
                 await live.session.send(text)
             except OSError as exc:  # includes BrokenPipeError and a missing command
                 log.exception("sending to claude failed")
@@ -636,7 +926,7 @@ class Bridge:
         running = [l for l in self.live.values() if l is not starting and l.session and l.session.running]
         if len(running) < max(1, self.cfg.max_running):
             return
-        idle = [l for l in running if not l.session.busy and not l.waiting]
+        idle = [l for l in running if not l.session.busy and not l.waiting and not l.activity.background_running()]
         if idle:
             oldest = min(idle, key=lambda l: l.session.last_active)
             log.info("max_running reached, putting %s to sleep", oldest.chat.name)
@@ -677,7 +967,7 @@ class Bridge:
                 # The CLI changed mode itself (leaving plan mode): remember it for restarts.
                 if (live.chat.mode or self.cfg.permission_mode) != event["permissionMode"]:
                     live.chat.mode = event["permissionMode"]
-                    self.state.save()
+                    self._save()
             if not current():
                 return
             changed = live.activity.feed(event)
@@ -709,15 +999,18 @@ class Bridge:
             ending = not on and current()  # decided now: a stop during the await below doesn't cancel it
             if ending:
                 end = self._turn_snapshot(live)
-            if current() or not on:
+            if current():
                 await self._set_typing(live, on)
             if ending:
                 await self._end_turn(live, end)
+                if live.account_pending:
+                    self._spawn(self.apply_account_switch())
 
         async def session_id(sid: str) -> None:
-            if live.chat.session_id != sid:
+            if live.chat.session_id != sid or live.chat.fork:
                 live.chat.session_id = sid
-                self.state.save()
+                live.chat.fork = False  # the copy has its own ID now
+                self._save()
 
         async def ended(code: int | None, stderr: str) -> None:
             if not current():
@@ -749,14 +1042,17 @@ class Bridge:
             permission_mode=live.chat.mode or self.cfg.permission_mode,
             model=live.chat.model or self.cfg.model,
             # Files the owner sends are saved here, so Claude may read them without asking.
-            extra_args=["--add-dir", str(self._files_folder())] + list(self.cfg.extra_args),
-            env={"WRONGNUMBER_CHAT": room},
+            extra_args=["--add-dir", str(self._files_folder())] + (["--fork-session"] if live.chat.fork else [])
+            + list(self.cfg.extra_args),
+            env={"WRONG_NUMBER_CHAT": room, "WRONGNUMBER_CHAT": room},  # and the name before 0.1.1
         )
         me.append(session)
         return session
 
-    async def _ask(self, live: Live, prompt: str, reactions: tuple[str, ...] = ("👍", "👎")) -> str:
+    async def _ask(self, live: Live, prompt: str, reactions: tuple[str, ...] = ("👍", "👎"), kind: str = "permission") -> str:
         fut: asyncio.Future | None = None
+        event_id = ""
+        answered = False
         try:
             await self._set_typing(live, False)
             event_id = await self.t.send(live.chat.room_id, prompt)
@@ -768,6 +1064,10 @@ class Bridge:
             live.reply = fut
             live.prompt_event = event_id if isinstance(event_id, str) else ""
             live.prompt_keys = reactions
+            live.prompt_kind = kind
+            live.prompt_at = time.monotonic()
+            live.prompt_text = prompt
+            live.prompt_buried = False
             if live.prompt_event:
                 for key in reactions:  # ready-made reactions to tap
                     if fut.done():
@@ -776,12 +1076,28 @@ class Bridge:
                         await self.t.react(live.chat.room_id, live.prompt_event, key)
                     except Exception:
                         log.debug("adding a reaction failed", exc_info=True)
-            return await fut
+            result = await fut
+            answered = True
+            event_id = live.prompt_event or event_id  # it may have been asked again lower down
+            live.last_prompt = (event_id, prompt)
+            return result
         finally:
             if fut is not None and live.reply is fut:
                 live.reply = None
+            if event_id and not answered:
+                # Withdrawn or stopped: say so on the question, so it doesn't look open
+                self._spawn(self._mark_prompt(live, event_id, prompt, "■ No longer waiting."))
             if live.session and live.session.running and live.session.busy:
                 await self._set_typing(live, True)
+
+    async def _mark_prompt(self, live: Live, event_id: str, prompt: str, mark: str) -> None:
+        """Note the outcome on an answered or withdrawn question."""
+        if not event_id or not isinstance(event_id, str):
+            return
+        try:
+            await self.t.edit(live.chat.room_id, event_id, f"{prompt}\n\n**{mark}**", notice=False)
+        except Exception:
+            log.debug("marking a question failed", exc_info=True)
 
     async def _ask_permission(self, live: Live, name: str, tool_input: dict[str, Any],
                               asked_at: float = 0.0, current: Callable[[], bool] = lambda: True) -> Decision:
@@ -802,36 +1118,57 @@ class Bridge:
             for i, q in enumerate(questions):
                 options = len(q.get("options") or [])
                 keys = tuple(render.NUMBER_EMOJI[:options]) if 0 < options <= 9 and not q.get("multiSelect") else ()
-                reply = await self._ask(live, render.question_prompt(q, i, len(questions)), keys)
-                answers[q.get("question", str(i))] = render.parse_question_reply(q, reply)
+                reply = await self._ask(live, render.question_prompt(q, i, len(questions)), keys, kind="question")
+                answer = render.parse_question_reply(q, reply)
+                answers[q.get("question", str(i))] = answer
+                self._spawn(self._mark_prompt(live, *live.last_prompt, f"→ {render.plain(answer, 200)}"))
             return Decision(True, updated_input={**tool_input, "answers": answers})
         if live.always and name != "ExitPlanMode":
             return Decision(True)
         diff = None
+        stem = render.plain(Path(str(tool_input.get("file_path") or "change")).name, 60).replace("\\", "")
         if name in ("Edit", "Write", "MultiEdit"):
             diff = await asyncio.to_thread(render.edit_diff, name, tool_input)  # big edits are slow to diff
-            if len(diff) > 1500:
+            big = await asyncio.to_thread(render.big_edit_text, name, tool_input)
+            if big is not None:
+                await self._attach(live, f"{stem} old and new.txt", big, f"Full old and new text for {stem}")
+            elif len(diff) > 1500:
                 # Too long to read in the prompt: attach the whole change as a file first.
-                stem = Path(tool_input.get("file_path") or "change").name
-                path = self._outgoing(live, f"{stem}.diff" if name != "Write" else f"new {stem}")
-                path.write_text(diff, encoding="utf-8")
-                await self.t.send_file(live.chat.room_id, str(path), f"Full {'change to' if name != 'Write' else 'new content of'} {stem}")
-        verdict, reason = render.parse_permission_reply(
-            await self._ask(live, render.permission_prompt(name, tool_input, diff))
-        )
+                await self._attach(live, f"{stem}.diff" if name != "Write" else f"new {stem}", diff,
+                                   f"Full {'change to' if name != 'Write' else 'new content of'} {stem}")
+        if name == "Bash" and render.command_view(str(tool_input.get("command", "")))[1]:
+            await self._attach(live, "command.sh.txt", str(tool_input.get("command", "")), "The full command")
+        full = render.full_input_text(name, tool_input)
+        if full is not None:
+            await self._attach(live, "plan.md" if name == "ExitPlanMode" else f"{render.plain(name, 40)} input.json".replace("\\", ""),
+                               full, "The full plan" if name == "ExitPlanMode" else "The whole request")
+        kind = "plan" if name == "ExitPlanMode" else "permission"
+        prompt = render.permission_prompt(name, tool_input, diff)
+        verdict, reason = render.parse_permission_reply(await self._ask(live, prompt, kind=kind))
+        if verdict == "always" and name == "ExitPlanMode":
+            verdict = "yes"  # approving a plan never turns on yes-to-everything
+        marks = {"yes": "→ Allowed", "always": "→ Allowed, and everything else in this chat until it restarts", "no": "→ Denied"}
+        self._spawn(self._mark_prompt(live, *live.last_prompt, marks[verdict]))
         if verdict == "always":
             live.always = True
         if verdict in ("yes", "always"):
             if name == "ExitPlanMode" and (live.chat.mode or self.cfg.permission_mode) == "plan":
                 live.chat.mode = "default"  # the plan is approved: don't come back in plan mode
-                self.state.save()
+                self._save()
             return Decision(True)
         return Decision(False, f"The user said no: {reason}" if reason else "The user said no.")
+
+    async def _attach(self, live: Live, filename: str, text: str, caption: str) -> None:
+        path = self._outgoing(live, filename)
+        await asyncio.to_thread(write_new, path, text.encode("utf-8"))
+        await self.t.send_file(live.chat.room_id, str(path), caption)
 
     def _schedule_progress(self, live: Live) -> None:
         """Update the progress message now, or within 2 seconds if it changed just now."""
         if live.progress_task and not live.progress_task.done():
+            live.progress_dirty = True  # picked up when the pending update finishes
             return
+        live.progress_dirty = False
         wait = max(0.0, 2.0 - (time.monotonic() - live.progress_at)) if live.progress_event else 0.0
         gen = live.turn_gen
 
@@ -853,16 +1190,25 @@ class Bridge:
                 finally:
                     live.progress_writing = False
 
+        def again(task: asyncio.Task) -> None:
+            # Steps that came in while this update was being sent get their own update
+            if live.progress_dirty and gen == live.turn_gen and not task.cancelled():
+                live.progress_dirty = False
+                self._schedule_progress(live)
+
         live.progress_task = asyncio.create_task(later())
+        live.progress_task.add_done_callback(again)
 
     async def _write_progress(self, live: Live, event_id: str, text: str) -> str:
         """Edit the progress message, or send it when there is none. Returns its event ID."""
         live.progress_at = time.monotonic()
         try:
             if event_id:
-                await self.t.edit(live.chat.room_id, event_id, text)
-                return event_id
-            return await self.t.send(live.chat.room_id, text, notice=True) or ""
+                if await self.t.edit(live.chat.room_id, event_id, text):
+                    return event_id
+                # Too big to edit (or the edit failed): post it as a new message instead
+            # Progress lines are one-line steps that can't pass for a question: they don't bury one
+            return await self.t.send(live.chat.room_id, text, notice=True, quiet=True) or ""
         except Exception:
             log.debug("progress update failed", exc_info=True)
             return event_id
@@ -981,7 +1327,10 @@ class Bridge:
 
     async def _close(self, chat: Chat, *, leave: bool, tell_lobby: bool) -> None:
         chat.closed = True
-        self.state.save()
+        feed = self.feeds.pop(chat.room_id, None)
+        if feed is not None:
+            feed.changed.set()  # a terminal following it sees the close at once
+        self._save()
         live = self.live.pop(chat.room_id, None)
         if live:
             await self._stop_session(live, everything=True)
@@ -993,6 +1342,21 @@ class Bridge:
                 log.exception("leaving %s failed", chat.room_id)
         if tell_lobby and self.state.lobby:
             await self.t.send(self.state.lobby, f"Closed **{chat.name}**.", notice=True)
+
+    def _save(self) -> bool:
+        """Save state.json. A failure (a full disk) is logged and reported in the lobby,
+        never allowed to change an answer or stop a close half way."""
+        try:
+            self.state.save()
+            return True
+        except OSError as exc:
+            log.error("could not save state.json: %s", exc)
+            now = time.monotonic()
+            if self.state.lobby and now - getattr(self, "_save_warned", 0.0) > 600:
+                self._save_warned = now
+                self._spawn(self.t.send(self.state.lobby, f"⚠ wrong-number couldn't save its state file: {exc}. "
+                                        "Chats keep working, but changes may be lost on a restart.", notice=True))
+            return False
 
     def _spawn(self, coro) -> None:
         task = asyncio.create_task(coro)

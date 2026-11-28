@@ -1,7 +1,7 @@
 import asyncio
 import base64
 
-from wrongnumber.matrix import _image_size, _safe
+from wrong_number.matrix import _image_size, _safe
 
 OWNER = "@me:test"
 PNG = base64.b64decode(

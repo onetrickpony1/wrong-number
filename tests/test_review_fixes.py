@@ -6,8 +6,8 @@ import sys
 
 import pytest
 
-from wrongnumber import render
-from wrongnumber.config import Chat, State, _write_private
+from wrong_number import render
+from wrong_number.config import Chat, State, _write_private
 
 OWNER = "@me:test"
 
@@ -151,7 +151,7 @@ def test_prompt_fences_and_html_are_safe():
     html = render.to_html(prompt)
     assert "<b>hidden</b>" not in html and "&lt;b&gt;" in html
     long = render.permission_prompt("Bash", {"command": "x" * 4000})
-    assert "1000 more characters not shown" in long
+    assert "characters not shown" in long and "full command is in the attached file" in long
     assert render.parse_permission_reply("a") == ("no", "a")
 
 
@@ -162,7 +162,7 @@ def test_reply_fallback_is_stripped():
 
 
 def test_halving_long_messages():
-    from wrongnumber.matrix import _halve
+    from wrong_number.matrix import _halve
 
     a, b = _halve("line\n" * 100)
     assert a and b and len(a) < 400

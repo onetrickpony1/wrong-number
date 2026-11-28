@@ -42,7 +42,7 @@ from nio import (
 )
 
 from . import render
-from .config import Config, State
+from .config import Config, State, private_dir, write_new
 
 log = logging.getLogger(__name__)
 
@@ -62,7 +62,10 @@ class MatrixTransport:
             cfg.homeserver,
             cfg.user_id,
             device_id=cfg.device_id or None,
-            config=AsyncClientConfig(store_sync_tokens=False, encryption_enabled=False),
+            # Give up on a send after a few retries instead of forever, so a question that
+            # can't be delivered is answered no rather than leaving Claude waiting.
+            config=AsyncClientConfig(store_sync_tokens=False, encryption_enabled=False,
+                                     max_limit_exceeded=5, max_timeouts=5),
         )
         self.client.restore_login(cfg.user_id, cfg.device_id, cfg.access_token)
         self.bridge = None
@@ -77,8 +80,9 @@ class MatrixTransport:
 
     async def send(self, room_id: str, text: str, *, notice: bool = False) -> str:
         """Send a message. Returns its event ID ("" when it failed). Notices don't buzz the phone."""
-        content = _message(text, notice)
-        if len(json.dumps(content)) > MAX_EVENT_BYTES and len(text) > 1:
+        # Rendering long text is slow (Markdown), so it runs off the event loop
+        content = await asyncio.to_thread(_message, text, notice)
+        if _size(content) > MAX_EVENT_BYTES and len(text) > 1:
             first, second = _halve(text)
             ok = await self.send(room_id, first, notice=notice)
             last = await self.send(room_id, second, notice=notice)
@@ -87,8 +91,8 @@ class MatrixTransport:
 
     async def edit(self, room_id: str, event_id: str, text: str, *, notice: bool = True) -> bool:
         """Replace an earlier message's text (edits never buzz the phone)."""
-        new = _message(text, notice)
-        if len(json.dumps(new)) * 2 > MAX_EVENT_BYTES:
+        new = await asyncio.to_thread(_message, text, notice)
+        if _size(new) * 2 > MAX_EVENT_BYTES:  # the edit carries the text twice
             return False
         content = dict(new, body="* " + text, formatted_body="* " + new["formatted_body"])
         content["m.new_content"] = new
@@ -109,12 +113,19 @@ class MatrixTransport:
             log.warning("send to %s failed: %s", room_id, resp)
         return event_id
 
-    async def send_file(self, room_id: str, path: str, caption: str = "", voice_seconds: float | None = None) -> str:
+    async def send_file(self, room_id: str, path: str, caption: str = "", voice_seconds: float | None = None,
+                        fileobj=None) -> str:
+        """Upload and post a file. fileobj: the file already opened and checked by the bridge."""
         p = Path(path)
-        size = p.stat().st_size
         mime = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
-        with p.open("rb") as fh:
-            resp, _keys = await self.client.upload(fh, content_type=mime, filename=p.name, filesize=size)
+        if fileobj is not None:
+            size = os.fstat(fileobj.fileno()).st_size
+            fileobj.seek(0)
+            resp, _keys = await self.client.upload(fileobj, content_type=mime, filename=p.name, filesize=size)
+        else:
+            size = p.stat().st_size
+            with p.open("rb") as fh:
+                resp, _keys = await self.client.upload(fh, content_type=mime, filename=p.name, filesize=size)
         if not isinstance(resp, UploadResponse):
             log.warning("upload of %s failed: %s", p.name, resp)
             return ""
@@ -148,6 +159,8 @@ class MatrixTransport:
             invite=[self.cfg.owner],
             is_direct=True,
             preset=RoomPreset.trusted_private_chat,
+            # Someone invited later can't read what came before they joined
+            initial_state=[{"type": "m.room.history_visibility", "state_key": "", "content": {"history_visibility": "joined"}}],
         )
         if isinstance(resp, RoomCreateError):
             raise RuntimeError(resp.message)
@@ -193,6 +206,9 @@ class MatrixTransport:
         """Stop handling events, and wait for the handlers that are running."""
         self.client.stop_sync_forever()
         tasks = list(self._tasks)
+        if tasks:
+            # Let messages already received be handled (briefly), so none are lost
+            await asyncio.wait(tasks, timeout=5)
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -234,12 +250,15 @@ class MatrixTransport:
     async def _on_sync(self, resp: SyncResponse) -> None:
         self._backoff = 0
         self.state.since = resp.next_batch
-        self._save_since(force=not self._synced)
+        rooms = resp.rooms
+        events = any(r.timeline.events for r in rooms.join.values()) or bool(rooms.invite) or bool(rooms.leave)
+        # Saved straight away when anything arrived, so a crash never handles it twice
+        self._save_since(force=not self._synced or events)
         self._synced = True
 
     async def _on_sync_error(self, resp: SyncError) -> None:
         if resp.status_code in ("M_UNKNOWN_TOKEN", "M_MISSING_TOKEN"):
-            raise SignedOut("the server signed the bot out. Run: wrongnumber setup")
+            raise SignedOut("the server signed the bot out. Run: wrong-number setup")
         self._backoff = min(60.0, max(2.0, self._backoff * 2))
         log.warning("sync failed (%s), retrying in %.0f s", resp.message, self._backoff)
         await asyncio.sleep(self._backoff)
@@ -252,9 +271,10 @@ class MatrixTransport:
         if relates.get("rel_type") == "m.replace":
             return  # edits of earlier messages
         body = event.body
-        if relates.get("m.in_reply_to"):
+        reply_to = (relates.get("m.in_reply_to") or {}).get("event_id", "") if isinstance(relates.get("m.in_reply_to"), dict) else ""
+        if reply_to:
             body = render.strip_reply_fallback(body)
-        await self.bridge.on_message(room.room_id, event.sender, body)
+        await self.bridge.on_message(room.room_id, event.sender, body, reply_to=reply_to)
 
     async def _on_reaction(self, room: MatrixRoom, event: ReactionEvent) -> None:
         if event.sender != self.cfg.user_id:
@@ -278,21 +298,15 @@ class MatrixTransport:
         chat = self.state.chats.get(room.room_id)
 
         async def download(chat_name: str) -> str:
-            # nio's download has no timeout of its own
-            resp = await asyncio.wait_for(self.client.download(mxc=url), DOWNLOAD_TIMEOUT)
-            body = getattr(resp, "body", None)
-            if not isinstance(body, (bytes, bytearray)):
-                raise RuntimeError(str(getattr(resp, "message", resp)))
-            if len(body) > limit:
-                raise RuntimeError(f"it is over the {self.cfg.max_file_mb} MB limit")
             folder = self.cfg.files / _safe(chat_name)
-            folder.mkdir(parents=True, exist_ok=True)
+            private_dir(folder)
             stem = f"{datetime.now():%Y-%m-%d %H%M%S} {event_id[-6:].strip('$')} "
             filename = _safe(name, 200 - len(stem.encode()))
             if not Path(filename).suffix:
                 filename += mimetypes.guess_extension(info.get("mimetype") or "") or ""
             path = folder / (stem + filename)
-            await asyncio.to_thread(_write_new, path, body)
+            # Streamed to disk and stopped at the size limit, whatever size the event claimed
+            await asyncio.wait_for(self._download_to(url, path, limit), DOWNLOAD_TIMEOUT)
             return str(path)
 
         # The download starts now, outside the room's queue, so a big or stalled file
@@ -310,10 +324,41 @@ class MatrixTransport:
         mime = info.get("mimetype") or mimetypes.guess_type(name)[0] or ""
         await self.bridge.on_media(room.room_id, event.sender, kind, fetch, name, mime, caption)
 
+    async def _download_to(self, mxc: str, path: Path, limit: int) -> None:
+        import aiohttp
+        from urllib.parse import quote, urlparse
+
+        u = urlparse(mxc or "")
+        if u.scheme != "mxc" or not u.netloc or not u.path.strip("/"):
+            raise RuntimeError("the file has no valid address")
+        url = (f"{self.cfg.homeserver.rstrip('/')}/_matrix/client/v1/media/download/"
+               f"{quote(u.netloc, safe='')}/{quote(u.path.strip('/'), safe='')}")
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+        done = False
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                async with aiohttp.ClientSession() as http:
+                    async with http.get(url, headers={"Authorization": f"Bearer {self.client.access_token}"}) as resp:
+                        if resp.status != 200:
+                            raise RuntimeError(f"the server answered {resp.status}")
+                        got = 0
+                        async for chunk in resp.content.iter_chunked(256 * 1024):
+                            got += len(chunk)
+                            if got > limit:
+                                raise RuntimeError(f"it is over the {self.cfg.max_file_mb} MB limit")
+                            await asyncio.to_thread(fh.write, chunk)
+            done = True
+        finally:
+            if not done:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+
     async def _on_invite(self, room: MatrixRoom, event: InviteMemberEvent) -> None:
         if event.state_key != self.cfg.user_id or event.membership != "invite":
             return
-        if not await self.bridge.on_invite(room.room_id, event.sender, room.name or ""):
+        if not await self.bridge.on_invite(room.room_id, event.sender, room.name or "", register=False):
             await self.room_leave(room.room_id)
             return
         for attempt in range(3):
@@ -326,6 +371,16 @@ class MatrixTransport:
             return
         await asyncio.sleep(2)  # let the next sync bring the room's state in
         joined = self.client.rooms.get(room.room_id)
+        others = await self._others_in(room.room_id)
+        if others is None or others:
+            # Everything Claude does in a chat is visible to everyone in its room
+            who = f"other people in it ({', '.join(sorted(others))})" if others else "members I couldn't check"
+            await self.send(room.room_id, f"This room has {who}, and everything Claude does in a chat is visible to "
+                            "everyone in it, so I won't use it. Invite me to a room with only you in it.", notice=True)
+            await self.bridge.on_owner_left(room.room_id)
+            await self.room_leave(room.room_id)
+            return
+        await self.bridge.on_invite(room.room_id, event.sender, (joined.name if joined else "") or room.name or "")
         if joined is not None and joined.encrypted:
             await self.bridge.on_encrypted(room.room_id)
         else:
@@ -333,9 +388,29 @@ class MatrixTransport:
                 await self.bridge.on_room_renamed(room.room_id, joined.name)
             await self.bridge.on_joined(room.room_id)
 
+    async def _others_in(self, room_id: str) -> set[str] | None:
+        """Members (joined or invited) other than the owner and the bot, as the server sees them.
+        None when the server couldn't say: the room is then treated as shared."""
+        from nio import JoinedMembersResponse
+
+        for attempt in range(3):
+            resp = await self.client.joined_members(room_id)
+            if isinstance(resp, JoinedMembersResponse):
+                break
+            await asyncio.sleep(1 + attempt)
+        else:
+            return None
+        members = {m.user_id for m in resp.members}
+        joined = self.client.rooms.get(room_id)
+        if joined is not None:
+            members |= set(joined.invited_users)
+        return members - {self.cfg.owner, self.cfg.user_id}
+
     async def _on_member(self, room: MatrixRoom, event: RoomMemberEvent) -> None:
         if event.state_key == self.cfg.owner and event.membership in ("leave", "ban"):
             await self.bridge.on_owner_left(room.room_id)
+        elif event.state_key not in (self.cfg.owner, self.cfg.user_id) and event.membership in ("join", "invite"):
+            await self.bridge.on_stranger(room.room_id, event.state_key, event.membership)
 
     async def _on_name(self, room: MatrixRoom, event: RoomNameEvent) -> None:
         if event.sender in (self.cfg.owner, self.cfg.user_id):
@@ -354,6 +429,11 @@ def _message(text: str, notice: bool) -> dict:
     }
 
 
+def _size(content: dict) -> int:
+    """The bytes the event content takes on the wire (UTF-8, not escaped)."""
+    return len(json.dumps(content, ensure_ascii=False).encode())
+
+
 def _halve(text: str) -> tuple[str, str]:
     mid = len(text) // 2
     cut = text.rfind("\n", 0, mid)
@@ -366,16 +446,11 @@ def _halve(text: str) -> tuple[str, str]:
     return first, second or " "
 
 
-def _write_new(path: Path, data: bytes) -> None:
-    """Write a new file, never overwriting one (O_EXCL), readable only by you."""
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "wb") as fh:
-        fh.write(data)
-
-
 def _safe(name: str, max_bytes: int = 120) -> str:
     """A file or folder name that is safe on every OS, cut to fit in max_bytes of UTF-8."""
     name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip(" .")
+    if re.fullmatch(r"(?i)(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?", name):
+        name = "_" + name  # names Windows reserves for devices
     if len(name.encode()) > max_bytes:
         suffix = Path(name).suffix if len(Path(name).suffix) <= 10 else ""
         stem = name[: len(name) - len(suffix)]

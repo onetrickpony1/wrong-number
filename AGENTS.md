@@ -1,4 +1,4 @@
-# wrongnumber: notes for AI assistants
+# wrong-number: notes for AI assistants
 
 Project-specific rules. [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md) has the design and a code map.
 
@@ -15,13 +15,19 @@ Project-specific rules. [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md) has the des
 
 ## The claude protocol
 
-wrongnumber drives `claude -p` with stream-json on both sides and `--permission-prompt-tool stdio`. Permission
+wrong-number drives `claude -p` with stream-json on both sides and `--permission-prompt-tool stdio`. Permission
 prompts arrive as `control_request` / `can_use_tool` events and are answered with `control_response` events. When
 the CLI changes, check with a real run (see Tests) before trusting the fake.
+
+## Releases
+
+- Bump the version in `pyproject.toml`, `src/wrong_number/__init__.py`, and `VERSION` / `$Version` in `install.sh`
+  and `install.ps1`: the installers install that release's wheel, so the release must attach
+  `wrong_number-X.Y.Z-py3-none-any.whl`.
 
 ## Tests
 
 - `pip install -e ".[test]"`, then `pytest -q`. Tests run offline: `tests/fake_claude.py` stands in for the CLI
   and `FakeTransport` in `tests/conftest.py` for Matrix.
 - Before a release, also try a real session against a real server: open a chat, approve a Bash prompt, sleep and
-  resume a chat, and send `wrongnumber notify --wake`.
+  resume a chat, and send `wrong-number notify --wake`.
