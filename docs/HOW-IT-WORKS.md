@@ -62,6 +62,66 @@ time and current step, and a tick when it finishes. The CLI reports subagent ste
 and their start and end as `task_started` and `task_notification` events. `!agents` lists the chat's subagents,
 and `!agent N` shows the report one sent back, with the path of its full log. Long reports come as a file.
 
+### Subagent chats
+
+With `subagent_chats` on (the default), each subagent also gets a room of its own, made the way chat rooms are:
+the bot invites you, and the auto-join helper accepts. It is named after its chat, with the subagent's number
+from `!agents` and its description, cut to fit a phone's chat list: `Site fix › 2. Find the auth code`. A
+subagent started by a subagent is named after its parent's room. The topic gives the agent type and the whole
+description. You can read these rooms from your invite on, so nothing is missed before you accept.
+
+A subagent chat shows, in order:
+
+- the task Claude gave it
+- its steps (the events whose `parent_tool_use_id` is its Agent call), in one message edited in place like the
+  progress message, and any text it writes, which starts a new steps message below it
+- its report, without the hand-back frame some setups wrap reports in
+- how it ended: `✓ Done in 42 s, 5 tools.`, failed or stopped, with the path of its full log
+
+A background subagent ends with its `task_notification`, which the CLI sends after `task_updated`. Everything
+in these rooms is a notice, so nothing there buzzes. A task or report over 6,000 characters comes in several
+notices; past 24,000 the rest is saved on the computer and its path given, since a file would buzz.
+
+All writes to subagent chats go through one queue: half a second between any two, a steps message edited at
+most every 2 seconds, and a pause after making a room. Rooms are made in the order the subagents started, so a
+burst of five parallel subagents fills up over a few seconds instead of all at once. A chat has at most 20
+subagent chats open; later subagents show in the progress message only, and the chat says so once.
+
+The rooms are view-only. A message there gets a short note saying which chat to write in. `/btw QUESTION` there
+asks that chat's Claude, with the question saying which subagent it is about (see Side questions). `!close`
+closes that one view. As in chats, only your account counts, and anyone else joining or being invited closes the
+room; encryption does too.
+
+They close with their chat, however it closes (`!close`, `close NAME` in the lobby, someone else joining,
+encryption, you leaving): the bot leaves each one marked as closed, like a closed chat, so the auto-join helper
+leaves it for you. `!agents close` closes the ones whose subagent finished. When Claude stops (a restart, a
+crash, `!restart`), subagents still running are marked stopped.
+
+The rooms are kept in `state.json` under `subagent_rooms`. After wrong-number restarts, rooms of chats closed
+meanwhile are closed, and a room whose subagent was still running gets "■ Stopped when wrong-number restarted."
+The rest stay until their chat closes or `!agents close`. After a restart `!agents` starts counting at 1 again,
+so a new subagent can share a number with an older room.
+
+Mirror chats don't get subagent chats: they follow the session's main transcript only, and subagents' steps are
+in other files, so following them would mean reading more files for every mirrored session.
+
+## Side questions
+
+`/btw QUESTION` (or `!btw`) in a chat is Claude Code's side question. wrong-number sends it to the running CLI as
+a `side_question` control request, with up to 5 earlier side questions and answers from the chat as `history`.
+Checked with Claude Code 2.1.332: the CLI answers within a second or two, without tools and without stopping a
+running turn, and the question and answer don't join the conversation. So it works while Claude is working or a
+permission question is waiting. It never answers that question and is never queued as a message.
+
+The answer is posted as a reply to your message, starting `💬 Side answer`. It buzzes like Claude's replies
+(not in subagent chats), and like any other message it counts as burying a waiting question, so a typed answer to
+that question asks it again at the bottom first. A sleeping chat is woken (resumed) to answer, and the resumed
+session knows the conversation. If no answer comes within 90 seconds, or the CLI refuses (for example, another
+side question is still being answered), the chat says so in plain words and carries on.
+
+Mirror chats can't take side questions: wrong-number has no way to send requests to a session it didn't start,
+so `/btw` there gets a short note saying so.
+
 ## Model, mode and usage
 
 `!model` and `!mode` send `set_model` and `set_permission_mode` control requests, so a running session switches
@@ -254,7 +314,8 @@ the terminal don't carry your authority:
   one of Claude's questions. A line sent while a question waits goes to Claude as a message, with a note in the
   chat and the terminal saying it wasn't taken as the answer. Answer from your phone.
 - Only harmless commands run: `!stop` (which only ever says no), `!status`, `!help`, `!agents`, `!agent N`,
-  `!usage`, `!model` and `!mode` without a name (showing them), and `!trust off`. Everything else that changes
+  `!usage`, `!model` and `!mode` without a name (showing them), `!trust off`, and `/btw` side questions.
+  `!agents close` is refused. Everything else that changes
   permissions, settings or the chat (`!trust`, `!mode NAME`, `!model NAME`, `!mute`, `!unmute`, `!restart`,
   `!screen`, `!close`, `/exit` and the other exit words) is refused with a note.
 - Plain messages still go to Claude: that is what the terminal is for.
@@ -374,6 +435,7 @@ is also sent to Claude as a message starting with `[notification]`.
 - `session.py`: one `claude` process and its stream-json protocol
 - `render.py`: message text, splitting, and reading your replies
 - `activity.py`: the progress message and subagent tracking
+- `subchats.py`: each subagent's own view-only chat, and the paced queue that writes to them
 - `voice.py`: speech to text for voice messages
 - `speech.py`: spoken replies
 - `control.py`: the local control port and the run lock

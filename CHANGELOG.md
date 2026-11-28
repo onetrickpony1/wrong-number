@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Features
+- **A chat for each subagent.** Each subagent Claude starts gets its own view-only chat, named after its chat
+  (`Site fix › 2. Find the auth code`), with the task Claude gave it, its steps as it works, the text it writes,
+  its report and how it ended. Subagents of subagents too. Nothing there buzzes. Writes to these chats are
+  paced, so a burst of parallel subagents doesn't flood the server. They close with their chat, `!agents close`
+  closes the finished ones, and they are kept in `state.json` across restarts. `subagent_chats = false` keeps
+  only the progress lines. Mirror chats don't get them.
+- **Side questions.** `/btw QUESTION` (or `!btw`) asks Claude a quick question without stopping what it is doing
+  or adding to the conversation, as in Claude Code. It works while a turn runs or a permission question waits,
+  never answers that question, wakes a sleeping chat, and the answer comes as a reply to your message. In a
+  subagent chat it asks the chat's Claude about that subagent. Mirror chats refuse it with a note.
+
 ## 0.2.0 - 2026-11-28
 
 ### Features

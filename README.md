@@ -40,8 +40,13 @@ Claude:             Fixed: the handler was attached twice. Tests pass. Want me t
   `buzz_after_seconds` set, only turns that took a while buzz, once, when they finish.
 - **Everything at a glance.** `status` in the lobby shows every chat in one message: what each is doing, for how
   long, its model and mode, and whether it is muted.
-- **See the subagents.** Subagents Claude starts show in the progress message with what each is doing. `!agents`
-  lists them and `!agent N` shows what one reported.
+- **Watch each subagent.** Subagents Claude starts show in the progress message with what each is doing, and
+  each also gets its own chat, named after its parent (`Site fix › 2. Find the auth code`). It shows the task
+  Claude gave it, its steps as it works, its report and how it ended, and it never buzzes. `!agents` lists them,
+  `!agent N` shows what one reported, and `!agents close` closes the chats of finished ones. They close with
+  their chat. `subagent_chats = false` keeps only the progress lines.
+- **Side questions.** `/btw what was that file called?` asks Claude a quick question while it keeps working, as
+  in Claude Code. The answer comes as a reply to your question and doesn't go into the conversation.
 - **Spoken replies.** Send a voice message and the answer comes back as a voice message too, made on your
   computer, as well as in text.
 - **Per-chat model and mode.** `!model opus` or `!mode plan` changes one chat without a restart. `!usage`
@@ -138,6 +143,8 @@ In a chat:
 |---|---|
 | `!stop` | interrupts Claude, and answers no to a waiting question |
 | `!agents`, `!agent N` | lists subagents, shows what one reported |
+| `!agents close` | closes the chats of subagents that finished |
+| `/btw QUESTION` | a quick side question, answered without stopping Claude or adding to the conversation |
 | `!model NAME`, `!mode NAME` | switches model or permission mode for this chat |
 | `!usage` | shows how much of your Claude limits is used |
 | `!mute`, `!mute all`, `!unmute` | replies stop buzzing (questions still do), nothing buzzes, back to normal |

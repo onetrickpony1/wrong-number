@@ -80,6 +80,8 @@ TERMINAL_NOT_ANSWER = ("That came from the computer, so it went to Claude as a m
 def terminal_may(word: str, args: list[str]) -> bool:
     """Whether a chat command typed in `wrong-number open` runs: harmless ones, showing the
     model or mode without changing it, and turning trust off."""
+    if word == "agents" and args:
+        return False  # !agents close closes chats
     if word in TERMINAL_COMMANDS:
         return True
     if word in ("model", "mode") and not args:
