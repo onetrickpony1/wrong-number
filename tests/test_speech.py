@@ -32,7 +32,7 @@ def test_units_and_times_are_said_in_words():
 def test_paths_and_code_names_read_as_words():
     assert speakable("The cache in `~/.gradle/caches` is big") == "The cache in home slash gradle slash caches is big."
     assert speakable("See tests/test_load.py") == "See tests slash test load.py."
-    assert speakable("Only 1 GB is free on `/`") == "Only 1 gigabyte is free on the root folder."
+    assert speakable("Only 1 GB is free on `/`") == "Only 1 gigabyte is free on slash."
     assert speakable("`parse_sections()` now skips them") == "parse sections now skips them."
     assert "the command in the chat" in speakable("Run `journalctl --user -u wrong-number -n 50 --no-pager` and see")
 
@@ -183,3 +183,35 @@ def test_odd_long_text_is_cleaned_quickly():
 
 def test_signs_alone_say_nothing():
     assert speakable("👍") == "" and speakable("...") == "" and speakable("---") == ""
+
+
+def test_paths_urls_and_commands_in_backticks():
+    assert speakable("Use `\\` on Windows") == "Use backslash on Windows."
+    assert speakable("Edit `~/Apps/wrongnumber-voice/src/wrong_number/speech.py`") == (
+        "Edit home slash, wrong number slash speech.py."
+    )
+    assert speakable("Edit ~/.config/wrong-number/config.toml now") == (
+        "Edit home slash, wrong-number slash config.toml now."
+    )
+    assert speakable("Open `https://example.org/a_b` now") == "Open a link now."
+    assert speakable('Run `pip install -e ".[test]"` first') == "Run pip install e test first."
+    assert speakable("It's in C:\\Users\\me\\AppData\\Local") == "It's in C drive slash, AppData slash Local."
+
+
+def test_addresses_are_not_times():
+    assert speakable("Connect to 10.0.0.1:22 at 9:30") == "Connect to 10.0.0.1:22 at 9 30."
+
+
+def test_abbreviations_do_not_end_sentences():
+    assert sentences(speakable("Ask Dr. Jones and Mr. Smith about U.S. policy. Then go.")) == [
+        "Ask Dr Jones and Mr Smith about US policy.",
+        "Then go.",
+    ]
+    assert sentences(speakable("Cats, dogs, etc. Then birds.")) == ["Cats, dogs, and so on.", "Then birds."]
+
+
+def test_tables_without_outer_bars_and_indented_code():
+    assert speakable("Model | Size\n--- | ---\nsmall.en | 466 MB") == "small.en, Size 466 megabytes."
+    out = speakable("Run this:\n\n    make build\n    make test\n\nThen wait.")
+    assert out == "Run this.\n\nThere's some code in the chat.\n\nThen wait."
+    assert speakable("- item\n\n    more about the item") == "item.\n\nmore about the item."

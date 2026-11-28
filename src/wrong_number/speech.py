@@ -38,7 +38,10 @@ _KOKORO_LANGUAGES = {"a": "en-us", "b": "en-gb"}  # replies are cleaned for Engl
 _SAYINGS = [  # pattern, words, and whether the case matters
     (r"\be\.\s?g\.(?=\W|$)", "for example", False),
     (r"\bi\.\s?e\.(?=\W|$)", "that is", False),
+    (r"\betc\.(?=\s+[A-Z]|\s*$)", "and so on.", False),  # it often ends the sentence
     (r"\betc\.(?=\W|$)", "and so on", False),
+    (r"\b(Mr|Mrs|Ms|Dr|St|Prof|Jr|Sr)\.(?=\s)", r"\1", True),  # not a sentence end
+    (r"\b(?:[A-Z]\.){2,}(?=\s+[a-z])", lambda m: m.group(0).replace(".", ""), True),  # U.S. policy
     (r"\bvs\.?(?=\s)", "versus", True),  # not VS Code
     (r"\band/or\b", "and or", False),
     (r"\bw/o\b", "without", False),
@@ -64,9 +67,30 @@ _UNITS = {
     "GHz": "gigahertz", "W": "watts", "kW": "kilowatts", "V": "volts", "px": "pixels",
 }
 # /etc/hosts, ~/.config, ./run.sh, or a relative path ending in a file name: tests/test_load.py
-_PATH = re.compile(r"(?<![\w/])(?:~|\.{1,2})?(?:/[\w.@-]+)+/?|(?<![\w/~.])[\w.@-]+(?:/[\w.@-]+)*/[\w@-]*\.[A-Za-z]\w*")
-_UNIT = re.compile(r"(?<![\w.])(\d+(?:[.,]\d+)*)(\s?)(" + "|".join(sorted(map(re.escape, _UNITS), key=len, reverse=True)) + r")\b")
+_PATH = re.compile(
+    r"(?<![\w/])(?:~|\.{1,2})?(?:/[\w.@-]+)+/?"  # /etc/hosts, ~/.config
+    r"|\b[A-Za-z]:(?:\\[\w.@-]+)+"  # C:\Users\me
+    r"|(?<![\w/~.])[\w.@-]+(?:/[\w.@-]+)*/[\w@-]*\.[A-Za-z]\w*"  # tests/test_load.py
+)
+_UNIT_NAMES = "|".join(sorted(map(re.escape, _UNITS), key=len, reverse=True))
+_UNIT = re.compile(r"(?<![\w.])(\d+(?:[.,]\d+)*)(\s?)(" + _UNIT_NAMES + r")\b")
 _DURATION = re.compile(r"\b(?:(\d+)\s?h\s?)?(\d+)\s?m(?:in)?\b(?:\s?(\d+(?:\.\d+)?)\s?s\b)?")
+
+
+_JOINERS = "\ufe0f\u200d\u20e3"  # emoji variation marks, joiners, and the keycap around 1️⃣
+
+
+def _say_path(path: str) -> str:
+    """A path in words: ~/.config/wrong-number/config.toml is "home slash, wrong-number slash config.toml"."""
+    parts = [p for p in re.split(r"[/\\]+", path) if p]
+    if path.startswith("~"):
+        parts = ["home"] + [p for p in parts if p != "~"]
+    parts = [p.lstrip(".") for p in parts if p.lstrip(".")]
+    if re.fullmatch(r"[A-Za-z]:", parts[0] if parts else ""):
+        parts[0] = parts[0][0] + " drive"
+    if len(parts) > 3:  # where it starts and the last two names; the rest is in the chat
+        return f"{parts[0]} slash, {' slash '.join(parts[-2:])}"
+    return " slash ".join(parts)
 
 
 def _say_code(code: str) -> str:
@@ -74,21 +98,20 @@ def _say_code(code: str) -> str:
     code = code.strip()
     if not code:
         return ""
+    if code in ("/", "\\"):
+        return "slash" if code == "/" else "backslash"
+    if re.fullmatch(r"(?:~|\.{1,2}|[A-Za-z]:)?[\\/]?[\w.@~-]+(?:[\\/][\w.@~ -]*)+", code) and code.count(" ") < 2:
+        return re.sub(r"_+", " ", _say_path(code))
     if len(code) > 40 or code.count(" ") > 3:
         return "the command in the chat"
-    if code in ("/", "\\"):
-        return "the root folder"
     code = re.sub(r"%(\w+)%", r"\1", code)  # %LOCALAPPDATA%
     code = re.sub(r"\(\)$", "", code)  # parse_sections() is read as a name
     code = re.sub(r"(^|\s)-{1,2}(?=\w)", r"\1", code)  # --user: the flag's name
+    code = re.sub(r"[\"'\[\](){}]+", " ", code)  # pip install -e ".[test]"
+    code = re.sub(r"(^|\s)\.(?=\s|$)", r"\1", code)
     if re.search(r"[/\\]", code):
-        parts = [p for p in re.split(r"[/\\]+", code) if p]
-        if code.startswith("~"):
-            parts = ["home"] + [p for p in parts if p != "~"]
-        if len(parts) > 3:
-            parts = parts[-2:]
-        code = " slash ".join(p.lstrip(".") for p in parts if p.lstrip("."))
-    return re.sub(r"[_]+", " ", code)
+        code = " ".join(_say_path(w) if re.search(r"[/\\]", w) else w for w in code.split())
+    return re.sub(r"\s+", " ", re.sub(r"_+", " ", code)).strip()
 
 
 _MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
@@ -152,9 +175,9 @@ def _say_time(m: re.Match) -> str:
 
 def _say_line(t: str) -> str:
     """One line of plain text, cleaned of what reads badly aloud."""
-    t = re.sub(r"`([^`]*)`", lambda m: _say_code(m.group(1)), t)
     t = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", t)
-    t = re.sub(r"https?://\S+", "a link", t)
+    t = re.sub(r"(?:https?|s3|ftp)://[^\s`]+", "a link", t)
+    t = re.sub(r"`([^`]*)`", lambda m: _say_code(m.group(1)), t)
     t = re.sub(r"(\*\*|__|\*|~~)(?=\S)(.+?)(?<=\S)\1", r"\2", t)
     t = re.sub(r"(?<![\w/])_(?=\S)(.+?)(?<=\S)_(?!\w)", r"\1", t)
     # A bare path reads like inline code: tests/test_load.py, ~/.config, /etc/hosts
@@ -166,10 +189,10 @@ def _say_line(t: str) -> str:
     for symbol, words in _SYMBOLS.items():
         t = t.replace(symbol, words)
     # Emoji and other pictures say nothing useful, or their long names, but they often end a phrase
-    t = "".join(", " if unicodedata.category(c) in ("So", "Cs", "Co") else c for c in t if c not in "\ufe0f\u200d\u20e3")
+    t = "".join(", " if unicodedata.category(c) in ("So", "Cs", "Co") else c for c in t if c not in _JOINERS)
     for pattern, words, case in _SAYINGS:
         t = re.sub(pattern, words, t, flags=0 if case else re.IGNORECASE)
-    t = re.sub(r"\b([01]?\d|2[0-3]):([0-5]\d)\b", _say_time, t)
+    t = re.sub(r"(?<![\d.:])\b([01]?\d|2[0-3]):([0-5]\d)\b(?![.:]?\d)", _say_time, t)  # not 10.0.0.1:22
     t = re.sub(r"#(\d+)", r"number \1", t)
     t = _DURATION.sub(_say_duration, t)
     t = _UNIT.sub(_say_unit, t)
@@ -191,6 +214,22 @@ def _sentence(line: str) -> str:
     if line[-1] not in ".!?":
         return line + "."
     return line
+
+
+_TABLE_RULE = re.compile(r"\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?")
+_LIST_ITEM = re.compile(r"\s*(?:[-*+]|\d+[.)])\s")
+
+
+def _indented_code(lines: list[str], i: int) -> bool:
+    """A block indented by four spaces after a blank line, and not part of a list, is code."""
+    if not lines[i].startswith(("    ", "\t")) or not lines[i].strip() or _LIST_ITEM.match(lines[i]):
+        return False
+    if i == 0:
+        return True
+    if lines[i - 1].strip():
+        return False
+    before = next((line for line in reversed(lines[:i]) if line.strip()), "")
+    return not _LIST_ITEM.match(before)
 
 
 def _table(rows: list[str]) -> list[str]:
@@ -225,6 +264,7 @@ def speakable(markdown_text: str) -> str:
     i = 0
     while i < len(lines) and said <= MAX_SPOKEN:
         line = lines[i].strip()
+        next_line = lines[i + 1].strip() if i + 1 < len(lines) else ""
         if line.startswith(("```", "~~~")):
             fence = line[:3]
             i += 1
@@ -233,9 +273,16 @@ def speakable(markdown_text: str) -> str:
             new_paragraph()
             paragraphs[-1].append("There's some code in the chat.")
             new_paragraph()
-        elif line.startswith("|"):
+        elif _indented_code(lines, i):
+            while i < len(lines) and (lines[i].startswith(("    ", "\t")) or not lines[i].strip()):
+                i += 1
+            new_paragraph()
+            paragraphs[-1].append("There's some code in the chat.")
+            new_paragraph()
+            continue
+        elif line.startswith("|") or ("|" in line and _TABLE_RULE.fullmatch(next_line)):
             rows = []
-            while i < len(lines) and lines[i].strip().startswith("|"):
+            while i < len(lines) and "|" in lines[i]:
                 rows.append(lines[i])
                 i += 1
             new_paragraph()
@@ -314,7 +361,8 @@ class Speaker:
             except Exception as e:
                 if not _missing(e) or self.voice_name == FALLBACK_VOICE:
                     raise
-                instead = DEFAULT_VOICE if self.engine == "kokoro" and self.voice_name != DEFAULT_VOICE else FALLBACK_VOICE
+                kokoro = self.engine == "kokoro" and self.voice_name != DEFAULT_VOICE
+                instead = DEFAULT_VOICE if kokoro else FALLBACK_VOICE
                 log.warning("there is no voice %s, using %s instead", self.voice_name, instead)
                 self.voice_name = instead
 
