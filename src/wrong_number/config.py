@@ -67,6 +67,7 @@ class Config:
     files_keep_days: int = 30
     follow_account_switch: bool = True
     mirror_sessions: bool = True
+    chat_pictures: bool = True
     voice_replies: bool = True
     tts_voice: str = "en_GB-jenny_dioco-medium"
     announce_online: bool = True
@@ -187,6 +188,7 @@ class Chat:
     model: str = ""  # empty: the configured default
     mode: str = ""
     fork: bool = False  # the next start copies session_id into a new conversation (--fork-session)
+    picture: int = 0  # which of the chat pictures this chat has (0: none yet)
 
 
 @dataclass
@@ -201,6 +203,7 @@ class Mirror:
     offset: int = 0  # how far the transcript has been read
     ended_at: float = 0.0  # when the session stopped running (0: still running)
     taken: bool = False  # carried on in a wrong-number chat (!take): not followed any more
+    picture: int = 0
 
 
 class State:
@@ -214,6 +217,9 @@ class State:
         self.control_token: str = ""
         self.chats: dict[str, Chat] = {}
         self.mirrors: dict[str, Mirror] = {}  # by session ID
+        self.picture_order: list[int] = []  # the chat pictures in a shuffled order, handed out in turn
+        self.picture_next: int = 0
+        self.picture_urls: dict[str, str] = {}  # picture file name -> its mxc:// address once uploaded
         self._extra: dict[str, Any] = {}
         if self.path.exists():
             self._load()
@@ -224,6 +230,10 @@ class State:
         self.since = data.pop("since", "")
         self.control_port = data.pop("control_port", 0)
         self.control_token = data.pop("control_token", "")
+        self.picture_order = [n for n in data.pop("picture_order", []) if isinstance(n, int)]
+        self.picture_next = int(data.pop("picture_next", 0) or 0)
+        urls = data.pop("picture_urls", {})
+        self.picture_urls = {str(k): str(v) for k, v in urls.items()} if isinstance(urls, dict) else {}
         for raw in data.pop("mirrors", []):
             known = {f.name for f in fields(Mirror)}
             mirror = Mirror(**{k: v for k, v in raw.items() if k in known})
@@ -242,6 +252,9 @@ class State:
             since=self.since,
             control_port=self.control_port,
             control_token=self.control_token,
+            picture_order=self.picture_order,
+            picture_next=self.picture_next,
+            picture_urls=self.picture_urls,
             chats=[vars(c) for c in self.chats.values()],
             mirrors=[vars(m) for m in self.mirrors.values()],
         )

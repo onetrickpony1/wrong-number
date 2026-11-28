@@ -17,6 +17,7 @@ from datetime import datetime
 from pathlib import Path
 
 from nio import (
+    RoomPutStateResponse,
     Api,
     AsyncClient,
     AsyncClientConfig,
@@ -168,6 +169,34 @@ class MatrixTransport:
 
     async def leave(self, room_id: str) -> None:
         await self.room_leave(room_id)
+
+    async def set_look(self, room_id: str, name: str, picture: Path | None) -> None:
+        """Give Claude this chat's name and picture inside the room (so "typing" shows the chat's
+        name), and give the room the same picture."""
+        url = await self._picture_url(picture) if picture else ""
+        member: dict = {"membership": "join", "displayname": name}
+        if url:
+            member["avatar_url"] = url
+        resp = await self.client.room_put_state(room_id, "m.room.member", member, state_key=self.cfg.user_id)
+        if not isinstance(resp, RoomPutStateResponse):
+            log.warning("setting Claude's name in %s failed: %s", room_id, resp)
+        if url:
+            resp = await self.client.room_put_state(room_id, "m.room.avatar", {"url": url})
+            if not isinstance(resp, RoomPutStateResponse):
+                log.warning("setting the picture of %s failed: %s", room_id, resp)
+
+    async def _picture_url(self, picture: Path) -> str:
+        url = self.state.picture_urls.get(picture.name, "")
+        if url:
+            return url
+        with picture.open("rb") as fh:
+            resp, _keys = await self.client.upload(fh, content_type="image/png", filename=picture.name,
+                                                   filesize=picture.stat().st_size)
+        if not isinstance(resp, UploadResponse):
+            log.warning("upload of the chat picture %s failed: %s", picture.name, resp)
+            return ""
+        self.state.picture_urls[picture.name] = resp.content_uri
+        return resp.content_uri
 
     # nio sends join and leave with no body at all. Some servers (continuwuity,
     # conduwuit) reject that as bad JSON, so send an empty JSON object as

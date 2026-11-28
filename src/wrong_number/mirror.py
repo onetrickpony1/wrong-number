@@ -200,6 +200,7 @@ class Mirrors:
         offset = path.stat().st_size if path else 0  # from now on, not the whole history
         mirror = Mirror(session_id=sid, room_id=room, name=name, cwd=cwd, transcript=str(path or ""), offset=offset)
         self.state.mirrors[sid] = mirror
+        await self.bridge.dress(room, name, mirror)
         await self._say(mirror, f"Following **{render.plain(name, 80)}**, a Claude session running on your computer "
                         f"({s.get('kind') or 'session'}, in `{cwd}`). What it says and does shows here from now on. "
                         "This chat is read-only: send `!take` to carry the conversation on here.")
@@ -290,7 +291,7 @@ class Mirrors:
             await self._say(mirror, f"The session's folder `{mirror.cwd}` is gone, so this can't carry it on.")
             return
         chat = Chat(room_id=mirror.room_id, name=self.bridge._unique_name(mirror.name, mirror.room_id),
-                    cwd=cwd, session_id=mirror.session_id, fork=still_running)
+                    cwd=cwd, session_id=mirror.session_id, fork=still_running, picture=mirror.picture)
         if still_running:
             mirror.taken = True  # remembered, so the original isn't given a new mirror chat
         else:

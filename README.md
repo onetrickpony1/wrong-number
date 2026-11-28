@@ -44,6 +44,8 @@ Claude:             Fixed: the handler was attached twice. Tests pass. Want me t
   your phone at once.
 - **See your other sessions.** Claude sessions you start on the computer yourself, in a terminal or with Remote
   Control, each get a read-only chat that follows what they do. `!take` carries one on in the chat.
+- **Easy to tell apart.** Each chat gets its own picture, one of 30 animals handed out in turn, and Claude
+  takes the chat's name in it, so "typing" shows which chat is busy.
 - **Follows your Claude account.** Sign Claude Code in to another account and open chats move to it, each when it
   is idle, with a note in the chat.
 - **Light on memory.** Quiet chats are put to sleep after 30 minutes and wake up on your next message, with the
@@ -145,4 +147,5 @@ starts a detached watcher that messages you, even if the chat has gone to sleep 
 
 ## License
 
-GPL-3.0-or-later. See [LICENSE](LICENSE).
+GPL-3.0-or-later. See [LICENSE](LICENSE). The chat pictures are drawn from Noto Color Emoji (SIL Open Font
+License 1.1) by `scripts/make_pictures.py`.

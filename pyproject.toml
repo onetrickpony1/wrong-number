@@ -31,6 +31,9 @@ build-backend = "setuptools.build_meta"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+wrong_number = ["pictures/*.png"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 faulthandler_timeout = 30

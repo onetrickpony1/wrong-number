@@ -73,6 +73,10 @@ class Transport(Protocol):
     async def typing(self, room_id: str, on: bool) -> None: ...
     async def create_room(self, name: str, topic: str = "") -> str: ...
     async def leave(self, room_id: str) -> None: ...
+    # optional: async def set_look(self, room_id: str, name: str, picture: Path | None) -> None
+
+
+PICTURES = Path(__file__).resolve().parent / "pictures"
 
 
 def find_session_cwd(session_id: str, projects: Path | None = None) -> str | None:
@@ -558,9 +562,58 @@ class Bridge:
         if sender and sender not in (self.cfg.owner, self.cfg.user_id):
             return
         chat = self.state.chats.get(room_id)
-        if chat and name:
+        if chat and name and not chat.closed:
+            old = chat.name
             chat.name = self._unique_name(name, room_id)
             self._save()
+            if chat.name != old:
+                await self.dress(room_id, chat.name, chat)
+
+    # each chat's own name and picture for Claude, so chats are easy to tell apart
+
+    def _pick_picture(self) -> int:
+        """The next chat picture: they go round in a shuffled order, skipping ones open chats have."""
+        files = sorted(PICTURES.glob("*.png"))
+        count = len(files)
+        if not count:
+            return 0
+        order = self.state.picture_order
+        if sorted(order) != list(range(1, count + 1)):
+            import random
+
+            order[:] = random.sample(range(1, count + 1), count)
+            self.state.picture_next = 0
+        in_use = {c.picture for c in self.state.open_chats()}
+        in_use |= {m.picture for m in self.state.mirrors.values() if not m.taken}
+        start = self.state.picture_next % count
+        step = next((i for i in range(count) if order[(start + i) % count] not in in_use), 0)
+        self.state.picture_next = (start + step + 1) % count  # all in use: share the next one in turn
+        return order[(start + step) % count]
+
+    async def dress(self, room_id: str, name: str, holder: Any) -> None:
+        """Give Claude this chat's name and picture in the room. holder: the Chat or Mirror."""
+        set_look = getattr(self.t, "set_look", None)
+        if set_look is None or not self.cfg.chat_pictures:
+            return
+        if not holder.picture:
+            holder.picture = self._pick_picture()
+            self._save()
+        path = PICTURES / f"{holder.picture:02}.png" if holder.picture else None
+        try:
+            await set_look(room_id, name, path if path and path.is_file() else None)
+        except Exception:
+            log.exception("setting the chat's name and picture failed")
+        self._save()  # keeps the uploaded picture's address
+
+    async def dress_all(self) -> None:
+        """Chats from before pictures existed get theirs."""
+        for chat in self.state.open_chats():
+            if not chat.picture:
+                await self.dress(chat.room_id, chat.name, chat)
+        if self.mirrors is not None:
+            for mirror in list(self.state.mirrors.values()):
+                if not mirror.taken and not mirror.picture:
+                    await self.dress(mirror.room_id, mirror.name, mirror)
 
     async def notify(self, target: str, text: str, wake: bool = False, wait_wake: bool = True) -> str:
         """Post a message from outside (the notify command). Returns the room used."""
@@ -698,6 +751,7 @@ class Bridge:
             return await fail(f"I couldn't open the chat: {exc}")
         self.state.chats[room] = Chat(room_id=room, name=name, cwd=folder, session_id=session_id)
         self._save()
+        await self.dress(room, name, self.state.chats[room])
         await self._greet(room)
         await self.t.send(self.state.lobby, f"Opened **{name}**{where}. Look for it in your chat list.", notice=True)
         return room

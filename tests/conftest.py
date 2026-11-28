@@ -18,6 +18,7 @@ class FakeTransport:
         self.files: list[tuple[str, str, str]] = []
         self.edits: list[tuple[str, str, str]] = []
         self.reactions: list[tuple[str, str, str]] = []
+        self.looks: list[tuple[str, str, str]] = []  # (room, Claude's name there, picture file)
         self.event = asyncio.Event()
 
     async def send(self, room_id, text, *, notice=False):
@@ -44,6 +45,9 @@ class FakeTransport:
     async def create_room(self, name, topic=""):
         self.rooms += 1
         return f"!room{self.rooms}:test"
+
+    async def set_look(self, room_id, name, picture):
+        self.looks.append((room_id, name, picture.name if picture else ""))
 
     async def leave(self, room_id):
         self.left.append(room_id)

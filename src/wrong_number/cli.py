@@ -172,6 +172,10 @@ async def _run(cfg: Config) -> None:
 
     async def reaper() -> None:
         await bridge.announce("wrong-number is online.")
+        try:
+            await bridge.dress_all()
+        except Exception:
+            logging.exception("giving chats their pictures failed")
         last = _time.time()
         last_prune = -1.0
         while True:
