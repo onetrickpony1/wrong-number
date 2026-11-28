@@ -76,6 +76,7 @@ class Config:
     buzz_after_seconds: int = 0  # 0: every reply buzzes; more: only turns that took this long
     terminal_answers: bool = False  # lines typed in `wrong-number open` may answer questions and change settings
     subagent_chats: bool = True  # each subagent gets its own view-only chat, named after its parent
+    question_polls: bool = True  # Claude's single-choice questions also come as a poll to vote in
     extra: dict[str, Any] = field(default_factory=dict)
 
     @property

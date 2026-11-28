@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
-from . import render, screenshot, search
+from . import polls, render, screenshot, search
 from .activity import Activity
 from .config import Chat, Config, State, private_dir, write_new
 from .notifying import NOTIFY_COMMANDS, NotifyControls
@@ -227,6 +227,8 @@ class Live:
     voice_turn: bool = False  # the turn was started by a voice message
     waited: float = 0.0  # seconds this turn spent waiting for your answers (not counted as a long turn)
     btw: list[dict[str, str]] = field(default_factory=list)  # earlier side questions and answers (/btw)
+    polls: list[Any] = field(default_factory=list)  # your polls handed to Claude, waiting for its vote
+    prompt_poll: str = ""  # the poll posted with the waiting question, if any (a vote in it answers)
 
     @property
     def waiting(self) -> bool:
@@ -634,6 +636,84 @@ class Bridge(NotifyControls):
         answer = render.reaction_answer(key)
         if answer:
             await self._settle(live, answer)
+
+    async def on_poll_vote(self, room_id: str, sender: str, poll_id: str, answer_ids: list[str]) -> None:
+        """A vote. In the poll posted with Claude's waiting question it answers that question, as a tapped
+        number does; votes in other polls (your own included) are left alone."""
+        if sender != self.cfg.owner:
+            return
+        live = self.live.get(room_id)
+        if live is None or not live.waiting or not live.prompt_poll or poll_id != live.prompt_poll:
+            return
+        picks = [a for a in answer_ids if a.isdigit()]
+        if len(picks) == 1:
+            await self._settle(live, picks[0])
+
+    async def on_poll(self, room_id: str, sender: str, poll: "polls.Poll") -> None:
+        """You posted a poll: Claude gets it as a message and votes in it (see _poll_reply)."""
+        if sender != self.cfg.owner:
+            return
+        if self.mirrors is not None and self.mirrors.by_room(room_id):
+            await self.mirrors.on_message(room_id, "(poll)")  # explains the chat is read-only
+            return
+        sub = self.subchats.by_room(room_id)
+        if sub is not None:
+            await self.t.send(room_id, self.subchats.view_only_note(sub), notice=True)
+            return
+        arrived = time.monotonic()
+        async with self._inbox.setdefault(room_id, asyncio.Lock()):
+            chat = self.state.chats.get(room_id)
+            if chat is None or chat.closed:
+                if room_id == self.state.lobby:
+                    await self.t.send(room_id, "Post polls in a chat, and Claude votes in them.", notice=True)
+                return
+            live = self._live(chat)
+            if room_id in self.feeds:
+                self.feeds[room_id].add("you", f"(poll) {poll.question}")
+            live.polls.append(poll)
+            await self._to_claude(live, polls.for_claude(poll), arrived=arrived)
+
+    async def _poll_reply(self, live: Live, text: str) -> bool:
+        """Claude's text while your poll waits for its vote. A valid pick is sent as its vote (with a reason
+        after it as a short reply to the poll); anything else is posted as a reply to the poll. Returns True
+        when the text was dealt with here."""
+        room = live.chat.room_id
+        poll = live.polls[0]
+        vote = polls.parse_vote(text, poll)
+        voter = getattr(self.t, "vote", None)
+        if vote is not None and voter is not None:
+            picks, reason = vote
+            try:
+                ok = await voter(room, poll.event_id, [poll.answers[n - 1][0] for n in picks], poll.unstable)
+            except Exception:
+                log.exception("voting in a poll failed")
+                ok = False
+            if ok:
+                live.polls.pop(0)
+                if reason:
+                    live.turn_text.append(reason)
+                    await self.t.send(room, reason, notice=self.reply_notice(live), reply_to=poll.event_id)
+                return True
+        live.turn_text.append(text)
+        first = True
+        for part in render.split_message(text):
+            await self.t.send(room, part, notice=self.reply_notice(live), reply_to=poll.event_id if first else "")
+            first = False
+        return True
+
+    async def on_unreadable(self, room_id: str, sender: str, what: str) -> None:
+        """You sent something the bridge can't read (a sticker, a location, a call): say so, so it doesn't
+        look as if Claude saw it."""
+        if sender != self.cfg.owner:
+            return
+        if not (room_id == self.state.lobby or room_id in self.state.chats or self.subchats.by_room(room_id)
+                or (self.mirrors is not None and self.mirrors.by_room(room_id))):
+            return
+        chat = self.state.chats.get(room_id)
+        if chat is not None and chat.closed:
+            return
+        await self.t.send(room_id, f"I can't read {what} yet, so Claude didn't see that. Send it as text, a "
+                          "photo or a file instead.", notice=True)
 
     async def announce(self, text: str) -> None:
         if self.cfg.announce_online and self.state.lobby:
@@ -1393,6 +1473,8 @@ class Bridge(NotifyControls):
                 live.activity.new_segment()
                 live.segment += 1
                 live.progress_event = ""
+            if live.polls and await self._poll_reply(live, t):
+                return
             live.turn_text.append(t)
             notice = self.reply_notice(live)
             for part in render.split_message(t):
@@ -1441,6 +1523,8 @@ class Bridge(NotifyControls):
                 live.turn_text = []
                 live.waited = 0.0
             ending = not on and current()  # decided now: a stop during the await below doesn't cancel it
+            if ending:
+                live.polls.clear()  # every message sent was taken and answered: no vote is coming now
             if ending:
                 end = self._turn_snapshot(live)
             if current():
@@ -1494,9 +1578,12 @@ class Bridge(NotifyControls):
         me.append(session)
         return session
 
-    async def _ask(self, live: Live, prompt: str, reactions: tuple[str, ...] = ("👍", "👎"), kind: str = "permission") -> str:
+    async def _ask(self, live: Live, prompt: str, reactions: tuple[str, ...] = ("👍", "👎"), kind: str = "permission",
+                   poll: tuple[str, list[str]] | None = None) -> str:
+        """poll: (question, answers) to also post as a poll, whose vote answers like a tapped number."""
         fut: asyncio.Future | None = None
         event_id = ""
+        poll_id = ""
         answered = False
         asked = 0.0
         mark = "■ No longer waiting."
@@ -1527,6 +1614,15 @@ class Bridge(NotifyControls):
                         await self.t.react(live.chat.room_id, live.prompt_event, key)
                     except Exception:
                         log.debug("adding a reaction failed", exc_info=True)
+            send_poll = getattr(self.t, "send_poll", None)
+            if poll is not None and send_poll is not None and not fut.done():
+                try:
+                    poll_id = await send_poll(live.chat.room_id, *poll) or ""
+                except Exception:
+                    log.debug("posting the question's poll failed", exc_info=True)
+                if poll_id and live.reply is fut:
+                    live.prompt_poll = poll_id
+                    live.prompt_files.add(poll_id)  # changing or deleting it while the question waits answers no
             result = await fut
             answered = True
             event_id = live.prompt_event or event_id  # it may have been asked again lower down
@@ -1541,6 +1637,13 @@ class Bridge(NotifyControls):
                 live.waited += time.monotonic() - asked  # a long wait for you doesn't make a long turn
             if fut is not None and live.reply is fut:
                 live.reply = None
+            if poll_id:
+                if live.prompt_poll == poll_id:
+                    live.prompt_poll = ""
+                end_poll = getattr(self.t, "end_poll", None)
+                if end_poll is not None:
+                    self._spawn(end_poll(live.chat.room_id, poll_id,
+                                         "Answered." if answered else "No longer waiting."))
             if event_id and not answered:
                 # Withdrawn or stopped: say so on the question, so it doesn't look open
                 self._spawn(self._mark_prompt(live, event_id, prompt, mark))
@@ -1583,7 +1686,14 @@ class Bridge(NotifyControls):
             for i, q in enumerate(questions):
                 options = len(q.get("options") or [])
                 keys = tuple(render.NUMBER_EMOJI[:options]) if 0 < options <= 9 and not q.get("multiSelect") else ()
-                reply = await self._ask(live, render.question_prompt(q, i, len(questions)), keys, kind="question")
+                poll = None
+                if self.cfg.question_polls and 2 <= options <= polls.MAX_ANSWERS and not q.get("multiSelect"):
+                    # A vote sends one response per tap, so a multiple-choice poll would answer at the first tap
+                    labels = [render.plain(o.get("label", ""), 200) or str(n)
+                              for n, o in enumerate(q.get("options") or [], 1)]
+                    poll = (render.plain(q.get("question", "") or "Claude's question", 300), labels)
+                reply = await self._ask(live, render.question_prompt(q, i, len(questions)), keys, kind="question",
+                                        poll=poll)
                 answer = render.parse_question_reply(q, reply)
                 answers[q.get("question", str(i))] = answer
                 self._spawn(self._mark_prompt(live, *live.last_prompt, f"→ {render.plain(answer, 200)}"))
