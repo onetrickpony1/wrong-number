@@ -5,15 +5,22 @@ itself when its time runs out, with `!trust off`, or when the chat is closed.
 A chat going to sleep keeps it: the time limit is what you agreed to.
 
 Some requests are always asked, even while a chat is trusted: plan approval
-(ExitPlanMode), Claude's questions (AskUserQuestion), and anything the prompt
+(ExitPlanMode), Claude's questions (AskUserQuestion), anything the prompt
 would show with a ⚠ warning (running outside the sandbox, replacing every
-occurrence, an odd path) or with hidden characters in it.
+occurrence, an odd path) or with hidden characters in it, and changes that
+could outlive the trust: a file edit outside the chat's folder or in a place
+that holds settings or start-up code (``~/.claude``, ``~/.config``, shell
+start-up files, ``~/.ssh``, ``~/.local/bin``, a ``.claude`` or ``.git``
+folder), and a Bash command that mentions wrong-number, Claude's settings,
+sudo or those places. The Bash check is a list of words, not a reading of
+what the command does, so it is a safety net, not a wall.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 import time
 from datetime import datetime
@@ -61,9 +68,71 @@ def _hidden(value: Any) -> bool:
     return False
 
 
-def needs_asking(name: str, tool_input: dict[str, Any]) -> bool:
-    """True for a request that trust never allows by itself."""
+FILE_TOOLS = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path"}
+# Files and folders under your home that hold settings or code that runs later (or other sessions' rules)
+HOME_PLACES = (".claude", ".claude.json", ".config", ".ssh", ".local/bin", ".local/share/systemd", ".bashrc",
+               ".bash_profile", ".bash_login", ".bash_logout", ".profile", ".zshrc", ".zprofile", ".zshenv",
+               ".zlogin", ".zlogout", ".cshrc", ".tcshrc", ".kshrc", ".inputrc", ".xprofile", ".xinitrc",
+               ".xsessionrc", ".pam_environment", ".gitconfig", ".npmrc", ".pypirc", ".gnupg", ".netrc")
+# Folders that hold settings or hooks wherever they are, also inside the chat's own folder
+NEVER_FOLDERS = {".claude", ".git"}
+# Words that make a Bash command always asked. Quotes and backslashes are taken out first, so `s\udo` counts.
+BASH_WORDS = ("wrong-number", "wrongnumber", "wrong_number", ".claude", "sudo", "doas", "pkexec", "su -",
+              "crontab", "systemctl", "systemd", ".ssh", "authorized_keys", ".bashrc", ".bash_profile",
+              ".profile", ".zshrc", ".zprofile", ".zshenv", "config.fish", ".config/fish", ".local/bin",
+              ".config/autostart")
+
+
+def _real(path: str, cwd: str) -> str:
+    """A path as it really is: ~ expanded, relative to the chat's folder, .. and links resolved where they exist."""
+    path = os.path.expanduser(path)
+    if not os.path.isabs(path):
+        path = os.path.join(cwd or os.getcwd(), path)
+    return os.path.realpath(path)
+
+
+def _inside(path: str, folder: str) -> bool:
+    try:
+        return os.path.commonpath([path, folder]) == folder
+    except ValueError:  # different drives on Windows
+        return False
+
+
+def risky_path(path: str, cwd: str) -> bool:
+    """True for a file edit that could outlive trust: outside the chat's folder, or somewhere that holds
+    settings or start-up code (wrong-number's and Claude's own settings, shell start-up files and so on)."""
+    if not cwd:
+        return True
+    real = _real(path, cwd)
+    folder = os.path.realpath(os.path.expanduser(cwd))
+    if not _inside(real, folder):
+        return True
+    from .config import config_dir
+
+    home = os.path.realpath(os.path.expanduser("~"))
+    places = [os.path.join(home, p) for p in HOME_PLACES] + [os.path.realpath(config_dir())]
+    if any(_inside(real, p) for p in places):
+        return True
+    parts = set(os.path.relpath(real, folder).split(os.sep))
+    return bool(parts & NEVER_FOLDERS)
+
+
+def risky_command(command: str) -> bool:
+    """True for a Bash command that mentions wrong-number, Claude's settings, sudo or start-up places."""
+    flat = re.sub(r"[\\'\"]", "", command).casefold()
+    return any(word in flat for word in BASH_WORDS)
+
+
+def needs_asking(name: str, tool_input: dict[str, Any], cwd: str = "") -> bool:
+    """True for a request that trust never allows by itself. cwd: the chat's folder; file edits
+    outside it are always asked (with no folder, every file edit is)."""
     if name in NEVER_TRUSTED:
+        return True
+    if name in FILE_TOOLS:
+        path = tool_input.get(FILE_TOOLS[name]) or tool_input.get("file_path") or tool_input.get("notebook_path")
+        if not isinstance(path, str) or not path.strip() or risky_path(path, cwd):
+            return True
+    if name == "Bash" and risky_command(str(tool_input.get("command", ""))):
         return True
     warned = [key for key, text in render.WARNINGS.items() if "⚠" in text]
     if any(tool_input.get(key) for key in warned):
@@ -119,7 +188,10 @@ class Trust:
                 f"(until {clock(end)}). `!trust off` ends it.")
 
     def allows(self, room: str, name: str, tool_input: dict[str, Any]) -> bool:
-        return bool(self.active(room)) and not needs_asking(name, tool_input)
+        if not self.active(room):
+            return False
+        chat = self.bridge.state.chats.get(room)
+        return not needs_asking(name, tool_input, chat.cwd if chat else "")
 
     async def record(self, live: "Live", name: str, tool_input: dict[str, Any]) -> Decision:
         """Allow a request by trust, posting it quietly with a mark, so there is a record."""
@@ -155,8 +227,9 @@ class Trust:
         self.until[room] = end
         self._start_timer(room)
         text = (f"Trusted for {left(minutes * 60)}, until {clock(end)}: permission prompts in this chat are allowed "
-                "by themselves and posted quietly as a record. Plans, Claude's questions and prompts with a ⚠ "
-                "warning are still asked. `!trust off` ends it.")
+                "by themselves and posted quietly as a record. Still asked: plans, Claude's questions, prompts "
+                "with a ⚠ warning, file changes outside this chat's folder or to settings and start-up files, and "
+                "commands that mention wrong-number, Claude's settings or sudo. `!trust off` ends it.")
         if capped:
             text = "That's longer than 2 hours, so it's 2 hours. " + text
         if live.waiting:

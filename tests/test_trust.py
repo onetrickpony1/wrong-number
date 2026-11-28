@@ -29,7 +29,8 @@ def test_durations(args, minutes):
 
 def test_what_is_never_trusted():
     assert not needs_asking("Bash", {"command": "ls -la"})
-    assert not needs_asking("Edit", {"file_path": "/x/a.py", "old_string": "a", "new_string": "b"})
+    assert not needs_asking("Edit", {"file_path": "/x/a.py", "old_string": "a", "new_string": "b"}, cwd="/x")
+    assert needs_asking("Edit", {"file_path": "/x/a.py", "old_string": "a", "new_string": "b"})  # no folder known
     assert not needs_asking("mcp__thing__do", {"x": 1})
     assert needs_asking("ExitPlanMode", {"plan": "p"})
     assert needs_asking("AskUserQuestion", {"questions": []})
