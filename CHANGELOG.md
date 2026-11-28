@@ -38,6 +38,9 @@
   own user, so a Claude session could read its database or change its settings; run it as its own system user
   for full separation.
 - **The lobby is called Lobby** and has its own picture, a front-desk bell, so it isn't mistaken for a chat.
+- **`clear` empties the lobby.** It makes a new, empty Lobby room and moves you to it, and the old one goes to
+  your old chats (with auto-join it is forgotten too). Deleting messages one by one would have left a "message
+  deleted" line for each. Open chats stay open.
 - **Mirror chats tell you when a session waits for you.** When a Claude session on the computer stops at a
   permission prompt or a question, its mirror chat gets one message that buzzes, once per wait, and it is marked
   when the wait is over. With Remote Control on, it links to the session in the Claude app (`!link` shows it any

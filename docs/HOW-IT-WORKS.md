@@ -11,6 +11,13 @@ phone app  <->  Matrix server  <->  wrong-number run  <->  claude -p (one per ch
 The bot is a single Matrix account. Each chat is a direct-message room with its own name, so your app lists each
 session separately. The lobby is one more room, created by `wrong-number setup`.
 
+`clear` in the lobby gives you an empty one. Matrix can't empty a room: deleting messages one by one leaves a
+"message deleted" line for each in Element. So the bot makes a new room called Lobby, with the same topic and
+bell picture, invites you, switches to it (saved in `state.json`) and says so there. In the old lobby it posts
+"Moved to a new, empty lobby.", removes you (so the old one goes to your old chats; with auto-join the helper
+also forgets it, and joins the new one for you) and leaves. Open chats aren't touched. If the new room can't be
+made, the old lobby stays and the bot says why. Only a message from your account in the app counts.
+
 Each chat runs `claude -p --input-format stream-json --output-format stream-json` in the chat's folder, with
 `--session-id` the first time and `--resume` after that. The process stays alive between messages, so a chat
 behaves like an open terminal session. Messages sent while Claude is working are queued and handled in order.

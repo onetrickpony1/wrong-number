@@ -119,6 +119,7 @@ In the lobby:
 | `status` | every chat and mirror chat in one message: state, current step, time, model, mode, muted |
 | `quiet 23-08`, `quiet off` | nothing buzzes your phone during those hours (the computer's clock), questions included |
 | `close NAME` | ends a chat; its session stays on disk |
+| `clear` | swaps the lobby for a new, empty one; the old one goes to your old chats, and chats stay open |
 
 In a terminal on the computer:
 
@@ -127,7 +128,7 @@ wrong-number open              # a new chat for this folder, used here and on yo
 wrong-number open --chat NAME  # join an open chat from the terminal
 ```
 
-Type in either place: both see everything, and questions can be answered from either. Claude sessions you start
+Type in either place: both see everything, but questions are answered from your phone (see HOW-IT-WORKS.md). Claude sessions you start
 with plain `claude` (in a terminal or with Remote Control) get a read-only "🖥" chat each; send `!take` there
 to carry one on as a normal chat, or `!link` for the Remote Control link that opens it in the Claude app.
 
