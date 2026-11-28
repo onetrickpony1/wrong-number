@@ -85,7 +85,9 @@ notices; past 24,000 the rest is saved on the computer and its path given, since
 All writes to subagent chats go through one queue: half a second between any two, a steps message edited at
 most every 2 seconds, and a pause after making a room. Rooms are made in the order the subagents started, so a
 burst of five parallel subagents fills up over a few seconds instead of all at once. A chat has at most 20
-subagent chats open; later subagents show in the progress message only, and the chat says so once.
+subagent chats open; later subagents show in the progress message only, and the chat says so once. The server
+can still slow the bot down: on Synapse, if subagent chats lag, raise `rc_message` or lift the bot's limit with
+the admin API (`/_synapse/admin/v1/users/<bot>/override_ratelimit`).
 
 The rooms are view-only. A message there gets a short note saying which chat to write in. `/btw QUESTION` there
 asks that chat's Claude, with the question saying which subagent it is about (see Side questions). `!close`
@@ -94,13 +96,16 @@ room; encryption does too.
 
 They close with their chat, however it closes (`!close`, `close NAME` in the lobby, someone else joining,
 encryption, you leaving): the bot leaves each one marked as closed, like a closed chat, so the auto-join helper
-leaves it for you. `!agents close` closes the ones whose subagent finished. When Claude stops (a restart, a
-crash, `!restart`), subagents still running are marked stopped.
+leaves it for you. `!agents close` closes the ones whose subagent finished and whose report is posted. When
+Claude stops (a restart, a crash, `!restart`), subagents still running are marked stopped. If the server doesn't
+let the bot leave, the room stays in `state.json` and leaving is tried again a minute later, three times in all.
 
-The rooms are kept in `state.json` under `subagent_rooms`. After wrong-number restarts, rooms of chats closed
-meanwhile are closed, and a room whose subagent was still running gets "■ Stopped when wrong-number restarted."
-The rest stay until their chat closes or `!agents close`. After a restart `!agents` starts counting at 1 again,
-so a new subagent can share a number with an older room.
+The rooms are kept in `state.json` under `subagent_rooms`, each marked done as soon as its subagent ends. After
+wrong-number restarts, rooms of chats closed meanwhile are closed, and a room whose subagent was still running
+when wrong-number stopped gets "■ Stopped when wrong-number restarted." (one that had ended but whose report was
+still being posted just stays as it is; `!agent N` had the report). The rest stay until their chat closes or
+`!agents close`. Subagent numbers are counted per chat and kept in `state.json`, so they go on after a restart
+and room names never repeat a number.
 
 Mirror chats don't get subagent chats: they follow the session's main transcript only, and subagents' steps are
 in other files, so following them would mean reading more files for every mirrored session.
@@ -366,12 +371,14 @@ encrypted room, or turn encryption on in a chat, it says why and leaves.
 
 **Your polls.** A poll you post in a chat (`m.poll.start`, or `org.matrix.msc3381.poll.start`, the unstable
 kind Element and Element X send) gets a read receipt and goes to Claude as a message: the question, the numbered
-answers, how many may be picked, and a request to reply with only the number of its choice. When the reply
-starts with valid numbers (no more than the poll allows), the bot votes with them: an `m.poll.response`, and also
+answers, how many may be picked, and a request to reply with only the number of its choice. Only Claude's first
+text after the CLI has taken that message (it echoes each message it takes) is read as the vote, so text from a
+turn already running isn't. When that text starts with valid numbers (no more than the poll allows), the bot votes with them: an `m.poll.response`, and also
 an `org.matrix.msc3381.poll.response` when your poll was the unstable kind. A plain pick is the vote alone. A
 reason after the number comes as a short reply to the poll. A reply that isn't a valid pick ("3 files changed"
-isn't taken as a vote) is posted as a reply to the poll instead. Once the turn ends, no vote is waited for any
-more. Votes on your own polls, and polls you end, get a read receipt and nothing else. Polls in the lobby, a
+isn't taken as a vote) is posted as a reply to the poll instead, and the rest of the turn comes as normal. Once
+the turn ends, or Claude stops, no vote is waited for any more. A poll that can't be read (no answers, say) gets
+a short note. Votes on your own polls, and polls you end, get a read receipt and nothing else. Polls in the lobby, a
 mirror chat or a subagent chat get a short note.
 
 **Claude's questions.** A single-choice AskUserQuestion question with 2 to 20 answers also comes as a poll below
@@ -382,7 +389,9 @@ it), the bot ends the poll. Questions with several answers allowed stay number l
 a vote on every tap, so the first tap would answer.
 
 **Other things you send.** Stickers, locations, calls and other kinds of event wrong-number can't read get a
-read receipt and a short note saying Claude didn't see them, so they don't look undelivered. An emote (`/me
+read receipt and a short note saying Claude didn't see them, so they don't look undelivered. The note comes once
+per kind per chat in 10 minutes, and doesn't count as burying a waiting question. Live location updates,
+device verification and call rings get only the read receipt. An emote (`/me
 waves`) goes to Claude as `* waves`.
 
 ## Photos, files and voice
