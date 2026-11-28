@@ -31,7 +31,7 @@ restart wrong-number.
 | `tts_voice` | `en_GB-jenny_dioco-medium` | voice for spoken replies, any [Piper voice](https://huggingface.co/rhasspy/piper-voices) name, like `en_US-lessac-medium` |
 | `announce_online` | `true` | say in the lobby when wrong-number starts, and when the computer wakes from sleep |
 | `follow_account_switch` | `true` | when you sign Claude Code in to another account, move open chats to it (idle ones at once, busy ones after their turn) |
-| `archive_closed` | `true` | when you close a chat (`/exit`, `!close`, `close NAME`) or a mirror chat, remove you from its room so it leaves your chat list. Only rooms the bot made: from a room you made and invited the bot to, the bot just leaves. Chats from before this setting don't know who made their room; where you made it, the server won't let the bot remove you (your power level is above its own), so that is only noted in the log and the bot just leaves |
+| `archive_closed` | `true` | when you close a chat (`/exit`, `!close`, `close NAME`) or a mirror chat, the bot leaves its room marked as closed. With auto-join, the helper then leaves it for you a moment later, so it goes from your chat list; without it, you leave it yourself. Only rooms the bot made: a room you made and invited the bot to, or an older one you made, stays for you to leave. `false`: the bot just leaves |
 | `chat_pictures` | `true` | give each chat its own picture and Claude the chat's name in it, so "typing" shows which chat it is |
 | `screenshots` | `true` | let `!screen` (and `screen` in the lobby) send a screenshot of this computer's screen. `false` turns it off |
 | `mirror_sessions` | `true` | give every Claude session started outside wrong-number on this computer a read-only chat (see SETUP.md) |

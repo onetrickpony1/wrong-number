@@ -14,9 +14,12 @@ session separately. The lobby is one more room, created by `wrong-number setup`.
 `clear` in the lobby gives you an empty one. Matrix can't empty a room: deleting messages one by one leaves a
 "message deleted" line for each in Element. So the bot makes a new room called Lobby, with the same topic and
 bell picture, invites you, switches to it (saved in `state.json`) and says so there. In the old lobby it posts
-"Moved to a new, empty lobby.", removes you (so the old one goes to your old chats; with auto-join the helper
-also forgets it, and joins the new one for you) and leaves. Open chats aren't touched. If the new room can't be
-made, the old lobby stays and the bot says why. Only a message from your account in the app counts.
+"Moved to a new, empty lobby." and leaves it marked as closed, like a closed chat: with auto-join the helper
+leaves it for you a moment later, so it goes from your chat list (and joins the new one for you); without it,
+you leave the old lobby yourself. Open chats aren't touched. If the new room can't be made, the old lobby stays
+and the bot says why. If `state.json` can't be saved, the old lobby stays too: the bot leaves the new one (marked
+as closed, so the helper takes it away too) and says so, so a restart never finds `state.json` pointing at a
+room the bot has left. Only a message from your account in the app counts.
 
 Each chat runs `claude -p --input-format stream-json --output-format stream-json` in the chat's folder, with
 `--session-id` the first time and `--resume` after that. The process stays alive between messages, so a chat
@@ -174,10 +177,11 @@ background tasks, so Claude is told to start long watchers as detached processes
   stopped and reported; it never freezes the chat.
 - The sync position is saved as soon as anything arrives, so nothing is handled twice after a crash.
 - `/exit`, `/close` or `!close` closes a chat even while a question waits, and the question is answered no.
-- Closing a chat yourself removes you from its room, so Element files it with your old chats
-  (`archive_closed`). That is only done for rooms the bot made; a room you made and invited the bot to is yours,
-  so the bot just leaves it. Element X keeps rooms you were removed from in its list; with auto-join installed,
-  the helper forgets them for you, so they go (see SETUP.md). Without it, leave them by hand.
+- Closing a chat yourself: the bot leaves its room marked as closed (`archive_closed`). The bot can't change
+  your chat list, and you stay in the room. With auto-join installed, the helper sees the mark and leaves the
+  room for you a moment later, so the chat leaves your list (see SETUP.md). It only does that for rooms the bot
+  made: a room you made and invited the bot to, and chats from before this version whose room was made by you,
+  stay for you to leave. Without auto-join, you leave closed chats yourself.
 - If anyone other than you and the bot joins or is invited to a chat's room, the chat is closed and the bot
   leaves: they would see everything in it. The bot also won't use a room someone else is already in.
 
@@ -272,9 +276,21 @@ answers the real request. That is caught: the bridge keeps the IDs (and transact
 edits it sends itself, and when an edit or deletion it didn't make touches the waiting question, or a file posted
 with it, the request is answered no, the question is marked "■ Changed after it was asked, so I said no." and the
 chat gets the notice "Someone changed this question after it was asked, so I said no. Ask Claude again." A message
-from the bot's account that the bridge didn't send counts as burying the question, so a lookalike question posted
-under the real one can't collect a typed yes: the real question is asked again at the bottom first. Taps only
-count on the real question.
+from the bot's account that the bridge didn't send (a message, a reaction, a sticker or any other kind of event)
+counts as burying the question, so a lookalike question posted under the real one can't collect a typed yes: the
+real question is asked again at the bottom first. Taps only count on the real question.
+
+The sync can bring a change before the bridge has finished asking: an edit of an attached diff while the prompt
+is still being sent, or an edit of the prompt itself before the send has returned its ID. So the bridge
+remembers every message someone else edited or deleted (the last 2,000), question or not, and checks the question
+and its files against them once it is up and again when your answer comes in (typed, spoken or tapped). If one
+was touched, the answer is no.
+
+If a sync comes back cut short (the server skipped events in a room, so an edit could have gone unseen), a
+question waiting or being asked in that room is answered no, with the notice "I may have missed changes to this
+question, so I said no. Ask again." The bridge doesn't also ask the server for each question's edits before
+taking a yes: an uncut sync brings every edit and deletion, the cut-short case is covered above, and a server
+round trip on every answer would slow answers down for nothing.
 
 ## Encryption
 

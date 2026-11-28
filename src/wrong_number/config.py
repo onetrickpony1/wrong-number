@@ -194,7 +194,7 @@ class Chat:
     fork: bool = False  # the next start copies session_id into a new conversation (--fork-session)
     picture: int = 0  # which of the chat pictures this chat has (0: none yet)
     mute: str = ""  # "": replies and questions buzz, "replies": only questions do, "all": nothing does
-    invited: bool = False  # you made the room and invited the bot: closing it never removes you from it
+    invited: bool = False  # you made the room and invited the bot: closing it never takes it off your list
 
 
 @dataclass

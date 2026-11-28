@@ -233,7 +233,7 @@ class Mirrors:
                 mirror.ended_at = now
                 changed = True
                 await self._say(mirror, "■ This session stopped on the computer. Send `!take` to carry on the "
-                                "conversation here, or `!close` to remove this chat.")
+                                "conversation here, or `!close` to close this chat.")
             elif now - mirror.ended_at > KEEP_ENDED:
                 await self._remove(mirror, "This session stopped a day ago, so I'm closing its chat.")
                 changed = True
@@ -425,7 +425,7 @@ class Mirrors:
             self.bridge._save()
         else:
             await self._say(mirror, "This chat only shows a session running on your computer: messages here can't "
-                            "reach it. Send `!take` to carry the conversation on here, or `!close` to remove this chat. "
+                            "reach it. Send `!take` to carry the conversation on here, or `!close` to close this chat. "
                             "`!link` shows how to open it in the Claude app, and `!mute all` stops its alerts buzzing.")
         return True
 

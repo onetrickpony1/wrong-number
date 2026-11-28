@@ -23,24 +23,27 @@
   files. `screenshots = false` turns it off.
 - **Search all your chats.** `find TEXT` in the lobby searches what you and Claude said in every chat (closed ones
   too) and mirror chat, and shows the newest 10 matches with the chat, the time and the words around each.
-- **`/exit` closes a chat**, as in Claude Code (`/quit` and `/close` too), and closing a chat yourself takes it
-  off your chat list: the bot removes you from the room, so Element files it with your old chats. Only rooms the
-  bot made: from a room you made and invited it to, it just leaves. Turn this off with `archive_closed = false`.
+- **`/exit` closes a chat**, as in Claude Code (`/quit` and `/close` too). When you close a chat yourself, the
+  bot leaves its room marked as closed: with auto-join the chat leaves your list a moment later; without it, you
+  leave it yourself. Only rooms the bot made go by themselves: a room you made and invited the bot to stays for
+  you to leave. `archive_closed = false` leaves no mark.
 - **New chats without an invite to accept (Linux).** `wrong-number auto-join setup` prints the steps to install
   a small helper that accepts the bot's invites to you: copy it and its installer into a root-owned folder, check
   their SHA-256 sums against the release notes, and run that copy with the system's Python. Nothing from your home
   folder, where Claude sessions could change it, runs as root or sees your password. The helper runs as its own
   system user from root-owned code, and its sign-in for your account is readable by that user only, so Claude
-  sessions can't use it, as long as they can't become root. It also forgets rooms the bot removed you from, so
-  closed chats leave Element X's list, which otherwise keeps them; never rooms you left or others removed you
-  from.
-  It never sends messages. The setup guide now also says plainly that the recommended Matrix server runs as your
+  sessions can't use it, as long as they can't become root. It also leaves the chats the bot closed for you, a
+  moment after closing, so they go from your list; only rooms the bot made, so older rooms and rooms you made stay
+  for you to leave. Before asking for your password, the root step shows the server it goes to for you to confirm
+  (or takes it with `--server`, which `--password-stdin` needs), since a Claude session could change
+  `config.toml`. It never sends messages. The setup guide now also says plainly that the recommended Matrix server runs as your
   own user, so a Claude session could read its database or change its settings; run it as its own system user
   for full separation.
 - **The lobby is called Lobby** and has its own picture, a front-desk bell, so it isn't mistaken for a chat.
-- **`clear` empties the lobby.** It makes a new, empty Lobby room and moves you to it, and the old one goes to
-  your old chats (with auto-join it is forgotten too). Deleting messages one by one would have left a "message
-  deleted" line for each. Open chats stay open.
+- **`clear` empties the lobby.** It makes a new, empty Lobby room and moves you to it, and the bot leaves the old
+  one: with auto-join it leaves your list too, otherwise you leave it yourself. Deleting messages one by one would
+  have left a "message deleted" line for each. Open chats stay open. If the new lobby can't be saved, the old one
+  stays.
 - **Mirror chats tell you when a session waits for you.** When a Claude session on the computer stops at a
   permission prompt or a question, its mirror chat gets one message that buzzes, once per wait, and it is marked
   when the wait is over. With Remote Control on, it links to the session in the Claude app (`!link` shows it any
@@ -55,8 +58,11 @@
 - **A question changed after it was asked is answered no.** The bot's token is in `config.toml`, which Claude
   sessions can read, so a session could edit the waiting question to look harmless, or delete it, and have your
   yes answer the real request. Now an edit or deletion the bridge didn't make answers it no, marks it and says so
-  in the chat. A message posted with the bot's token under a waiting question makes a typed answer ask it again
-  at the bottom first.
+  in the chat. That also holds for a change that arrives before the question is fully up (an attached diff
+  edited while the prompt is still being sent), and the check is made again when your answer comes in. When the
+  sync skips events in a chat, so a change could have been missed, a waiting question there is answered no too.
+  A message, reaction or other post made with the bot's token under a waiting question makes a typed answer ask
+  it again at the bottom first.
 - **Lines typed in `wrong-number open` no longer count as you.** Any Claude session on the computer could type
   into a chat that way and answer its own permission prompts (`always`), or send `!trust`, `!mode
   bypassPermissions` or `/exit`. Now a terminal line never answers a question (it goes to Claude as a message,
@@ -67,8 +73,9 @@
   seen is saved every 10 minutes while it runs.
 - **`wrong-number open` needs a real folder.** The control port opened a chat in any folder it was sent; now the
   folder must exist and can't be `/`.
-- **Closing an old chat in a room you made is quiet.** Chats from before `invited` was kept still try to remove
-  you, which the server refuses; that is now only noted in the log, and the bot just leaves.
+- **The auto-join installer is careful with what it touches as root.** It reads `config.toml` only if it is a
+  plain file owned by you (not a link) of a sensible size, writes the helper's sign-in file without following
+  links, signs the previous sign-in out even when a later step fails, and only on the same server.
 - **Chats you invite the bot to get their picture at once**, instead of on the next restart.
 - **Two waits in a row each get their "waiting for you" alert**, also when Claude Code doesn't say when the wait
   started.

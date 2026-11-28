@@ -181,8 +181,13 @@ before the last step. `setup` prints the sums too, but that printout comes from 
 session could have changed wrong-number, so the release notes are what counts. Both files are short and use only
 Python's standard library, so you can also read the copies before running them. The last step runs the checked,
 root-owned installer with the system's Python in isolated mode (`-I`, which loads nothing from your folders). It
-refuses to run from anywhere else. It asks for your Matrix password once, signs the helper in, and sets up its
-user and service. Running `setup` again after an update prints the same steps, which replace the files.
+refuses to run from anywhere else. It reads `config.toml` only if it is a plain file (not a link) owned by
+you. It then shows the server address your password will go to and asks you to type yes: `config.toml` is
+yours, so a Claude session could have changed the address to one that collects your password, so check it is
+your own server. (With `--password-stdin`, give the address yourself with `--server URL`; it must match
+`config.toml`.) Then it asks for your Matrix password once, signs the helper in, and sets up its user and
+service. The helper's previous sign-in, if any, is signed out, also when a later step fails, but only on the same
+server. Running `setup` again after an update prints the same steps, which replace the files.
 
 **Why not just `sudo wrong-number auto-join setup`?** wrong-number is installed in your home folder, which Claude
 sessions can change. Run as root, a changed copy would get root and your password. Earlier versions worked that
@@ -200,9 +205,10 @@ Claude's questions. So it is kept away from your user account, and from every Cl
   readable by that user only;
 - its code is a root-owned copy in `/usr/local/lib/wrong-number`, run by the system's Python, so your account
   can't change what runs with the key, and the step that runs as root is a checked, root-owned copy too;
-- it only joins rooms the bot invited you to, and forgets rooms the bot removed you from (closed chats), so they
-  leave your list: Element X keeps rooms you were removed from otherwise. It never forgets a room you left
-  yourself or someone else removed you from, it asks the server for nothing but invites and membership changes,
+- it only joins rooms the bot invited you to, and leaves for you the chats the bot closed (the bot leaves them
+  marked as closed), a moment after closing, so they go from your chat list. It only leaves rooms the bot made:
+  rooms you made and invited the bot to, and older rooms from before this version that you made, stay for you to
+  leave. It asks the server for nothing but invites, membership changes and, for a closed chat, who made the room,
   and it never sends a message.
 
 The copy in `/usr/local/lib/wrong-number` doesn't update with wrong-number: after an update, `wrong-number

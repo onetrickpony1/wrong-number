@@ -19,7 +19,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-# Only invites, and the last few membership changes (to see the bot removing you), come back from the server:
+# Only invites, and the last few membership changes (to see the bot leaving a closed chat), come back from the server:
 # no messages, presence or account data
 SYNC_FILTER = {
     "presence": {"types": []},

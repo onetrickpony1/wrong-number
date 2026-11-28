@@ -62,8 +62,8 @@ Claude:             Fixed: the handler was attached twice. Tests pass. Want me t
   question, its chat buzzes you, with a link that opens the session in the Claude app if Remote Control is on.
   `!take` carries one on in the chat.
 - **No invites to accept (Linux, optional).** `wrong-number auto-join setup` prints the steps to install a
-  helper, running as its own system user, that accepts the bot's invites for you, and forgets chats the bot
-  closed so they leave your list. See [SETUP.md](docs/SETUP.md) for how its key is
+  helper, running as its own system user, that accepts the bot's invites for you, and leaves chats the bot
+  closed a moment after closing, so they go from your list. See [SETUP.md](docs/SETUP.md) for how its key is
   kept away from Claude and when that holds.
 - **Easy to tell apart.** Each chat gets its own picture, one of 30 animals handed out in turn, and Claude
   takes the chat's name in it, so "typing" shows which chat is busy.
@@ -119,7 +119,7 @@ In the lobby:
 | `status` | every chat and mirror chat in one message: state, current step, time, model, mode, muted |
 | `quiet 23-08`, `quiet off` | nothing buzzes your phone during those hours (the computer's clock), questions included |
 | `close NAME` | ends a chat; its session stays on disk |
-| `clear` | swaps the lobby for a new, empty one; the old one goes to your old chats, and chats stay open |
+| `clear` | swaps the lobby for a new, empty one; the bot leaves the old one (with auto-join it leaves your list too, otherwise leave it yourself), and chats stay open |
 
 In a terminal on the computer:
 
@@ -144,7 +144,7 @@ In a chat:
 | `!restart` | restarts Claude with the conversation intact |
 | `!trust 10m`, `!trust off` | allows permission prompts here by themselves for a while (up to 2 hours), each posted as a record |
 | `!screen`, `!screen window` | sends a screenshot of the whole screen, or of the active window |
-| `!status`, `!close` | shows the folder and session ID, ends the chat (also: leave the room in your app) |
+| `!status`, `!close` | shows the folder and session ID, ends the chat (with auto-join it leaves your list a moment later, otherwise leave it in your app) |
 
 Everything else goes to Claude.
 
