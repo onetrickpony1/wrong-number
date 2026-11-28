@@ -22,6 +22,9 @@ START = ("m.poll.start", "org.matrix.msc3381.poll.start")
 RESPONSE = ("m.poll.response", "org.matrix.msc3381.poll.response")
 END = ("m.poll.end", "org.matrix.msc3381.poll.end")
 MAX_ANSWERS = 20  # as MSC3381 allows
+# Events from your apps that come often and say nothing to Claude: read quietly (prefixes)
+QUIET = ("m.beacon", "org.matrix.msc3672.beacon", "m.key.verification.", "m.call.notify",
+         "org.matrix.msc4075.", "m.rtc.notification")
 TEXT_MAX = 500
 
 
@@ -32,6 +35,8 @@ class Poll:
     answers: list[tuple[str, str]] = field(default_factory=list)  # (answer ID, text)
     max_selections: int = 1
     unstable: bool = False  # sent as org.matrix.msc3381.poll.start: votes go in that form too
+    message: str = ""  # what Claude was sent for it
+    taken: bool = False  # the CLI echoed that message: its next text is the vote
 
 
 def _clean(text: Any) -> str:
@@ -48,9 +53,10 @@ def _text(obj: Any) -> str:
         if isinstance(value, str) and value.strip():
             return _clean(value)
         if isinstance(value, list):
-            plain = [v.get("body") for v in value if isinstance(v, dict) and v.get("mimetype", "text/plain") == "text/plain"]
-            plain = plain or [v.get("body") for v in value if isinstance(v, dict)]
-            if plain and isinstance(plain[0], str):
+            blocks = [v for v in value if isinstance(v, dict) and isinstance(v.get("body"), str) and v["body"].strip()]
+            plain = [v["body"] for v in blocks if v.get("mimetype", "text/plain") == "text/plain"]
+            plain = plain or [v["body"] for v in blocks]
+            if plain:
                 return _clean(plain[0])
     return ""
 
@@ -65,22 +71,21 @@ def parse_start(kind: str, content: Any, event_id: str = "") -> Poll | None:
         return None
     question = _text(body.get("question"))
     answers = []
-    for a in body.get("answers") or []:
+    raw = body.get("answers")
+    for a in raw if isinstance(raw, list) else []:
         if not isinstance(a, dict):
             continue
         aid = a.get("id") if unstable else a.get("m.id")
         if not isinstance(aid, str) or not aid:
             aid = a.get("id") or a.get("m.id")
         text = _text(a)
-        if isinstance(aid, str) and aid and text:
+        if isinstance(aid, str) and aid and text and aid[:100] not in {x for x, _ in answers}:
             answers.append((aid[:100], text))
     answers = answers[:MAX_ANSWERS]
     if not question or len(answers) < 1:
         return None
-    try:
-        most = int(body.get("max_selections") or 1)
-    except (TypeError, ValueError):
-        most = 1
+    most = body.get("max_selections")
+    most = most if isinstance(most, int) and not isinstance(most, bool) else 1
     return Poll(event_id=event_id, question=question, answers=answers,
                 max_selections=max(1, min(most, len(answers))), unstable=unstable)
 
@@ -100,6 +105,7 @@ def parse_response(kind: str, content: Any) -> tuple[str, list[str]] | None:
         picked = content.get("m.selections")
     if not isinstance(picked, list):
         return None
+    picked = picked[:MAX_ANSWERS]
     return target, [p for p in picked if isinstance(p, str)]
 
 
@@ -142,15 +148,17 @@ def parse_vote(text: str, poll: Poll) -> tuple[list[int], str] | None:
     reason = ""
     if tail:
         names = [poll.answers[n - 1][1] for n in picks]
-        bare = re.sub(r"^[.):\-–\s]+", "", tail).strip().rstrip(".").strip("*").strip()
+        bare = re.sub(r"^[.):\-\u2013\u2014\s]+", "", tail).strip().strip("*").strip().rstrip(".")
+        bare = bare[1:-1].strip() if bare.startswith("(") and bare.endswith(")") else bare
         if bare.casefold() in (", ".join(names).casefold(), " and ".join(names).casefold()) or \
                 any(bare.casefold() == n.casefold() for n in names):
             reason = ""
-        elif re.match(r"^[.):\-–(]", tail) or re.match(r"(?i)^because\b", tail):
-            reason = re.sub(r"^[.):\-–\s]+", "", tail).strip()
+        elif re.match(r"^[.):\-\u2013\u2014(]", tail) or re.match(r"(?i)^because\b", tail):
+            reason = re.sub(r"^[.):\-\u2013\u2014\s]+", "", tail).strip()
             for n in names:  # "2. Blue, because..." leaves just the reason
                 if reason.casefold().startswith(n.casefold()):
-                    reason = reason[len(n):].lstrip(" ,.:-–")
+                    reason = reason[len(n):].lstrip(" ,.:-\u2013\u2014*")
+            reason = reason.strip("* ")
         else:
             return None
     rest = "\n".join(lines[1:]).strip()
