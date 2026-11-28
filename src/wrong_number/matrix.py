@@ -448,7 +448,8 @@ def _halve(text: str) -> tuple[str, str]:
 
 def _safe(name: str, max_bytes: int = 120) -> str:
     """A file or folder name that is safe on every OS, cut to fit in max_bytes of UTF-8."""
-    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip(" .")
+    # Brackets too: the saved path is quoted to Claude inside [ ... ]
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f\[\]]', "_", name).strip(" .")
     if re.fullmatch(r"(?i)(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?", name):
         name = "_" + name  # names Windows reserves for devices
     if len(name.encode()) > max_bytes:
