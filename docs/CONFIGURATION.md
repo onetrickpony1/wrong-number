@@ -23,6 +23,8 @@ restart wrong-number.
 | `max_running` | `4` | sessions running at once before the quietest idle one is put to sleep. Busy chats are never stopped, so more can run while all are busy |
 | `show_tools` | `true` | show Claude's steps and subagents in a progress message |
 | `question_polls` | `true` | Claude's single-choice questions (AskUserQuestion) also come as a poll; voting answers as tapping a number does. `false`: number reactions and typing only |
+| `close_idle_days` | `3` | a chat unused this long (no message from you, no work by Claude) is closed and leaves your chat list like one you closed. Working chats and chats waiting for your answer are never closed. Can be a fraction (`0.5` is 12 hours). `0`: never |
+| `close_done_subagents_minutes` | `60` | a subagent chat is closed this long after its subagent finished and its report was posted. `0`: only `!agents close`, `close idle` or closing the main chat close them |
 | `subagent_chats` | `true` | give each subagent Claude starts its own view-only chat, named after its chat, that shows its task, steps and report without buzzing. `false`: subagents only show in the progress message |
 | `voice_model` | `small.en` | speech model for voice messages. `base.en` is faster and smaller, `medium.en` more accurate. The default is pinned to a checked version; other names are downloaded as they are |
 | `voice_language` | `en` | language of voice messages. Empty means detect it |

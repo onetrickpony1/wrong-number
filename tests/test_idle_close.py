@@ -1,0 +1,191 @@
+"""Chats nobody uses close by themselves, finished subagent chats close, and `close idle` clears the rest."""
+
+import asyncio
+import os
+import time
+
+from wrong_number.config import Mirror, State, SubRoom
+from wrong_number.mirror import Mirrors
+
+OWNER = "@me:test"
+LOBBY = "!lobby:test"
+DAY = 86400
+
+
+def test_a_chat_unused_for_the_set_days_closes_and_leaves_your_list(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        old = await b._new_chat("old", None)
+        new = await b._new_chat("new", None)
+        s.chats[old].last_used = time.time() - 4 * DAY
+        s.chats[new].last_used = time.time() - 2 * DAY
+        await b.close_stale()
+        assert s.chats[old].closed and not s.chats[new].closed
+        assert t.archived == [old]  # marked closed, so the auto-join helper takes you out too
+        assert any("Nobody used this chat for 3 days" in x for x in t.texts(old))
+        assert any("unused for 3 days: **old**" in x for x in t.texts(LOBBY))
+
+    asyncio.run(go())
+
+
+def test_closing_idle_chats_can_be_turned_off(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        b.cfg.close_idle_days = 0
+        room = await b._new_chat("old", None)
+        s.chats[room].last_used = time.time() - 400 * DAY
+        await b.close_stale()
+        assert not s.chats[room].closed and t.archived == []
+
+    asyncio.run(go())
+
+
+def test_an_older_chat_goes_by_its_session_file_or_counts_from_now(make_bridge, tmp_path, monkeypatch):
+    async def go():
+        monkeypatch.setenv("HOME", str(tmp_path))
+        b, t, s = make_bridge()
+        known = await b._new_chat("known", None)
+        unknown = await b._new_chat("unknown", None)
+        for room, sid in ((known, "11111111-1111-1111-1111-111111111111"),
+                          (unknown, "22222222-2222-2222-2222-222222222222")):
+            s.chats[room].session_id = sid
+            s.chats[room].last_used = 0.0  # from before last_used was kept
+        f = tmp_path / ".claude" / "projects" / "-x" / "11111111-1111-1111-1111-111111111111.jsonl"
+        f.parent.mkdir(parents=True)
+        f.write_text("{}\n")
+        stamp = time.time() - 10 * DAY
+        os.utime(f, (stamp, stamp))
+        await b.close_stale()
+        assert s.chats[known].closed
+        assert not s.chats[unknown].closed and s.chats[unknown].last_used > time.time() - 60
+
+    asyncio.run(go())
+
+
+def test_a_chat_waiting_for_your_answer_is_never_closed_for_being_idle(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        room = await b._new_chat("asking", None)
+        s.chats[room].last_used = time.time() - 30 * DAY
+        live = b._live(s.chats[room])
+        live.reply = asyncio.get_running_loop().create_future()  # a question is up
+        await b.close_stale()
+        assert not s.chats[room].closed
+        live.reply.set_result(None)
+
+    asyncio.run(go())
+
+
+def test_your_message_counts_as_using_the_chat(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        room = await b._new_chat("a", None)
+        s.chats[room].last_used = time.time() - 30 * DAY
+        await b.on_message(room, OWNER, "!status")
+        assert s.chats[room].last_used > time.time() - 60
+        assert State(s.path).chats[room].last_used > time.time() - 60  # saved
+        await b.close_stale()
+        assert not s.chats[room].closed
+
+    asyncio.run(go())
+
+
+def test_close_idle_in_the_lobby_closes_chats_unused_for_an_hour(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        old = await b._new_chat("old", None)
+        recent = await b._new_chat("recent", None)
+        s.chats[old].last_used = time.time() - 2 * 3600
+        s.chats[recent].last_used = time.time() - 60
+        await b.on_message(LOBBY, OWNER, "close idle")
+        assert s.chats[old].closed and not s.chats[recent].closed
+        assert any("Closed 1 chat unused for an hour or more: **old**" in x for x in t.texts(LOBBY))
+        await b.on_message(LOBBY, OWNER, "close idle")
+        assert any("No chat has been unused for an hour" in x for x in t.texts(LOBBY))
+
+    asyncio.run(go())
+
+
+def test_a_chat_called_idle_can_still_be_closed_by_name(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        room = await b._new_chat("idle game", None)
+        await b.on_message(LOBBY, OWNER, "close idle game")
+        assert s.chats[room].closed
+
+    asyncio.run(go())
+
+
+def test_finished_subagent_chats_close_after_the_set_minutes(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        parent = await b._new_chat("p", None)
+        s.subrooms["!done:test"] = SubRoom(room_id="!done:test", chat_room=parent, name="p › 1", done=True)
+        s.subrooms["!run:test"] = SubRoom(room_id="!run:test", chat_room=parent, name="p › 2")
+        await b.close_stale()  # first seen finished: the clock starts now
+        assert not s.subrooms["!done:test"].closing and s.subrooms["!done:test"].done_at > 0
+        s.subrooms["!done:test"].done_at = time.time() - 61 * 60
+        await b.close_stale()
+        await t.until(lambda: "!done:test" in t.archived)
+        assert "!run:test" not in t.archived and not s.chats[parent].closed
+
+    asyncio.run(go())
+
+
+def test_close_idle_closes_finished_subagent_chats_and_stopped_mirrors_at_once(make_bridge, tmp_path):
+    async def go():
+        b, t, s = make_bridge()
+        b.mirrors = Mirrors(b, ["claude"], projects=tmp_path)
+        parent = await b._new_chat("p", None)
+        s.chats[parent].last_used = time.time()
+        s.subrooms["!done:test"] = SubRoom(room_id="!done:test", chat_room=parent, name="p › 1", done=True)
+        s.mirrors["ended"] = Mirror(session_id="ended", room_id="!m1:test", name="x", cwd="/", ended_at=time.time())
+        s.mirrors["live"] = Mirror(session_id="live", room_id="!m2:test", name="y", cwd="/")
+        await b.on_message(LOBBY, OWNER, "close idle")
+        await t.until(lambda: "!done:test" in t.archived)
+        assert "!m1:test" in t.archived and "ended" not in s.mirrors
+        assert "live" in s.mirrors and "!m2:test" not in t.left
+        assert any("1 finished subagent chat" in x and "1 mirror chat" in x for x in t.texts(LOBBY))
+
+    asyncio.run(go())
+
+
+def test_a_mirror_closed_after_a_day_leaves_your_list_too(make_bridge, tmp_path):
+    async def go():
+        b, t, s = make_bridge()
+        m = Mirrors(b, ["claude"], projects=tmp_path)
+        b.mirrors = m
+
+        async def none():
+            return []
+
+        m.list_sessions = none
+        s.mirrors["old"] = Mirror(session_id="old", room_id="!m:test", name="x", cwd="/", ended_at=time.time() - 2 * DAY)
+        await m.poll()
+        assert "old" not in s.mirrors and t.archived == ["!m:test"]
+
+    asyncio.run(go())
+
+
+def test_putting_a_quiet_session_to_sleep_keeps_when_claude_last_worked(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        room = await b._new_chat("a", None)
+        s.chats[room].last_used = time.time() - 5 * DAY  # your last message
+        live = b._live(s.chats[room])
+
+        class Quiet:
+            running = True
+            busy = False
+            last_active = time.monotonic() - 3600  # Claude finished an hour ago
+
+            async def stop(self):
+                self.running = False
+
+        live.session = Quiet()
+        await b.reap_idle()
+        assert time.time() - s.chats[room].last_used < 3700
+        await b.close_stale()
+        assert not s.chats[room].closed
+
+    asyncio.run(go())

@@ -77,6 +77,8 @@ class Config:
     terminal_answers: bool = False  # lines typed in `wrong-number open` may answer questions and change settings
     subagent_chats: bool = True  # each subagent gets its own view-only chat, named after its parent
     question_polls: bool = True  # Claude's single-choice questions also come as a poll to vote in
+    close_idle_days: float = 3  # a chat nobody used for this long is closed (0: never)
+    close_done_subagents_minutes: int = 60  # a finished subagent's chat is closed this long after (0: never)
     extra: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -198,6 +200,7 @@ class Chat:
     mute: str = ""  # "": replies and questions buzz, "replies": only questions do, "all": nothing does
     invited: bool = False  # you made the room and invited the bot: closing it never takes it off your list
     subagents: int = 0  # subagents numbered so far, so numbers (and subagent chat names) go on after a restart
+    last_used: float = 0.0  # when you last wrote in it or Claude last worked in it (wall clock; 0: not known yet)
 
 
 @dataclass
@@ -231,6 +234,7 @@ class SubRoom:
     number: int = 0  # as in the chat's !agents
     kind: str = ""
     description: str = ""
+    done_at: float = 0.0  # when the bridge first saw it finished (wall clock), for close_done_subagents_minutes
     done: bool = False  # its subagent ended (saved when it ends, before everything is posted)
     closing: bool = False  # being closed: the bot is leaving it (tried again after a restart)
 

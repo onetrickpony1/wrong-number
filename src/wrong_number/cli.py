@@ -192,6 +192,7 @@ async def _run(cfg: Config) -> None:
                     await bridge.announce("Back online: the computer was asleep.")
                 last = now
                 await bridge.reap_idle()
+                await bridge.close_stale()
                 if now // 3600 != last_prune:
                     last_prune = now // 3600
                     await asyncio.to_thread(bridge.prune_files)

@@ -126,6 +126,7 @@ In the lobby:
 | `status` | every chat and mirror chat in one message: state, current step, time, model, mode, muted |
 | `quiet 23-08`, `quiet off` | nothing buzzes your phone during those hours (the computer's clock), questions included |
 | `close NAME` | ends a chat; its session stays on disk |
+| `close idle` | ends every chat unused for an hour, every finished subagent chat and every mirror chat whose session stopped (chats unused for 3 days close by themselves) |
 | `clear` | swaps the lobby for a new, empty one; the bot leaves the old one (with auto-join it leaves your list too, otherwise leave it yourself), and chats stay open |
 
 In a terminal on the computer:

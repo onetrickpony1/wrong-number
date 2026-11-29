@@ -344,6 +344,36 @@ class SubagentChats:
             self._full.discard(chat_room)
         return closed, running, posting
 
+    def close_done(self, minutes: int, now: float | None = None, everything: bool = False) -> int:
+        """Close subagent chats whose subagent finished more than `minutes` ago and whose report is
+        posted. Its report is in the parent chat too, so nothing is lost. everything: every finished
+        one now (lobby `close idle`). Returns how many it closed."""
+        if minutes <= 0 and not everything:
+            return 0
+        now = time.time() if now is None else now
+        closed = 0
+        changed = False
+        for rec in list(self.state.subrooms.values()):
+            if not rec.done or rec.closing:
+                continue
+            if rec.done_at <= 0:
+                rec.done_at = now  # first seen finished (or finished before this setting existed)
+                changed = True
+                if not everything:
+                    continue
+            if not everything and now - rec.done_at < minutes * 60:
+                continue
+            view = self._view_of_room(rec.room_id)
+            if (view is not None and (view.closing is not None or not view.flushed())) \
+                    or rec.room_id in self._tries or any(c[0] == rec.room_id for c in self._chores):
+                continue  # still posting, or already being closed
+            self.close_room(rec.room_id, "This subagent finished a while ago, so I'm closing its chat. "
+                            "Its report is in the main chat.")
+            closed += 1
+        if changed and not closed:
+            self.b._save()
+        return closed
+
     def forget(self, room_id: str) -> None:
         """The room is gone for us (you left it): drop it without posting there."""
         view = self._view_of_room(room_id)

@@ -252,6 +252,11 @@ background tasks, so Claude is told to start long watchers as detached processes
   room for you a moment later, so the chat leaves your list (see SETUP.md). It only does that for rooms the bot
   made: a room you made and invited the bot to, and chats from before this version whose room was made by you,
   stay for you to leave. Without auto-join, you leave closed chats yourself.
+- Chats close by themselves, the same way: a chat unused for `close_idle_days` (3), checked every minute, and a
+  subagent chat `close_done_subagents_minutes` (60) after its subagent finished and its report was posted. A
+  chat counts as used when you write in it or its Claude works; one that is working, waiting for an answer or
+  running background subagents is never closed. `last_used` in `state.json` keeps the time across restarts;
+  chats saved before it existed go by their session file. A mirror chat whose session stopped closes a day later.
 - If anyone other than you and the bot joins or is invited to a chat's room, the chat is closed and the bot
   leaves: they would see everything in it. The bot also won't use a room someone else is already in.
 

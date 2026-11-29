@@ -235,7 +235,7 @@ class Mirrors:
                 await self._say(mirror, "■ This session stopped on the computer. Send `!take` to carry on the "
                                 "conversation here, or `!close` to close this chat.")
             elif now - mirror.ended_at > KEEP_ENDED:
-                await self._remove(mirror, "This session stopped a day ago, so I'm closing its chat.")
+                await self._remove(mirror, "This session stopped a day ago, so I'm closing its chat.", archive=True)
                 changed = True
         if changed:
             self.bridge._save()
@@ -335,6 +335,15 @@ class Mirrors:
             await self.bridge.t.leave(mirror.room_id)
         except Exception:
             log.debug("leaving a mirror chat failed", exc_info=True)
+
+    async def close_ended(self) -> int:
+        """Lobby `close idle`: close the mirror chats whose session stopped, without waiting the day."""
+        ended = [m for m in self.state.mirrors.values() if m.ended_at and not m.taken]
+        for mirror in ended:
+            await self._remove(mirror, "This session stopped, so I'm closing its chat (`close idle`).", archive=True)
+        if ended:
+            self.bridge._save()
+        return len(ended)
 
     # waiting for you, and Remote Control
 

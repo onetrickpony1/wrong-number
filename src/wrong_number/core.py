@@ -38,6 +38,7 @@ LOBBY_HELP = """**wrong-number lobby.** Each chat with me is its own Claude sess
 - `status` shows every chat at once: what each is doing, for how long, and whether it's muted.
 - `quiet 23-08` keeps every chat from buzzing your phone between those hours, questions included. `quiet off` ends it.
 - `close NAME` ends a chat. Its session stays on disk, so `claude --resume` still finds it.
+- `close idle` ends every chat unused for an hour, every finished subagent chat and every mirror whose session stopped.
 - `find TEXT` searches what you and Claude said in all your chats, newest first.
 - `clear` gives you a new, empty lobby. I leave this one, and with auto-join it leaves your list too; otherwise leave it in your app. Your chats stay open.
 - `screen` sends a screenshot of this computer's screen. `screen window` sends the active window.
@@ -371,6 +372,7 @@ class Bridge(NotifyControls):
         # or a voice message is being transcribed: !stop, and answers to a waiting question.
         chat = self.state.chats.get(room_id)
         if chat and not chat.closed:
+            self._touch(chat)
             live = self._live(chat)
             parts = text[1:].split() if text.startswith("!") and len(text) > 1 else []
             word = "close" if is_exit(text) else parts[0].casefold() if parts else ""
@@ -1055,7 +1057,63 @@ class Bridge(NotifyControls):
             if (s and s.running and not s.busy and not live.waiting and not live.activity.background_running()
                     and now - s.last_active > limit):
                 log.info("stopping idle chat %s", live.chat.name)
+                live.chat.last_used = max(live.chat.last_used, time.time() - (now - s.last_active))  # Claude's last work
                 await self._stop_session(live)
+
+    def _touch(self, chat: Chat) -> None:
+        """You used the chat: it starts counting towards close_idle_days again. Saved at most once a minute."""
+        now = time.time()
+        old, chat.last_used = chat.last_used, now
+        if now - old > 60:
+            self._save()
+
+    def _last_used(self, chat: Chat) -> float:
+        """When the chat was last used: your last message, or Claude's last work in a running session.
+        Older chats (from before last_used was kept) go by their session file, else count from now."""
+        t = chat.last_used
+        live = self.live.get(chat.room_id)
+        s = live.session if live else None
+        if s and s.running:
+            t = max(t, time.time() - (time.monotonic() - s.last_active))
+        if t <= 0:
+            path = _transcript(chat) if chat.session_id else None
+            try:
+                t = path.stat().st_mtime if path else 0.0
+            except OSError:
+                t = 0.0
+            chat.last_used = t or time.time()
+            t = chat.last_used
+        return t
+
+    def _in_use(self, chat: Chat) -> bool:
+        """Working, waiting for your answer, or running background subagents: never closed for being idle."""
+        live = self.live.get(chat.room_id)
+        if live is None:
+            return False
+        s = live.session
+        return bool((s and s.running and s.busy) or live.waiting or live.activity.background_running()
+                    or live.account_pending)
+
+    async def close_idle(self, seconds: float, why: str) -> list[str]:
+        """Close every open chat (not the lobby) unused for at least `seconds`. Returns their names."""
+        now = time.time()
+        stale = [c for c in self.state.chats.values()
+                 if not c.closed and not self._in_use(c) and now - self._last_used(c) >= seconds]
+        for chat in stale:
+            await self._close(chat, leave=True, tell_lobby=False, archive=True, why=why)
+        return [c.name for c in stale]
+
+    async def close_stale(self) -> None:
+        """The minute check: chats unused for close_idle_days, finished subagent chats after
+        close_done_subagents_minutes. Both leave your chat list like a chat you closed."""
+        days = self.cfg.close_idle_days
+        if days and days > 0:
+            names = await self.close_idle(days * 86400, f"Nobody used this chat for {_days(days)}. ")
+            if names and self.state.lobby:
+                await self.t.send(self.state.lobby, f"Closed {len(names)} chat{'s' if len(names) != 1 else ''} "
+                                  f"unused for {_days(days)}: " + ", ".join(f"**{n}**" for n in names)
+                                  + ". `find` brings one back.", notice=True, quiet=True)
+        self.subchats.close_done(self.cfg.close_done_subagents_minutes)
 
     async def shutdown(self) -> None:
         self.trust.end_all()
@@ -1105,6 +1163,18 @@ class Bridge(NotifyControls):
             await screenshot.post(self, self.state.lobby, args)
         elif cmd == "clear" and not args:
             await self._clear_lobby()
+        elif cmd == "close" and [a.casefold() for a in args] in (["idle"], ["all", "idle"]):
+            names = await self.close_idle(3600, "Closed from the lobby with `close idle`. ")
+            subs = self.subchats.close_done(0, everything=True)
+            ended = await self.mirrors.close_ended() if self.mirrors is not None else 0
+            msg = (f"Closed {len(names)} chat{'s' if len(names) != 1 else ''} unused for an hour or more: "
+                   + ", ".join(f"**{n}**" for n in names) + "." if names
+                   else "No chat has been unused for an hour.")
+            if subs:
+                msg += f" Also closing {subs} finished subagent chat{'s' if subs != 1 else ''}."
+            if ended:
+                msg += f" Closed {ended} mirror chat{'s' if ended != 1 else ''} whose session stopped."
+            await self.t.send(self.state.lobby, msg, notice=True)
         elif cmd == "close" and args:
             chat = self.state.find(" ".join(args))
             if not chat:
@@ -1938,7 +2008,7 @@ class Bridge(NotifyControls):
                 except Exception:
                     log.exception("stopping %s failed", live.chat.name)
 
-    async def _close(self, chat: Chat, *, leave: bool, tell_lobby: bool, archive: bool = False) -> None:
+    async def _close(self, chat: Chat, *, leave: bool, tell_lobby: bool, archive: bool = False, why: str = "") -> None:
         """archive: you closed it yourself, so the bot leaves marked as closed, and with auto-join the room then leaves
         your chat list (see archive_room)."""
         chat.closed = True
@@ -1954,8 +2024,8 @@ class Bridge(NotifyControls):
         if leave:
             try:
                 note = f" {self._closing_note(chat.invited)}" if archive else ""
-                await self.t.send(chat.room_id, "Chat closed. The session is saved, so `claude --resume` can open it "
-                                  f"in a terminal.{note}", notice=True)
+                await self.t.send(chat.room_id, f"{why}Chat closed. The session is saved, so `claude --resume` can open "
+                                  f"it in a terminal, or `find` in the lobby.{note}", notice=True)
                 if archive:
                     await self.archive_room(chat.room_id)
                 else:
@@ -2020,6 +2090,24 @@ def _sniff_image(path: str) -> str | None:
     if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
         return "image/webp"
     return None
+
+
+def _days(days: float) -> str:
+    if days < 1:
+        hours = max(1, round(days * 24))
+        return f"{hours} hour{'s' if hours != 1 else ''}"
+    n = round(days, 1)
+    n = int(n) if n == int(n) else n
+    return f"{n} day{'s' if n != 1 else ''}"
+
+
+def _transcript(chat: Chat, projects: Path | None = None) -> Path | None:
+    """The chat's session file under ~/.claude/projects, if it is there."""
+    projects = projects or Path.home() / ".claude" / "projects"
+    guess = projects / re.sub(r"[^A-Za-z0-9]", "-", chat.cwd) / f"{chat.session_id}.jsonl"
+    if guess.exists():
+        return guess
+    return next(iter(projects.glob(f"*/{chat.session_id}.jsonl")), None)
 
 
 def _size(n: int) -> str:
