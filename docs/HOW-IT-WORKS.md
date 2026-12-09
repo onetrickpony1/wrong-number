@@ -306,7 +306,8 @@ Messages in a mirror chat can't reach the session, because Claude Code has no su
 session another program started. `!take` turns the chat into a normal one that carries the conversation on:
 where it stopped, or as a copy (`--fork-session`) while the original still runs, so two processes never write
 into one session. Lobby `resume ID` of a session that still runs (or when that can't be told) forks the same
-way, and a session that already has an open chat is refused, pointing to that chat. When the session stops, the chat says so; it is closed a day later unless you `!take` it.
+way, and a session that already has an open chat is refused, pointing to that chat. When the session stops, the
+chat says so; it is closed a day later unless you `!take` it.
 
 `!close` (or `/exit`) in a mirror chat, or leaving its room, closes it for good: that session doesn't get a new
 chat, even while it keeps running. Its ID is kept in `state.json` until it hasn't run for a day, so a session you
