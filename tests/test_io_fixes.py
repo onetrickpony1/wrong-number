@@ -174,6 +174,15 @@ def test_a_fence_in_a_nested_item_is_code_in_that_item():
     assert "<li>a</li>" in out and "<code>- code\n</code>" in out
 
 
+def test_text_after_code_in_an_item_does_not_swallow_the_next_item():
+    for marker, tag in [("1.", "ol"), ("-", "ul")]:
+        nxt = "2." if marker == "1." else "-"
+        out = html(f"{marker} Run:\n   ```bash\n   make\n   ```\n   Then check the output.\n{nxt} Next step\n\nDone.")
+        assert f"<{tag}>" in out and "<pre><code>make\n</code></pre>" in out
+        assert "<p>Then check the output.</p>" in out and "<li>\n<p>Next step</p>\n</li>" in out
+        assert "<br />" not in out and f"{nxt} Next" not in out and "<p>Done.</p>" in out
+
+
 def test_removed_entry_extras_do_not_move_to_a_new_entry(tmp_path):
     path = tmp_path / "state.json"
     path.write_text(json.dumps({"mirrors": [{"session_id": "s", "room_id": "!a", "name": "n", "cwd": "/", "x": 1}]}))

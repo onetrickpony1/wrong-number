@@ -658,6 +658,7 @@ def fix_lists(text: str) -> str:
     out: list[str] = []
     fence: tuple[str, int] | None = None
     code: tuple[int, str] | None = None  # in a fence inside an item: the fence's indent, the code's new indent
+    loose = False  # a fence in an item became code, so the list is loose: each item needs a blank line before
     levels: list[tuple[int, int]] = []  # per open list level: its marker's indent and where its text starts
     prev_kind = ""  # "item" or "text" for the last line, "" after a blank line
     prev_marker: dict[int, bool] = {}  # indent level -> whether the last item there was numbered
@@ -682,7 +683,7 @@ def fix_lists(text: str) -> str:
             if opened and _LIST_ITEM.match(line) is None:
                 if out and out[-1].strip():
                     out.append("")
-                fence, code = opened, (ind, " " * (4 * (len(owners) + 1)))
+                fence, code, loose = opened, (ind, " " * (4 * (len(owners) + 1))), True
                 continue
         opened = fence_open(line)
         if opened:
@@ -713,6 +714,8 @@ def fix_lists(text: str) -> str:
             elif prev_kind == "item" and prev_marker.get(depth) not in (None, numbered):
                 out.append("")  # the other kind of list right after a list
             prev_marker[depth] = numbered
+            if loose and out and out[-1].strip():
+                out.append("")  # else a loose list takes the item as more text of the one before
             out.append("    " * depth + line[len(m.group(1)):])
             prev_kind = "item"
             continue
@@ -723,6 +726,7 @@ def fix_lists(text: str) -> str:
             if prev_kind == "":  # after a blank line, plain text ends the list; right after an item it continues it
                 levels.clear()
                 prev_marker.clear()
+                loose = False
         elif levels:
             # a paragraph or code inside an item moves with the item's new indent
             ind = len(line[: len(line) - len(line.lstrip(" \t"))].expandtabs(4))
