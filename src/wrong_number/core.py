@@ -246,6 +246,7 @@ class Live:
     voice_turn: bool = False  # the turn was started by a voice message
     waited: float = 0.0  # seconds this turn spent waiting for your answers (not counted as a long turn)
     btw: list[dict[str, str]] = field(default_factory=list)  # earlier side questions and answers (/btw)
+    asking_side: int = 0  # side questions in flight: the chat isn't put to sleep under them
     polls: list[Any] = field(default_factory=list)  # your polls handed to Claude, waiting for its vote
     prompt_poll: str = ""  # the poll posted with the waiting question, if any (a vote in it answers)
 
@@ -1562,11 +1563,16 @@ class Bridge(NotifyControls):
                 failed = live.session
                 if failed is not None and failed.proc is not None and not failed.running and not failed.retired:
                     await self._session_died(live)  # it died: its ended() says how
+                elif failed is not None:
+                    # It can't take messages but still counts as running: let go of it (the note below says
+                    # why) and tidy up as after a crash, so its subagents stop with it
+                    failed.retired = True
+                    await self._session_died(live)
+                    self._spawn(failed.stop())  # don't leave a process behind that nothing tracks
                 else:
                     live.session = None
-                    if failed is not None:
-                        failed.retired = True
-                        self._spawn(failed.stop())  # don't leave a process behind that nothing tracks
+                if live.session is None:
+                    await self._set_typing(live, False)
                 live.voice_turn = False
                 await self.t.send(live.chat.room_id, f"Couldn't reach Claude: {exc}. Send your message again to retry.", notice=True)
 
@@ -1595,6 +1601,7 @@ class Bridge(NotifyControls):
                      f"{json.dumps(about.description, ensure_ascii=False)}.) {question}")
         history = [{"question": h["question"][:BTW_TEXT], "response": h["response"][:BTW_TEXT]}
                    for h in live.btw[-BTW_KEEP:]]
+        live.asking_side += 1
         try:
             session = await self._wake_for_side(live)
             answer = await session.side_question(asked, history, timeout=BTW_TIMEOUT)
@@ -1616,6 +1623,8 @@ class Bridge(NotifyControls):
             log.info("side question failed: %s", exc)
             await say("Claude stopped before it answered. Ask again.")
             return
+        finally:
+            live.asking_side -= 1
         if not answer or not answer.strip():
             await say("Claude gave no answer to that.")
             return
@@ -1656,7 +1665,7 @@ class Bridge(NotifyControls):
             return
         # A chat whose life_lock is held is starting, sending or stopping: not idle
         idle = [l for l in running if not l.session.busy and not l.waiting and not l.activity.background_running()
-                and not l.life_lock.locked()]
+                and not l.life_lock.locked() and not l.asking_side]
         if idle:
             oldest = min(idle, key=lambda l: l.session.last_active)
             log.info("max_running reached, putting %s to sleep", oldest.chat.name)
@@ -1767,7 +1776,8 @@ class Bridge(NotifyControls):
                 return  # stopped on purpose
             if current():
                 await self._session_died(live)
-                await self._set_typing(live, False)
+                if live.session is None:  # not a newer one started meanwhile, whose typing goes on
+                    await self._set_typing(live, False)
             # else a message came after it died (a helper held its output, so this comes late) and started a new
             # one, which tidied up after this one first (_start_session): only the report is left.
             if not live.chat.closed:

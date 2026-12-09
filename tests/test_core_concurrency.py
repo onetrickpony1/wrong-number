@@ -183,6 +183,7 @@ def test_notify_wake_to_a_closed_chat_goes_to_the_lobby(make_bridge):
         A = "!room1:test"
         await b.on_message(A, OWNER, "hi")
         await t.wait_for(lambda: "echo:hi" in t.texts(A))
+        await t.until(lambda: not b.live[A].session.busy)
         sid = s.chats[A].session_id
         s.chats[A].last_used = time.time() - 4 * 86400
         b.live[A].session.last_active -= 4 * 86400
@@ -298,5 +299,82 @@ def test_pipes_are_closed_when_a_helper_held_the_output(make_bridge):
         old = b.live[A].session
         await t.wait_for(lambda: any("exit code 4" in x for x in t.texts(A)), timeout=10)
         assert old.proc._transport.is_closing()
+        await b.shutdown()
+    run(go())
+
+
+def test_send_failing_while_claude_still_counts_as_running_tidies_up(make_bridge, cfg):
+    """The write fails before the process is known to have exited: its subagents stop, typing ends, and the
+    chat says so."""
+    async def go():
+        cfg.subagent_chats = False
+        b, t, s = make_bridge()
+        await b.on_message(s.lobby, OWNER, "new A")
+        A = "!room1:test"
+        await b.on_message(A, OWNER, "bgstuck")
+        await t.wait_for(lambda: "started bg" in t.texts(A))
+        await t.until(lambda: not b.live[A].session.busy)
+        live = b.live[A]
+        sess = live.session
+
+        async def boom(obj):
+            raise ConnectionResetError("pipe closed")
+
+        sess._write = boom
+        await b.on_message(A, OWNER, "hi")
+        await t.wait_for(lambda: any("Couldn't reach Claude" in x for x in t.texts(A)))
+        assert live.session is None and sess.retired
+        assert not live.activity.background_running() and not b._in_use(s.chats[A])
+        assert live.typing_task is None and t.typing_log[-1] == (A, False)
+        await t.until(lambda: sess.proc.returncode is not None)
+        await b.on_message(A, OWNER, "again")
+        await t.wait_for(lambda: "resumed echo:again" in t.texts(A))
+        await b.shutdown()
+    run(go())
+
+
+def test_a_chat_answering_a_side_question_is_not_put_to_sleep(make_bridge, cfg):
+    async def go():
+        cfg.max_running = 1
+        b, t, s = make_bridge()
+        await b.on_message(s.lobby, OWNER, "new A")
+        await b.on_message(s.lobby, OWNER, "new B")
+        A, B = "!room1:test", "!room2:test"
+        await b.on_message(A, OWNER, "hi")
+        await t.wait_for(lambda: "echo:hi" in t.texts(A))
+        await t.until(lambda: not b.live[A].session.busy)
+        b.live[A].asking_side += 1  # as while a /btw waits for its answer
+        await b.on_message(B, OWNER, "hello B")
+        await t.wait_for(lambda: "echo:hello B" in t.texts(B))
+        assert b.live[A].session is not None and b.live[A].session.running
+        b.live[A].asking_side -= 1
+        await b.shutdown()
+    run(go())
+
+
+def test_a_late_crash_report_leaves_the_new_sessions_typing_alone(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        await b.on_message(s.lobby, OWNER, "new A")
+        A = "!room1:test"
+        await b.on_message(A, OWNER, "orphan")
+        old = b.live[A].session
+        await t.until(lambda: old.proc.returncode is not None)
+        gate = asyncio.Event()
+        real = b._abandon_progress
+
+        async def slow(live, mark):
+            await real(live, mark)
+            if live.session is None and not gate.is_set():
+                gate.set()
+                await asyncio.sleep(0.5)  # a new message starts a new session meanwhile
+
+        b._abandon_progress = slow
+        await gate.wait()
+        task = asyncio.create_task(b.on_message(A, OWNER, "numbered"))  # works for 1 s
+        await t.until(lambda: b.live[A].session is not None and b.live[A].session.busy)
+        await asyncio.sleep(0.6)
+        assert b.live[A].typing_task is not None and not b.live[A].typing_task.done()
+        await task
         await b.shutdown()
     run(go())
