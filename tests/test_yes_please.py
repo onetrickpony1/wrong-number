@@ -107,3 +107,18 @@ def test_yes_but_denies_and_says_how_it_was_read(make_bridge):
         await t.wait_for(lambda: any("→ Denied: your reply went to Claude as the reason" in x for _, _, x in t.edits))
         await b.shutdown()
     asyncio.run(go())
+
+
+QUESTIONS = ["yes?", "ok?", "go ahead?", "Yes?!", "yes⁉", "yes⁈", "yes⁇", "yes？", "¿yes", "yes؟", "yes‽", "yes ❓",
+             "yes ❔", "yes please?", "this?", "this please?", "always?", "yes always?", "👍?", "do it?", "yes ⸮"]
+
+
+@pytest.mark.parametrize("text", QUESTIONS)
+def test_a_question_mark_is_never_an_answer_yes(text):
+    assert render.parse_permission_reply(text) == ("no", text)
+    assert render.parse_permission_reply(text, this=True) == ("no", text)
+
+
+@pytest.mark.parametrize("text", ["Yes?", "Yes, go ahead?", "Yes please?", "Yes？", "Yes‽", "Yes ⁉"])
+def test_a_spoken_question_is_never_a_yes(text):
+    assert render.parse_permission_reply(text, spoken=True) == ("no", f"(voice message) {text}")

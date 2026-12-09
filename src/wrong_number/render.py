@@ -603,6 +603,11 @@ def _reply_words(text: str) -> list[str]:
     return words
 
 
+def _asks(text: str) -> bool:
+    """Whether the text has a question mark of any script (?, ？, ¿, ؟, ‽, ⁉, ❓ and the like)."""
+    return any(ch in "?¿؟‽" or "QUESTION" in unicodedata.name(ch, "") for ch in text)
+
+
 def _only(words: list[str], allowed: set[tuple[str, ...]], needed: set[tuple[str, ...]]) -> bool:
     """Whether the words are made up of the allowed phrases alone, with at least one of the needed ones."""
     i, found = 0, False
@@ -621,21 +626,25 @@ def parse_permission_reply(text: str, spoken: bool = False, this: bool = False) 
     """Return ("yes"|"no"|"always"|"this", message). Free text counts as no with a reason.
 
     A yes or "this" may carry words from a closed list ("yes please", "ok go ahead", "this please"); anything
-    else with it ("yes but not that file") is free text. "always" is never widened.
+    else with it ("yes but not that file") is free text, and so is any reply with a question mark ("yes?").
+    "always" is never widened.
     spoken: a transcribed voice message. Only "yes", with nothing but please, thanks, go ahead or do it, or a
     plain "no" counts, so a misheard word (speech models write "Okay." for near silence) is never a yes,
     and "always" can't be said.
     this: the prompt offered "don't ask again for this"; without it, "this" is just a reason for no."""
     clean = text.strip()
+    asking = _asks(clean)  # "yes?" or "go ahead?" is a question back, never an answer yes
     words = _reply_words(clean)
     if spoken:
         word = re.sub(r"[^\w ]", "", clean.casefold()).strip()
-        if _only(words, SPOKEN_FILLER, {("yes",)}):
+        if not asking and _only(words, SPOKEN_FILLER, {("yes",)}):
             return "yes", ""
         if word == "no":
             return "no", ""
         return "no", f"(voice message) {clean}"
     word = clean.casefold().rstrip(".!")
+    if asking:
+        return "no", clean
     if word in ALWAYS:
         return "always", ""
     if this and (word in THIS or _only(words, FILLER | THIS_PHRASES, THIS_PHRASES)):

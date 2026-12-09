@@ -6,7 +6,8 @@
 - **Approve with "yes please".** A permission prompt now takes a yes with a few words around it as a yes: `yes
   please`, `ok go ahead`, `yes, do it`, `Yep 👍`, and `Yes please.` in a voice message. Only a short fixed list of
   words counts (please, thanks, go ahead, do it, go for it, ok, sure, yep and a few more); a reply with anything
-  else, like `yes but not the lockfile`, is still a no with your words as the reason, and the prompt now says so.
+  else, like `yes but not the lockfile`, or a question mark, like `yes?`, is still a no with your words as the
+  reason, and the prompt now says so.
   `this please` works for "don't ask again for this". `always` still has to be written on its own.
 - **"Yes, and don't ask again for this" on permission prompts.** When Claude Code would offer it in a terminal,
   the prompt gets a 🔁 reaction (or reply `this`) and lists exactly what it allows, such as `Bash(git status:*)`.
