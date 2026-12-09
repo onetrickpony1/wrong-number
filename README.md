@@ -25,8 +25,10 @@ Claude:             Fixed: the handler was attached twice. Tests pass. Want me t
   your computer for Claude to open. English voice messages are transcribed on your computer (nothing is sent
   anywhere else), and you see what was heard. Claude sends files back with `wrong-number send`, and images show
   inline.
-- **Permission prompts in the chat.** Tap 👍 or 👎, or reply `yes`, `no` or `always`. Any other reply is a no,
-  and Claude gets your words as the reason. When Claude Code would offer "Yes, and don't ask again" in a
+- **Permission prompts in the chat.** Tap 👍 or 👎, or reply `yes`, `no` or `always`. A yes with only words such
+  as please, thanks, go ahead or do it (`yes please`, `ok go ahead`, `Yep 👍`) is a yes too. Any other reply,
+  like `yes but not the lockfile`, is a no, Claude gets your words as the reason, and the prompt is marked that
+  way. When Claude Code would offer "Yes, and don't ask again" in a
   terminal, the prompt offers it too (🔁 or `this`) and lists exactly what it allows, such as
   `Bash(git status:*)` for as long as the chat runs. Claude's multiple-choice questions arrive as numbered lists
   you can tap, and single-choice ones also as a poll you can vote in. Long edits come with the whole change attached as

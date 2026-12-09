@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from typing import Any
 
 MAX_MESSAGE = 8000  # characters; the transport splits again by encoded size
@@ -461,10 +462,12 @@ def permission_prompt(name: str, tool_input: dict[str, Any], diff: str | None = 
         detail = code_block(reveal(_short(tool_input, 1500, note=True))) if tool_input else ""
     other = _other_fields(name, tool_input)
     if name == "ExitPlanMode":
-        tail = "Tap 👍 or 👎, or reply **yes** or **no**. Anything else is sent to Claude as the reason for no."
+        tail = "Tap 👍 or 👎, or reply **yes** or **no** (**yes please** or **ok go ahead** count as yes). " \
+                "Anything else, like **yes but ...**, is sent to Claude as the reason for no."
     else:
         tail = ("Tap 👍 or 👎, or reply **yes**, **no** or **always** (yes to everything in this chat until it restarts). "
-                "Anything else is sent to Claude as the reason for no.")
+                "**yes please** or **ok go ahead** count as yes. "
+                "Anything else, like **yes but ...**, is sent to Claude as the reason for no.")
         if remember:
             tail = ("🔁 or **this**: yes, and don't ask again for this. That will:\n"
                     + "\n".join(f"- {line}" for line in remember) + "\n\n" + tail)
@@ -475,6 +478,14 @@ YES = {"y", "yes", "ok", "okay", "allow", "sure", "go", "yep", "yeah", "approve"
 NO = {"n", "no", "deny", "nope", "stop", "cancel", "👎"}
 ALWAYS = {"always", "yes always", "allow all", "yes all"}
 THIS = {"this", "yes this", "yes, this", "dont ask again", "don't ask again", "🔁"}
+# A yes (or "this") may come with these words and nothing else: a closed list, so "yes but not X" stays a no with
+# a reason. Phrases are matched as whole words, after punctuation is dropped.
+YES_PHRASES = {("go", "ahead"), ("go", "for", "it"), ("do", "it"), ("yup",), ("✅",), ("👌",),
+               *((w,) for w in YES)}
+FILLER = {("please",), ("pls",), ("thanks",), ("thank", "you"), ("thx",), *YES_PHRASES}
+THIS_PHRASES = {("this",), ("dont", "ask", "again"), ("🔁",)}
+SPOKEN_FILLER = {("yes",), ("please",), ("thanks",), ("thank", "you"), ("go", "ahead"), ("go", "for", "it"),
+                 ("do", "it")}
 
 
 MAX_DIFF_INPUT = 200_000  # characters; bigger edits are shown by size, not diffed
@@ -580,17 +591,46 @@ def reaction_answer(key: str) -> str | None:
     return None
 
 
+def _reply_words(text: str) -> list[str]:
+    """A reply as lower-case words and emoji, with punctuation, apostrophes and emoji variations dropped."""
+    text = re.sub(r"[\ufe0f\U0001F3FB-\U0001F3FF'\u2019]", "", text.casefold())
+    words: list[str] = []
+    for chunk in text.split():
+        for part in re.findall(r"\w+|\W", chunk):
+            if part.isspace() or unicodedata.category(part[0]).startswith("P"):
+                continue
+            words.append(part)
+    return words
+
+
+def _only(words: list[str], allowed: set[tuple[str, ...]], needed: set[tuple[str, ...]]) -> bool:
+    """Whether the words are made up of the allowed phrases alone, with at least one of the needed ones."""
+    i, found = 0, False
+    while i < len(words):
+        for phrase in sorted(allowed, key=len, reverse=True):
+            if tuple(words[i:i + len(phrase)]) == phrase:
+                found = found or phrase in needed
+                i += len(phrase)
+                break
+        else:
+            return False
+    return found
+
+
 def parse_permission_reply(text: str, spoken: bool = False, this: bool = False) -> tuple[str, str]:
     """Return ("yes"|"no"|"always"|"this", message). Free text counts as no with a reason.
 
-    spoken: a transcribed voice message. Only a plain "yes" or "no" counts, so a
-    misheard word (speech models write "Okay." for near silence) is never a yes,
+    A yes or "this" may carry words from a closed list ("yes please", "ok go ahead", "this please"); anything
+    else with it ("yes but not that file") is free text. "always" is never widened.
+    spoken: a transcribed voice message. Only "yes", with nothing but please, thanks, go ahead or do it, or a
+    plain "no" counts, so a misheard word (speech models write "Okay." for near silence) is never a yes,
     and "always" can't be said.
     this: the prompt offered "don't ask again for this"; without it, "this" is just a reason for no."""
     clean = text.strip()
+    words = _reply_words(clean)
     if spoken:
         word = re.sub(r"[^\w ]", "", clean.casefold()).strip()
-        if word == "yes":
+        if _only(words, SPOKEN_FILLER, {("yes",)}):
             return "yes", ""
         if word == "no":
             return "no", ""
@@ -598,9 +638,9 @@ def parse_permission_reply(text: str, spoken: bool = False, this: bool = False) 
     word = clean.casefold().rstrip(".!")
     if word in ALWAYS:
         return "always", ""
-    if this and word in THIS:
+    if this and (word in THIS or _only(words, FILLER | THIS_PHRASES, THIS_PHRASES)):
         return "this", ""
-    if word in YES:
+    if word in YES or _only(words, FILLER, YES_PHRASES):
         return "yes", ""
     if word in NO:
         return "no", ""

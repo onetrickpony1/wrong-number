@@ -2257,6 +2257,8 @@ class Bridge(NotifyControls):
             verdict = "yes"  # approving a plan never turns on yes-to-everything
         marks = {"yes": "→ Allowed", "always": "→ Allowed, and everything else in this chat until it restarts",
                  "this": "→ Allowed, and not asked again for this", "no": "→ Denied"}
+        if verdict == "no" and reason:
+            marks["no"] = "→ Denied: your reply went to Claude as the reason"  # say how a "yes but ..." was read
         self._spawn(self._mark_prompt(live, *live.last_prompt, marks[verdict]))
         if verdict == "always":
             live.always = True

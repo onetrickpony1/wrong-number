@@ -224,8 +224,9 @@ Which message answers a question:
 - Only messages that arrive after the question appeared. A "yes" you wrote to something else, still waiting
   behind a download or a transcription, goes to Claude as a message instead.
 - A reply (your app's Reply) counts only when it is on the question itself.
-- A voice message answers a permission question only when it is a plain "yes" or "no". Anything else, like a
-  misheard "Okay.", is a no with the words as the reason, and "always" can't be said.
+- A voice message answers a permission question only when it is "yes" (alone or with please, thanks, go ahead or
+  do it, so "Yes please." works) or a plain "no". Anything else, like a misheard "Okay.", is a no with the words as
+  the reason, and "always" can't be said.
 - `wrong-number notify` messages are marked as coming from a program on your computer, so one can't pass for a
   question.
 - Lines typed in `wrong-number open` never answer a question (see Terminal and phone).
@@ -233,6 +234,13 @@ Which message answers a question:
 wrong-number starts Claude with `--permission-prompt-tool stdio`, so anything Claude Code would ask about in a
 terminal comes to wrong-number as a `can_use_tool` request. wrong-number sends the question to the chat and waits for
 your reply. Your permission rules in Claude Code's settings still decide what needs asking in the first place.
+
+How a typed reply is read (`render.parse_permission_reply`): `yes`, `y`, `ok`, `okay`, `sure`, `yep`, `yeah`,
+`yup`, `allow`, `approve`, `go ahead`, `go for it`, `do it`, 👍, ✅ or 👌 is a yes, also with more of these and
+please, pls, thanks, thank you or thx around them, ignoring case, spaces and punctuation. This is a closed list:
+one word outside it (`yes but not the lockfile`, `yes, and also run lint`) makes the whole reply a no, Claude gets
+it as the reason, and the prompt is marked "Denied: your reply went to Claude as the reason". `this` takes the
+same words (`this please`). `always` is never widened: only `always`, `yes always`, `allow all` and `yes all`.
 
 `always` answers yes to every later request in that chat until it is restarted or goes to sleep. It never
 approves a plan (ExitPlanMode): that is always asked, and `always` given to a plan counts as a plain yes.
