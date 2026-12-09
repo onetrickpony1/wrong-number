@@ -5,8 +5,8 @@
 ### Features
 - **Unused chats close by themselves.** A chat nobody wrote in, and Claude didn't work in, for 3 days closes and
   leaves your chat list like one you closed (`close_idle_days`, `0` turns it off). Its session stays on disk, so
-  `find` brings it back. A chat that is working, waiting for your answer or running background subagents is never
-  closed. Chats from before this version go by their session file's age. The lobby lists what closed.
+  `resume SESSION-ID` in the lobby opens it again (the closing note and the lobby list give the ID). A chat that
+  is working, waiting for your answer or running background subagents is never closed. Chats from before this version go by their session file's age. The lobby lists what closed.
 - **Finished subagent chats close by themselves** an hour after their subagent finished and its report was posted
   (`close_done_subagents_minutes`). The report stays in the main chat.
 - **`close idle` in the lobby** closes, at once, every chat unused for an hour, every finished subagent chat and

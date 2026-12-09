@@ -189,3 +189,148 @@ def test_putting_a_quiet_session_to_sleep_keeps_when_claude_last_worked(make_bri
         assert not s.chats[room].closed
 
     asyncio.run(go())
+
+
+# regressions found by review
+
+SID = "33333333-3333-3333-3333-333333333333"
+
+
+class QuietSession:
+    """A running session that last worked a minute ago."""
+    running = True
+    busy = False
+    session_id = ""
+
+    def __init__(self):
+        self.last_active = time.monotonic() - 60
+
+    async def stop(self):
+        self.running = False
+
+
+def test_a_resumed_old_session_is_not_closed_again_on_the_next_tick(make_bridge, tmp_path, monkeypatch):
+    async def go():
+        monkeypatch.setenv("HOME", str(tmp_path))
+        f = tmp_path / ".claude" / "projects" / ("-" + str(tmp_path).replace("/", "-")[1:]) / f"{SID}.jsonl"
+        f.parent.mkdir(parents=True)
+        f.write_text('{"cwd": "%s"}\n' % tmp_path)
+        stamp = time.time() - 4 * DAY
+        os.utime(f, (stamp, stamp))
+        b, t, s = make_bridge()
+        await b.on_message(LOBBY, OWNER, f"resume {SID} back in {tmp_path}")
+        chat = s.find("back")
+        assert chat is not None and chat.last_used > time.time() - 60
+        await b.close_stale()
+        assert not chat.closed
+
+    asyncio.run(go())
+
+
+def test_a_session_stopped_any_way_keeps_claudes_recent_work(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        b.cfg.max_running = 1
+        room = await b._new_chat("worker", None)
+        s.chats[room].last_used = time.time() - 5 * DAY
+        live = b._live(s.chats[room])
+        live.session = QuietSession()
+        other = await b._new_chat("other", None)
+        await b._make_room_for_one(b._live(s.chats[other]))  # asleep for lack of room
+        assert live.session is None
+        await b.close_stale()
+        assert not s.chats[room].closed
+        assert time.time() - s.chats[room].last_used < 120
+
+    asyncio.run(go())
+
+
+def test_a_restart_keeps_claudes_recent_work(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        room = await b._new_chat("worker", None)
+        s.chats[room].last_used = time.time() - 5 * DAY
+        b._live(s.chats[room]).session = QuietSession()
+        await b.shutdown()
+        s.save()
+        b2, t2, s2 = make_bridge()  # reloads state.json
+        await b2.close_stale()
+        assert not s2.chats[room].closed
+
+    asyncio.run(go())
+
+
+def test_a_message_during_a_close_sweep_saves_its_chat(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        a = await b._new_chat("a", None)
+        c = await b._new_chat("c", None)
+        for r in (a, c):
+            s.chats[r].last_used = time.time() - 4 * DAY
+        gate = asyncio.Event()
+        orig = t.send
+
+        async def slow_send(room_id, text, **kw):
+            if room_id == a and "Chat closed" in text:
+                await gate.wait()  # the server is slow for a moment
+            return await orig(room_id, text, **kw)
+
+        t.send = slow_send
+        sweep = asyncio.create_task(b.close_stale())
+        await asyncio.sleep(0.05)
+        await b.on_message(c, OWNER, "!status")  # you write in c now
+        gate.set()
+        await sweep
+        assert s.chats[a].closed and not s.chats[c].closed
+
+    asyncio.run(go())
+
+
+def test_the_closing_notes_tell_how_to_bring_a_chat_back(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        room = await b._new_chat("old", None, session_id=SID)
+        s.chats[room].last_used = time.time() - 4 * DAY
+        await b.close_stale()
+        assert any(f"resume {SID}" in x for x in t.texts(room))
+        lobby = " ".join(t.texts(LOBBY))
+        assert SID in lobby and "`resume SESSION-ID` opens one again" in lobby
+        assert "`find` brings" not in lobby
+
+    asyncio.run(go())
+
+
+def test_a_file_in_transit_counts_as_using_the_chat(make_bridge, tmp_path):
+    async def go():
+        b, t, s = make_bridge()
+        room = await b._new_chat("pics", None)
+        s.chats[room].last_used = time.time() - 4 * DAY
+        gate = asyncio.Event()
+        f = tmp_path / "p.txt"
+        f.write_text("hi")
+
+        async def download(name):
+            await gate.wait()
+            return str(f)
+
+        task = asyncio.create_task(b.on_media(room, OWNER, "file", download, "p.txt", "text/plain"))
+        await asyncio.sleep(0.05)
+        assert time.time() - s.chats[room].last_used < 60
+        await b.close_stale()
+        assert not s.chats[room].closed
+        gate.set()
+        await task
+
+    asyncio.run(go())
+
+
+def test_a_taken_mirror_chat_counts_as_just_used(make_bridge, tmp_path):
+    async def go():
+        b, t, s = make_bridge()
+        b.mirrors = Mirrors(b, ["claude"], projects=tmp_path)
+        m = Mirror(session_id=SID, room_id="!m:test", name="m", cwd=str(tmp_path), ended_at=time.time() - 5 * DAY)
+        s.mirrors[SID] = m
+        await b.mirrors.take(m)
+        assert s.chats["!m:test"].last_used > time.time() - 60
+
+    asyncio.run(go())

@@ -513,6 +513,9 @@ class Bridge(NotifyControls):
         if sub is not None:
             await self.t.send(room_id, self.subchats.view_only_note(sub), notice=True)
             return
+        pending = self.state.chats.get(room_id)
+        if pending is not None and not pending.closed:
+            self._touch(pending)  # a file in transit counts as use, so the chat isn't closed under it
         async with self._inbox.setdefault(room_id, asyncio.Lock()):
             chat = self.state.chats.get(room_id)
             if chat is None or chat.closed:
@@ -805,7 +808,8 @@ class Bridge(NotifyControls):
                 self._save()
             return True
         name = self._unique_name(room_name or self._next_name(), room_id)
-        self.state.chats[room_id] = Chat(room_id=room_id, name=name, cwd=self.cfg.cwd, invited=True)
+        self.state.chats[room_id] = Chat(room_id=room_id, name=name, cwd=self.cfg.cwd, invited=True,
+                                          last_used=time.time())
         self._save()
         return True
 
@@ -1057,7 +1061,6 @@ class Bridge(NotifyControls):
             if (s and s.running and not s.busy and not live.waiting and not live.activity.background_running()
                     and now - s.last_active > limit):
                 log.info("stopping idle chat %s", live.chat.name)
-                live.chat.last_used = max(live.chat.last_used, time.time() - (now - s.last_active))  # Claude's last work
                 await self._stop_session(live)
 
     def _touch(self, chat: Chat) -> None:
@@ -1096,12 +1099,16 @@ class Bridge(NotifyControls):
 
     async def close_idle(self, seconds: float, why: str) -> list[str]:
         """Close every open chat (not the lobby) unused for at least `seconds`. Returns their names."""
-        now = time.time()
-        stale = [c for c in self.state.chats.values()
-                 if not c.closed and not self._in_use(c) and now - self._last_used(c) >= seconds]
-        for chat in stale:
-            await self._close(chat, leave=True, tell_lobby=False, archive=True, why=why)
-        return [c.name for c in stale]
+        def stale(c: Chat) -> bool:
+            return not c.closed and not self._in_use(c) and time.time() - self._last_used(c) >= seconds
+
+        closed: list[Chat] = []
+        for chat in [c for c in self.state.chats.values() if stale(c)]:
+            # Closing others took awaits: you may have written here meanwhile, so look again right before.
+            if stale(chat):
+                await self._close(chat, leave=True, tell_lobby=False, archive=True, why=why)
+                closed.append(chat)
+        return [c.name for c in closed]
 
     async def close_stale(self) -> None:
         """The minute check: chats unused for close_idle_days, finished subagent chats after
@@ -1110,9 +1117,11 @@ class Bridge(NotifyControls):
         if days and days > 0:
             names = await self.close_idle(days * 86400, f"Nobody used this chat for {_days(days)}. ")
             if names and self.state.lobby:
+                ids = {c.name: c.session_id for c in self.state.chats.values()}
+                shown = ", ".join(f"**{n}**" + (f" (`{ids[n]}`)" if ids.get(n) else "") for n in names)
                 await self.t.send(self.state.lobby, f"Closed {len(names)} chat{'s' if len(names) != 1 else ''} "
-                                  f"unused for {_days(days)}: " + ", ".join(f"**{n}**" for n in names)
-                                  + ". `find` brings one back.", notice=True, quiet=True)
+                                  f"unused for {_days(days)}: {shown}. `resume SESSION-ID` opens one again.",
+                                  notice=True, quiet=True)
         self.subchats.close_done(self.cfg.close_done_subagents_minutes)
 
     async def shutdown(self) -> None:
@@ -1205,7 +1214,8 @@ class Bridge(NotifyControls):
         except Exception as exc:
             log.exception("creating a room failed")
             return await fail(f"I couldn't open the chat: {exc}")
-        self.state.chats[room] = Chat(room_id=room, name=name, cwd=folder, session_id=session_id)
+        self.state.chats[room] = Chat(room_id=room, name=name, cwd=folder, session_id=session_id,
+                                         last_used=time.time())
         self._save()
         await self.dress(room, name, self.state.chats[room])
         await self._greet(room)
@@ -1987,6 +1997,11 @@ class Bridge(NotifyControls):
         # With everything=True (closing, shutting down) that fresh one is stopped too.
         was_busy = bool(live.session and live.session.busy)
         session, live.session = live.session, None
+        if session is not None:  # Claude's last work counts as use, whichever way the session ends
+            worked = time.time() - (time.monotonic() - session.last_active)
+            if worked > live.chat.last_used:
+                live.chat.last_used = worked
+                self._save()
         live.always = False
         live.polls.clear()
         live.stopped_at = time.monotonic()
@@ -2024,8 +2039,9 @@ class Bridge(NotifyControls):
         if leave:
             try:
                 note = f" {self._closing_note(chat.invited)}" if archive else ""
-                await self.t.send(chat.room_id, f"{why}Chat closed. The session is saved, so `claude --resume` can open "
-                                  f"it in a terminal, or `find` in the lobby.{note}", notice=True)
+                again = (f"`resume {chat.session_id}` in the lobby opens it again here, or `claude --resume` in a terminal."
+                         if chat.session_id else "`claude --resume` can open it in a terminal.")
+                await self.t.send(chat.room_id, f"{why}Chat closed. The session is saved: {again}{note}", notice=True)
                 if archive:
                     await self.archive_room(chat.room_id)
                 else:

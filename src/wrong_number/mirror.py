@@ -466,7 +466,8 @@ class Mirrors:
             await self._say(mirror, f"The session's folder `{mirror.cwd}` is gone, so this can't carry it on.")
             return
         chat = Chat(room_id=mirror.room_id, name=self.bridge._unique_name(mirror.name, mirror.room_id),
-                    cwd=cwd, session_id=mirror.session_id, fork=still_running, picture=mirror.picture)
+                    cwd=cwd, session_id=mirror.session_id, fork=still_running, picture=mirror.picture,
+                    last_used=time.time())
         if still_running:
             mirror.taken = True  # remembered, so the original isn't given a new mirror chat
         else:
