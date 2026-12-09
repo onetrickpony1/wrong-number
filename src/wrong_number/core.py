@@ -1147,6 +1147,9 @@ class Bridge(NotifyControls):
             return
         if cmd == "new":
             name, cwd = _split_in(args)
+            name = await self._lobby_name(name)
+            if name is None:
+                return
             await self._new_chat(name or self._next_name(), cwd)
         elif cmd == "resume" and args:
             sid = args[0]
@@ -1160,7 +1163,19 @@ class Bridge(NotifyControls):
             if not cwd:
                 await self.t.send(self.state.lobby, f"I can't find session `{sid}` on this computer. Add `in FOLDER` if it ran somewhere I don't know.", notice=True)
                 return
-            await self._new_chat(name or f"Resumed {sid[:8]}", cwd, session_id=sid)
+            name = await self._lobby_name(name)
+            if name is None:
+                return
+            open_chat = next((c for c in self.state.open_chats() if c.session_id == sid), None)
+            if open_chat is not None:
+                await self.t.send(self.state.lobby, f"Session `{sid}` is already open in **{open_chat.name}**. "
+                                  "Use that chat.", notice=True)
+                return
+            running = self.mirrors is not None and await self.mirrors.is_running(sid)
+            if running:
+                await self.t.send(self.state.lobby, f"Session `{sid}` is still running on the computer, so the "
+                                  "new chat carries on as a copy (the two continue separately).", notice=True)
+            await self._new_chat(name or f"Resumed {sid[:8]}", cwd, session_id=sid, fork=running)
         elif cmd == "usage":
             await self.t.send(self.state.lobby, self.usage_text(), notice=True)
         elif cmd in ("list", "ls", "chats"):
@@ -1194,8 +1209,16 @@ class Bridge(NotifyControls):
         else:
             await self.t.send(self.state.lobby, LOBBY_HELP, notice=True)
 
+    async def _lobby_name(self, name: str) -> str | None:
+        """A chat name typed in the lobby, cleaned like every other name. None (after saying why): not allowed."""
+        name = re.sub(r"[\x00-\x1f\x7f]", " ", name).strip()
+        if name.startswith("-"):
+            await self.t.send(self.state.lobby, "A chat name can't start with a dash. Pick another name.", notice=True)
+            return None
+        return name[:100].strip()
+
     async def _new_chat(self, name: str, cwd: str | None, session_id: str = "", *, raise_errors: bool = False,
-                        where: str = "") -> str:
+                        where: str = "", fork: bool = False) -> str:
         """Open a chat. Returns its room ID ("" when it couldn't be opened)."""
         folder = os.path.expanduser(cwd) if cwd else self.cfg.cwd
 
@@ -1215,7 +1238,7 @@ class Bridge(NotifyControls):
             log.exception("creating a room failed")
             return await fail(f"I couldn't open the chat: {exc}")
         self.state.chats[room] = Chat(room_id=room, name=name, cwd=folder, session_id=session_id,
-                                         last_used=time.time())
+                                         fork=fork, last_used=time.time())
         self._save()
         await self.dress(room, name, self.state.chats[room])
         await self._greet(room)

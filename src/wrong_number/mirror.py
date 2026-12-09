@@ -181,6 +181,7 @@ class Mirrors:
         if sessions is None:
             return
         ours, our_pids = self._ours()
+        listed = {s["sessionId"] for s in sessions}  # everything Claude lists, ours or not
         running = {}
         now = time.time()
         changed = False
@@ -219,11 +220,14 @@ class Mirrors:
             changed = changed or mirror.offset != before  # saved, so nothing is posted twice after a restart
             changed = await self._check_waiting(mirror, s) or changed
         for sid, mirror in list(self.state.mirrors.items()):
-            if sid in running:
-                continue
             if mirror.taken:
-                self.state.mirrors.pop(sid, None)  # the original has stopped: nothing left to skip
-                changed = True
+                if sid not in listed:
+                    self.state.mirrors.pop(sid, None)  # the original has stopped: nothing left to skip
+                    changed = True
+                continue
+            if sid in running or sid in listed:
+                # Listed but not in running: a chat of ours holds this ID until its copy gets its own (a fork
+                # or a resume of a live session), so it hasn't stopped.
                 continue
             if not mirror.ended_at:
                 await self._follow(mirror)
@@ -456,6 +460,14 @@ class Mirrors:
         self.bridge._save()
         return True
 
+    async def is_running(self, sid: str) -> bool:
+        """Is this session running on the computer right now (as far as `claude agents` or a mirror says)?"""
+        sessions = await self.list_sessions()
+        if sessions is not None:
+            return any(s["sessionId"] == sid for s in sessions)
+        m = self.state.mirrors.get(sid)
+        return m is not None and not m.ended_at
+
     async def take(self, mirror: Mirror) -> None:
         import os
 
@@ -465,6 +477,7 @@ class Mirrors:
         if not cwd:
             await self._say(mirror, f"The session's folder `{mirror.cwd}` is gone, so this can't carry it on.")
             return
+        await self._end_wait(mirror)  # the alert would stay open in what is now a normal chat
         chat = Chat(room_id=mirror.room_id, name=self.bridge._unique_name(mirror.name, mirror.room_id),
                     cwd=cwd, session_id=mirror.session_id, fork=still_running, picture=mirror.picture,
                     last_used=time.time())

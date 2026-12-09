@@ -14,6 +14,13 @@
   every mirror chat whose session stopped.
 
 ### Fixes
+- `!take` on a session that still runs on the computer no longer opens a second mirror chat for the original once
+  your first message starts the copy. It also closes the "Waiting for you on the computer" alert in the new chat.
+- `resume SESSION-ID` in the lobby of a session that still runs on the computer now opens a copy, like `!take`,
+  instead of two programs writing one session. Its mirror no longer says the session stopped. A second chat on a
+  session that already has an open chat is refused, and the lobby names that chat.
+- Chat names typed after `new` or `resume` in the lobby are cleaned like other names (control characters out,
+  100 characters at most), and a name starting with a dash is refused.
 - A mirror chat closed a day after its session stopped now leaves your chat list too. Before, the bot left it
   without the closed mark, so the auto-join helper never took you out and the dead chat stayed listed.
 
