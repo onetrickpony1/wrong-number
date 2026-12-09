@@ -258,16 +258,32 @@ def _other_fields(name: str, tool_input: dict[str, Any]) -> str:
 NEVER_REMEMBERED = {"ExitPlanMode", "AskUserQuestion"}  # always asked: no "don't ask again" for these
 SHELLS = {"Bash", "PowerShell"}
 MAX_RULE = 300  # characters; a longer rule couldn't be shown in full, so it isn't offered
-# A "PREFIX:*" rule starting with one of these runs anything, so it is never offered
+# A "PREFIX:*" rule starting with one of these runs anything (or deletes anything), so it is never offered
 LAUNCHERS = {"sh", "bash", "zsh", "fish", "dash", "ksh", "csh", "tcsh", "env", "sudo", "doas", "su", "node",
              "perl", "ruby", "xargs", "eval", "exec", "nohup", "timeout", "powershell", "pwsh", "cmd", "iex",
-             "invoke-expression", "command", "builtin", "nice", "setsid", "time", "watch", "source", "."}
+             "invoke-expression", "command", "builtin", "nice", "setsid", "time", "watch", "source", ".",
+             "uvx", "npx", "bunx", "pipx", "busybox", "awk", "gawk", "mawk", "nawk", "find", "ssh", "&",
+             "start-process", "invoke-command", "invoke-item", "rm", "docker", "podman"}
+# Tools that are fine on their own but run any program with these subcommands: "uv run X" is judged by X
+RUNNERS = {("uv", "run"), ("pnpm", "dlx"), ("pnpm", "exec"), ("bun", "x"), ("npm", "exec"), ("yarn", "dlx")}
 GLOB = re.compile(r"[*?\[{]")
 
 
 def _launcher(word: str) -> bool:
     word = word.rsplit("/", 1)[-1].rsplit("\\", 1)[-1].casefold().removesuffix(".exe")
     return word in LAUNCHERS or word.startswith("python")
+
+
+def _plain_prefix(prefix: str) -> bool:
+    """A prefix that starts with a plain command: no quotes, variables or VAR=value in front, not a launcher."""
+    if not prefix or GLOB.search(prefix) or re.search(r"['\"`$\\]", prefix):
+        return False
+    words = prefix.split()
+    if re.match(r"^\w+=", words[0]) or _launcher(words[0]):
+        return False
+    if len(words) >= 2 and (words[0].casefold(), words[1].casefold()) in RUNNERS:
+        return _plain_prefix(" ".join(words[2:]))  # empty: runs anything
+    return True
 
 
 def _shell_rule_ok(content: str, command: str) -> bool:
@@ -287,27 +303,64 @@ def _shell_rule_ok(content: str, command: str) -> bool:
             break
     else:
         return False
-    if not prefix or GLOB.search(prefix) or _launcher(prefix.split()[0]):
+    if not _plain_prefix(prefix):
         return False
     return any(p == prefix or p.startswith(prefix + " ") for p in parts)
 
 
-def _too_wide(path: str) -> bool:
-    """A folder (or the fixed part of a path rule) that is /, your home, above it, or has .. in it."""
-    import os
-    from pathlib import Path
-
-    if ".." in path.replace("\\", "/").split("/"):
+def _web_rule_ok(content: str) -> bool:
+    """A WebFetch/WebSearch rule: no wildcard, except a leading "*." on a real domain (two labels or more)."""
+    if not GLOB.search(content):
         return True
-    base = GLOB.split(path, 1)[0]
-    if base.startswith("//"):
-        base = base[1:]  # Claude Code's rule syntax for an absolute path
-    base = os.path.expanduser(base) if base.startswith("~") else base
-    if not os.path.isabs(base):
+    domain = content.removeprefix("domain:")
+    if domain == content or not domain.startswith("*."):
+        return False
+    labels = domain[2:].split(".")
+    return not GLOB.search(domain[2:]) and len(labels) >= 2 and all(labels)
+
+
+def _too_wide(path: str, home: str | None = None, windows: bool | None = None) -> bool:
+    """A folder or path rule that reaches /, a drive, your home or above, or has .. in it. A wildcard counts
+    from the last whole folder before it: it is offered only below your home or outside it (//etc/**).
+
+    Claude Code writes Windows paths as /c/Users/me, so on Windows those (and C:\\...) are read as drive paths.
+    home and windows are for tests."""
+    import os
+    from pathlib import Path, PurePosixPath, PureWindowsPath
+
+    native = windows is None and home is None
+    windows = os.name == "nt" if windows is None else windows
+    home = str(Path.home()) if home is None else home
+    text = path.replace("\\", "/") if windows else path
+    if ".." in text.split("/"):
+        return True
+    if text.startswith("//"):
+        text = text[1:]  # Claude Code's rule syntax for an absolute path
+    if text == "~" or text.startswith("~/"):
+        text = home.replace("\\", "/") + text[1:]
+    elif text.startswith("~"):
+        return True  # another account's home, ~user
+    kind = PureWindowsPath if windows else PurePosixPath
+    if windows:
+        drive = re.match(r"^/([A-Za-z])(?=/|$)", text)
+        if drive:
+            text = f"{drive.group(1)}:" + (text[2:] or "/")
+        elif text.startswith("/"):
+            text = PureWindowsPath(home).drive + text  # rooted on the current drive
+    parts = text.split("/")
+    cut = next((i for i, p in enumerate(parts) if GLOB.search(p)), len(parts))
+    base = "/".join(parts[:cut])
+    if windows and re.fullmatch(r"[A-Za-z]:", base):
+        base += "/"
+    if not kind(base or ".").is_absolute():
         return not base.strip("/.")  # "**", "./**": the whole project and more; other relative rules are fine
-    homes = {Path.home(), Path(os.path.realpath(Path.home()))}
-    for p in {Path(os.path.normpath(base)), Path(os.path.realpath(base))}:
-        if any(p == h or p in h.parents for h in homes) or p == Path(p.anchor):
+    homes = {kind(home)}
+    bases = {kind(os.path.normpath(base) if not windows else base)}
+    if native:
+        homes.add(kind(os.path.realpath(home)))
+        bases.add(kind(os.path.realpath(base)))
+    for p in bases:
+        if any(p == h or p in h.parents for h in homes) or p == kind(p.anchor):
             return True
     return False
 
@@ -344,7 +397,11 @@ def safe_suggestions(tool: str, suggestions: Any, tool_input: dict[str, Any] | N
                 if name in SHELLS:
                     if name != tool or not _shell_rule_ok(content, command):
                         continue
-                elif (content.lstrip().startswith(("/", "~", ".", "*")) or "/" in content) and _too_wide(content.strip()):
+                elif name in ("WebFetch", "WebSearch"):
+                    if not _web_rule_ok(content.strip()):
+                        continue
+                elif (content.lstrip().startswith(("/", "~", ".", "*")) or re.search(r"[/\\]", content)
+                      or re.match(r"^[A-Za-z]:", content)) and _too_wide(content.strip()):
                     continue
                 rules.append({"toolName": name, "ruleContent": content})
             if rules and len(rules) == len(s["rules"]):  # all or nothing, so no rule changes meaning

@@ -216,16 +216,24 @@ itself stops asking. Only these are offered (`render.safe_suggestions`), rebuilt
   while this chat's claude runs and no settings file is ever written from the phone. A suggestion naming
   `userSettings` or `projectSettings` is narrowed the same way. A Bash or PowerShell rule must be the command
   asked about (or one part of it, between `&&`, `;` or `|`), or `PREFIX:*` / `PREFIX *` where the command starts
-  with PREFIX and PREFIX is a plain command: not a shell or launcher that runs anything else (`sh`, `bash`,
-  `env`, `sudo`, `python...`, `node`, `xargs`, `eval`, `timeout`, `pwsh` and the like), and with no other
-  wildcard. A rule that names a path (such as `Read(//etc/**)`) is dropped when it covers `/`, your home folder
-  or anything above it, or has `..` in it.
+  with PREFIX and PREFIX is a plain command. The list of refused prefixes is best effort, not complete: shells
+  and launchers that run anything else (`sh`, `bash`, `env`, `sudo`, `python...`, `node`, `xargs`, `eval`,
+  `timeout`, `pwsh`, `npx`, `uvx`, `bunx`, `busybox`, `awk`, `find`, `ssh`, `docker`, `podman`, PowerShell `&`
+  and `Start-Process`), runner subcommands with nothing after them (`uv run`, `pnpm dlx`, `npm exec`; `uv run
+  pytest:*` is fine), `rm` (an exact `rm` command may still be offered), and any prefix with quotes, `$`, a
+  backslash or a `VAR=value` in front. No other wildcard is allowed. A rule that names a path (such as
+  `Read(//etc/**)`) is dropped when it covers `/`, a drive, your home folder or anything above it, or has `..` in
+  it. A wildcard counts from the last whole folder before it, so `//home/me/proj/**` is offered but `//h*/**` is
+  not. On Windows, Claude Code's `/c/Users/me` form and `C:\Users\me` are both read as drive paths for this check.
+  `WebFetch` and `WebSearch` rules may not hold a wildcard, except `domain:*.example.com` (a leading `*.` on a
+  domain with two labels or more).
 - `setMode` to `acceptEdits`, and nothing else: never `bypassPermissions`, `plan`, or any other mode. In Claude
   Code this also lets file commands (rm, mv, mkdir, touch and the like) in the chat's folders run without asking.
   The CLI then reports the new mode, which the chat keeps across restarts and sleeps as if you had typed
   `!mode acceptEdits`, until `!mode default`.
-- extra working folders (`addDirectories`), for the session, except `/`, your home folder, anything above it, or
-  a path with `..`. When such a folder is dropped, an `acceptEdits` suggested with it is dropped too.
+- extra working folders (`addDirectories`), for the session, except `/`, a drive, your home folder, anything above
+  it, a wildcard at or above your home, or a path with `..`. When such a folder is dropped, an `acceptEdits`
+  suggested with it is dropped too.
 
 Everything else is dropped: deny or ask rules, replacing or removing rules or folders, a rule with no content
 (every use of a tool, such as all of `Write`), labels the CLI sometimes sends in place of a rule (like

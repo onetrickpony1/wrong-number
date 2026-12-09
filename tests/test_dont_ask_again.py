@@ -229,3 +229,43 @@ def test_home_wide_and_root_paths_are_dropped():
 def test_accept_edits_text_says_what_it_grants():
     line = render.describe_suggestions([{"type": "setMode", "mode": "acceptEdits", "destination": "session"}])[0]
     assert "rm, mv, mkdir" in line and "after restarts" in line and "`!mode default`" in line
+
+
+def test_windows_paths_are_checked_as_drive_paths():
+    home = r"C:\Users\alice"
+    for wide in ("//c/Users/alice/**", "/c/Users/alice", "/C/users/ALICE/", r"C:\Users\alice\**", "C:/Users/**",
+                 "//c/**", "/c", "c:", "D:/", r"\Users\alice\**", "~/**", "/c/Users/alice/../bob/**"):
+        assert render._too_wide(wide, home=home, windows=True), wide
+    for narrow in ("//c/Users/alice/proj/**", r"C:\Users\alice\proj\src", "//d/data/**", "src/**"):
+        assert not render._too_wide(narrow, home=home, windows=True), narrow
+
+
+def test_wildcards_only_below_a_concrete_folder():
+    home = "/home/alice"
+    for wide in ("//h*/**", "//home/ali?e/**", "//home/[a]lice/**", "/home/*/x", "//*/etc"):
+        assert render._too_wide(wide, home=home, windows=False), wide
+    for narrow in ("//home/alice/proj/**", "//home/alice/proj/*.py", "//etc/**", "//etc/host?"):
+        assert not render._too_wide(narrow, home=home, windows=False), narrow
+
+
+def test_more_launchers_quotes_and_assignments_are_refused():
+    for prefix in ("uv run", "uvx", "npx", "pnpm dlx", "bunx", "busybox", "awk", "find", "ssh",
+                   "docker run", "docker exec", "podman run", "podman exec", "&", "Start-Process", "rm",
+                   "uv run bash", "'bash'", '"sh"', "FOO=1 sh", "FOO=1 make", "$X", "`x`"):
+        command = {"command": f"{prefix} something"}
+        assert kept_rules("Bash", command, rule("Bash", f"{prefix}:*")) == [], prefix
+        assert kept_rules("PowerShell", command, rule("PowerShell", f"{prefix}:*")) == [], prefix
+    # exact rm commands and normal tools stay
+    assert kept_rules("Bash", {"command": "rm build/out.txt"}, rule("Bash", "rm build/out.txt")) == ["rm build/out.txt"]
+    for prefix in ("uv run pytest", "npm test", "npm run", "pytest", "make test", "cargo build"):
+        assert kept_rules("Bash", {"command": f"{prefix} -q"}, rule("Bash", f"{prefix}:*")) == [f"{prefix}:*"], prefix
+
+
+def test_web_rules_without_wide_wildcards():
+    ok = ("domain:example.com", "domain:*.example.com", "domain:docs.python.org")
+    for content in ok:
+        assert kept_rules("WebFetch", {}, rule("WebFetch", content)) == [content], content
+    for content in ("domain:*", "domain:*.com", "domain:*.", "domain:ex*mple.com", "domain:*.*.com", "*",
+                    "domain:example.*", "domain:*..com"):
+        assert kept_rules("WebFetch", {}, rule("WebFetch", content)) == [], content
+        assert kept_rules("WebSearch", {}, rule("WebSearch", content)) == [], content
