@@ -343,6 +343,8 @@ class State:
     def _entries(self, kind: str, items: dict[str, Any]) -> list[dict[str, Any]]:
         """Saved form of chats, mirrors or subagent chats: unknown keys first, so the known fields win."""
         kept = self._entry_extra[kind]
+        for gone in [key for key in kept if key not in items]:
+            del kept[gone]  # a removed entry's unknown keys don't move to a new entry with the same ID
         return [{**kept.get(key, {}), **vars(item)} for key, item in items.items()]
 
     def dismiss(self, session_id: str, now: float | None = None) -> None:

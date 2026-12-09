@@ -76,12 +76,20 @@ def split_message(text: str, limit: int = MAX_MESSAGE) -> list[str]:
             cut = rest.rfind("\n", 0, limit)
         if cut < limit // 2:
             cut = limit
+        before = len(rest)
         chunk, rest = rest[:cut], rest[cut:].lstrip("\n")
         open_ = open_fence_at_end(chunk)
         if open_:  # close an open fence and reopen it, language tag and all, in the next part
             char, size, opener = open_
             chunk += "\n" + char * size
-            rest = opener.strip() + "\n" + rest
+            # Reopen with the language tag when it is short; a long or cut opening line is never repeated
+            tag = opener.strip()[size:]
+            keep = len(tag) <= 30 and " " not in tag
+            rest = (char * size + (tag if keep else "")) + "\n" + rest
+        if len(rest) >= before:  # no progress (limits too small for the fence lines): stop splitting
+            parts.append(chunk)
+            parts.append(rest)
+            return parts
         parts.append(chunk)
     if rest:
         parts.append(rest)
@@ -425,7 +433,7 @@ def fix_lists(text: str) -> str:
     spaces are indented by 4 per level."""
     out: list[str] = []
     fence: tuple[str, int] | None = None
-    levels: list[int] = []  # the indents of the open list levels
+    levels: list[tuple[int, int]] = []  # per open list level: its marker's indent and where its text starts
     prev_kind = ""  # "item" or "text" for the last line, "" after a blank line
     prev_marker: dict[int, bool] = {}  # indent level -> whether the last item there was numbered
     for line in text.split("\n"):
@@ -448,16 +456,18 @@ def fix_lists(text: str) -> str:
         m = None if _RULE.match(line) else _LIST_ITEM.match(line)
         indent = len(line[: len(m.group(1))].expandtabs(4)) if m else 0
         if m and (levels or indent < 4):
-            while levels and indent < levels[-1]:
+            was_open = bool(levels)
+            while levels and indent < levels[-1][0]:
                 levels.pop()
-            if not levels or indent > levels[-1]:
-                levels.append(indent)
+            if not levels or indent > levels[-1][0]:
+                levels.append((indent, indent + len(m.group(2)) + 1))
             depth = len(levels) - 1
             numbered = m.group(2)[0].isdigit()
             for deeper in [d for d in prev_marker if d > depth]:
                 del prev_marker[deeper]
-            if prev_kind == "text" and not levels[:-1]:
-                out.append("")  # a list right after a text line
+            # a list right after a text line (a numbered one only when it starts at 1, as CommonMark has it)
+            if prev_kind == "text" and not was_open and (not numbered or int(m.group(2)[:-1]) == 1):
+                out.append("")
             elif prev_kind == "item" and prev_marker.get(depth) not in (None, numbered):
                 out.append("")  # the other kind of list right after a list
             prev_marker[depth] = numbered
@@ -465,8 +475,16 @@ def fix_lists(text: str) -> str:
             prev_kind = "item"
             continue
         if line[0] not in " \t":
-            levels.clear()
-            prev_marker.clear()
+            if prev_kind == "":  # after a blank line, plain text ends the list; right after an item it continues it
+                levels.clear()
+                prev_marker.clear()
+        elif levels:
+            # a paragraph or code inside an item moves with the item's new indent
+            ind = len(line[: len(line) - len(line.lstrip(" \t"))].expandtabs(4))
+            owners = [d for d, (start, _col) in enumerate(levels) if start < ind]
+            if owners:
+                d = owners[-1]
+                line = " " * (4 * (d + 1) + max(0, ind - levels[d][1])) + line.lstrip(" \t")
         out.append(line)
         prev_kind = "text"
     return "\n".join(out)

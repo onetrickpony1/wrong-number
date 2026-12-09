@@ -121,3 +121,48 @@ def test_voice_install_hint_is_the_release_wheel():
     cmd = render.voice_install_command()
     assert cmd.startswith("uv tool install --force --python 3.12 ")
     assert "releases/download/v" in cmd and "wrong-number[voice] @ https://github.com/" in cmd
+
+
+def _fence_free(text):
+    return "\n".join(line for line in text.split("\n") if render.fence_open(line) is None
+                     and not render.fence_closes(line, ("`", 3)) and not render.fence_closes(line, ("~", 3)))
+
+
+def test_split_terminates_on_pathological_fences():
+    cases = [
+        "```" + "a" * 9000 + "\nbody\n" + "z\n" * 5000 + "```",
+        "Intro\n\n~~~" + "a" * 7999 + "\nbody\n" + "z\n" * 5000,
+        "```" + "word " * 3000 + "\n" + "q" * 30000,
+        "\n".join("```py\n" + "x = 1\n" * 40 for _ in range(100)),
+        "```" + "a" * 60000,
+    ]
+    for text in cases:
+        parts = render.split_message(text, limit=8000)
+        assert len(parts) < 100
+        assert all(len(p) <= 8000 + 8 for p in parts)
+        body = lambda t: t.replace("\n", "").replace("`", "").replace("~", "")  # noqa: E731
+        assert body("".join(parts)).count("z") >= body(text).count("z")
+        assert len("".join(body(p) for p in parts)) >= len(body(text)) - 100
+
+
+def test_loose_numbered_item_with_nested_bullets():
+    out = html("1. Install\n\n   Details here.\n\n   - sub a\n   - sub b\n\n2. Run")
+    assert "<pre>" not in out and "<li>sub a</li>" in out and "Run" in out
+
+
+def test_wrapped_items_stay_tight_and_years_are_not_lists():
+    out = html("- a\n  continued\n- b\n- c\nlazy\n- d")
+    assert "<li>a" in out and "<li>\n<p>" not in out
+    assert "<ol" not in html("Some text\n2024. was a good year")
+
+
+def test_removed_entry_extras_do_not_move_to_a_new_entry(tmp_path):
+    path = tmp_path / "state.json"
+    path.write_text(json.dumps({"mirrors": [{"session_id": "s", "room_id": "!a", "name": "n", "cwd": "/", "x": 1}]}))
+    state = State(path)
+    mirror = state.mirrors.pop("s")
+    state.save()
+    mirror.room_id = "!b"
+    state.mirrors["s"] = mirror
+    state.save()
+    assert "x" not in json.loads(path.read_text())["mirrors"][0]
