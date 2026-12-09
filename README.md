@@ -171,9 +171,10 @@ In a chat:
 | `!status`, `!close` | shows the folder and session ID, ends the chat (with auto-join it leaves your list a moment later, otherwise leave it in your app) |
 
 Everything else goes to Claude. A mistyped command such as `!stpo` gets "Did you mean `!stop`?" and is not sent
-to Claude; start a message with `!!` to send it to Claude as `!word`. A typo in the lobby gets a short "did you
-mean" line too. If you edit a command you sent, the edited command runs; other edits don't reach Claude, so send
-the fixed text as a new message.
+to Claude; start a message with `!!` and a letter to send it to Claude as `!word`. A typo in the lobby gets a
+short "did you mean" line too. In a normal chat (not a mirror or subagent chat), editing a command you sent runs
+the edited command (`/btw` aside); other edits don't reach Claude, so send the fixed text as a new message. In the
+lobby an edit only reruns commands that show things (`list`, `status`, `find`, ...), never `new` or `resume`.
 
 From scripts:
 

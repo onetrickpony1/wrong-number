@@ -135,11 +135,21 @@ def test_edit_never_answers_a_waiting_question(make_bridge):
     run(go())
 
 
-def test_edit_in_lobby_runs_and_unknown_rooms_are_ignored(make_bridge):
+def test_lobby_edits_only_rerun_commands_that_show_things(make_bridge):
     async def go():
         b, t, s = make_bridge()
-        await b.on_owner_edit(s.lobby, OWNER, "new edited")
-        assert any(c.name == "edited" for c in b.state.open_chats())
+        await b.on_message(s.lobby, OWNER, "new sitr fixes")
+        await b.on_owner_edit(s.lobby, OWNER, "new site fixes")  # the reflex typo fix
+        assert [c.name for c in b.state.open_chats()] == ["sitr fixes"]
+        assert t.texts(s.lobby)[-1] == core.LOBBY_EDIT_NOTE
+        for edit in ("resume 123e4567-e89b-12d3-a456-426614174000", "close sitr fixes", "clear"):
+            await b.on_owner_edit(s.lobby, OWNER, edit)
+            assert t.texts(s.lobby)[-1] == core.LOBBY_EDIT_NOTE
+        assert [c.name for c in b.state.open_chats()] == ["sitr fixes"]
+        await b.on_owner_edit(s.lobby, OWNER, "list")
+        assert "sitr fixes" in t.texts(s.lobby)[-1]
+        await b.on_owner_edit(s.lobby, OWNER, "nwe x")
+        assert t.texts(s.lobby)[-1].startswith("Did you mean `new x`?")
         n = len(t.sent)
         await b.on_owner_edit("!unknown:x", OWNER, "anything")
         assert len(t.sent) == n
@@ -173,4 +183,42 @@ def test_matrix_passes_owner_edits_on(cfg, tmp_path):
     async def go():
         await tr._on_message(room, event)
         assert calls == [("on_owner_edit", ("!r:test", OWNER, "!model opus"))]
+    run(go())
+
+
+def test_btw_edit_asks_no_second_side_question(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        room = await chat(b, s)
+        await b.on_owner_edit(room, OWNER, "/btw what is 2+2")
+        await b.on_owner_edit(room, OWNER, "!btw what is 2+2")
+        await asyncio.sleep(0.3)
+        assert not any("Side answer" in x for x in t.texts(room))
+        assert t.texts(room)[-1] == core.EDIT_NOTE
+        await b.shutdown()
+    run(go())
+
+
+def test_exit_with_words_gets_its_usage_not_itself_as_a_guess(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        room = await chat(b, s)
+        await b.on_message(room, OWNER, "!exit now please")
+        last = t.texts(room)[-1]
+        assert "Did you mean" not in last and "takes nothing after it" in last
+        assert not b.state.chats[room].closed
+        assert core.near_commands("exit", core.chat_words()) == []
+        await b.shutdown()
+    run(go())
+
+
+def test_double_bang_escape_needs_a_letter(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        room = await chat(b, s)
+        await b.on_message(room, OWNER, "!!! urgent")
+        await t.wait_for(lambda: "echo:!!! urgent" in t.texts(room))
+        await b.on_message(room, OWNER, "!!stop")
+        await t.wait_for(lambda: "echo:!stop" in t.texts(room))
+        await b.shutdown()
     run(go())

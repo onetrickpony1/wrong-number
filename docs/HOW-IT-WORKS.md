@@ -140,18 +140,22 @@ so `/btw` there gets a short note saying so.
 
 ## Typos and edits
 
-A message in a chat that starts with `!` and whose first word is not a command, but is one typo away from one (a
-letter wrong, missing, added or two swapped) or spelled much like one, gets "Did you mean `!stop`?" back and goes
-nowhere else: not to Claude, not as the answer to a waiting question, and the suggested command is never run on a
-guess. The list is built from `CHAT_COMMANDS` (plus `btw`, `exit` and `quit`) when the message arrives, so new
-commands are included by themselves. A word not close to any command goes to Claude as before. `!!word` skips the
-check and sends `!word` to Claude. In the lobby, a first word that is no lobby command gets a one-line "did you
-mean" (or "isn't a command here") and a pointer to `help`, instead of the whole help.
+A message in a chat that starts with `!` and whose first word is not a command, but is one typo away from one (a letter
+wrong, missing, added or two swapped) or spelled much like one, gets "Did you mean `!stop`?" back and goes nowhere else:
+not to Claude, not as the answer to a waiting question, and the suggested command is never run on a guess. The list is
+built from `CHAT_COMMANDS` (plus `btw`, `exit` and `quit`) when the message arrives, so new commands are included by
+themselves. A word not close to any command goes to Claude as before. `!exit` or `!quit` with words after it gets a line
+saying it takes nothing after it. `!!` followed by a letter skips the check and sends the message to Claude with one `!`
+less; `!!! urgent` goes to Claude unchanged. In the lobby, a first word that is no lobby command gets a one-line "did
+you mean" (or "isn't a command here") and a pointer to `help`, instead of the whole help.
 
 The bridge doesn't read edits as new messages. When you edit a message of yours, the edited text counts as a fresh
-message only if it is a chat command (or a mistyped one, which gets the "did you mean"), or anything in the lobby,
-where every message is a command. The same rules apply as for a fresh message, and only your account counts. Any
-other edit gets the quiet note "Edits don't reach Claude. Send the fixed text as a new message.", at most once per
+message only in a normal chat and only if it is a chat command (or a mistyped one, which gets the "did you
+mean"); an edited `/btw` is not asked again. In the lobby an edit reruns only commands that show things or set the
+same thing again (`help`, `list`, `status`, `usage`, `find`, `quiet`) and typos; `new`, `resume`, `close`,
+`clear` and `screen` get a note instead, so fixing a typo in `new` never opens a second chat. The same rules apply
+as for a fresh message, and only your account counts. In mirror and subagent chats, and for any other edit, the
+bot posts the quiet note "Edits don't reach Claude. Send the fixed text as a new message.", at most once per
 chat every 10 minutes. An edit never answers a waiting question.
 
 ## Model, mode and usage

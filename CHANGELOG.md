@@ -9,13 +9,13 @@
   switch the chat to `acceptEdits` (file edits and file commands such as rm and mv in its folders without asking),
   which stays on after restarts until `!mode default`. Other modes, deny rules, rules for every use of a tool,
   launchers such as `sudo` or `bash`, your whole home folder or above, plans and questions are never offered.
-- **Did you mean.** A mistyped command in a chat, like `!stpo`, no longer goes to Claude as a message or counts as
-  the answer to a waiting question: the bot answers "Did you mean `!stop`?" and does nothing else. Start a message
-  with `!!` to send it to Claude as `!word`. A typo in the lobby gets a short "Did you mean `new`?" line instead of
+- **Did you mean.** A mistyped command in a chat, like `!stpo`, no longer goes to Claude as a message or counts as the
+  answer to a waiting question: the bot answers "Did you mean `!stop`?" and does nothing else. Start a message with `!!`
+  and a letter to send it to Claude as `!word`. A typo in the lobby gets a short "Did you mean `new`?" line instead of
   the whole help.
-- **Edits are no longer lost without a word.** Editing a command you sent (`!mdoel opus` to `!model opus`) runs
-  the edited command. Editing anything else gets a quiet note that edits don't reach Claude, so you know to send
-  it again.
+- **Edits are no longer lost without a word.** Editing a command you sent in a chat (`!mdoel opus` to `!model opus`)
+  runs the edited command. In the lobby only commands that show things run again, so fixing a typo in `new` doesn't open
+  a second chat. Editing anything else gets a quiet note that edits don't reach Claude, so you know to send it again.
 - **Unused chats close by themselves.** A chat nobody wrote in, and Claude didn't work in, for 3 days closes and
   leaves your chat list like one you closed (`close_idle_days`, `0` turns it off). Its session stays on disk, so
   `resume SESSION-ID` in the lobby opens it again (the closing note and the lobby list give the ID). A chat that

@@ -64,8 +64,8 @@ CHAT_HELP = """**Chat commands.**
 - `!trust 10m` allows permission prompts here by themselves for 10 minutes (up to 2 hours), posting each as a record. Plans, questions, ⚠ prompts, changes outside this folder or to settings (every change, when the folder is your home), and commands naming wrong-number, `.claude` or sudo are still asked. Other commands are let through and can change anything you can. `!trust off` ends it.
 - `!screen` sends a screenshot of this computer's screen. `!screen window` sends the active window.
 - `!close` or `/exit` ends this chat. With auto-join it leaves your chat list a moment later; otherwise leave it in your app.
-Anything else goes to Claude. A mistyped command (`!stpo`) gets a "did you mean" and doesn't go to Claude; start a message with `!!` to send it to Claude as `!word`.
-Editing a command you sent runs the edited command. Other edits don't reach Claude: send the fixed text again."""
+Anything else goes to Claude. A mistyped command (`!stpo`) gets a "did you mean" and doesn't go to Claude; start a message with `!!` and a letter to send it to Claude as `!word`.
+Editing a command you sent runs the edited command (`/btw` aside). Other edits don't reach Claude: send the fixed text again."""
 
 EXIT_WORDS = render.EXIT_WORDS  # Claude Code's own /exit works too
 is_exit = render.is_exit
@@ -77,12 +77,18 @@ CHAT_COMMANDS |= NOTIFY_COMMANDS
 LOBBY_COMMANDS = {"new", "resume", "usage", "list", "ls", "chats", "find", "screen", "clear", "close", "help"}
 LOBBY_COMMANDS |= LOBBY_NOTIFY_COMMANDS
 EDIT_NOTE = "Edits don't reach Claude. Send the fixed text as a new message."
+# Lobby commands an edit may run again: they only show things or set the same setting again. The others open,
+# close or replace chats, so an edit of one (a typo fixed in `new`) would open a second chat.
+LOBBY_EDIT_COMMANDS = {"help", "list", "ls", "chats", "status", "usage", "find", "quiet"}
+LOBBY_EDIT_NOTE = ("Edits don't run lobby commands that open or close chats (`new`, `resume`, `close`, `clear`) or "
+                   "take screenshots. Send it as a new message.")
+ESCAPED = re.compile(r"!![^\W\d_]")  # `!!word`: sent to Claude as `!word`, past the "did you mean"
 
 
 def near_commands(word: str, words: set[str] | frozenset[str]) -> list[str]:
     """The commands a mistyped word was probably meant to be, best first (none when nothing is close): one
     letter wrong, missing, added or two swapped (from 3 letters on), or a similar spelling."""
-    if not word:
+    if not word or word in words:
         return []
     near = [w for w in sorted(words) if len(word) >= 3 and _one_typo(word, w)]
     near += [w for w in difflib.get_close_matches(word, sorted(words), n=3, cutoff=0.7) if w not in near]
@@ -452,7 +458,13 @@ class Bridge(NotifyControls):
                 # A side question: never an answer to a waiting question, never queued behind the turn
                 self._spawn(self.side_question(live, question, event_id))
                 return
-            if word and word not in CHAT_COMMANDS and not text.startswith("!!"):
+            if word and word not in CHAT_COMMANDS and word in chat_words():
+                # `!exit now`: a command word, but not one that takes anything after it
+                await self.t.send(room_id, f"`!{word}` takes nothing after it, so Claude didn't get that. Send "
+                                  f"`!{word}` on its own to end this chat, or start with `!!` to send it to Claude.",
+                                  notice=True, quiet=True)
+                return
+            if word and word not in CHAT_COMMANDS and not ESCAPED.match(text):
                 near = near_commands(word, chat_words())
                 if near:
                     # A mistyped command: never a prompt or an answer, and never run on a guess
@@ -488,7 +500,7 @@ class Bridge(NotifyControls):
                 return
             if not terminal and await self._answer(live, text, arrived, reply_to, noted=noted):
                 return
-            if text.startswith("!!"):
+            if ESCAPED.match(text):
                 text = text[1:]  # `!!word` sends `!word` to Claude, past the "did you mean"
             await self._to_claude(live, text, arrived=arrived)
 
@@ -839,12 +851,17 @@ class Bridge(NotifyControls):
         if not text:
             return
         if room_id == self.state.lobby:
-            await self.on_message(room_id, sender, text)  # every lobby message is a command
+            cmd = text.split()[0].strip("\"'").casefold().lstrip("/!")
+            if cmd in LOBBY_COMMANDS and cmd not in LOBBY_EDIT_COMMANDS:
+                await self.t.send(room_id, LOBBY_EDIT_NOTE, notice=True, quiet=True)
+            else:
+                await self.on_message(room_id, sender, text)  # shows something, or a typo's "did you mean"
             return
         chat = self.state.chats.get(room_id)
         if chat is not None and not chat.closed:
-            parts = text[1:].split() if text.startswith("!") and not text.startswith("!!") else []
+            parts = text[1:].split() if text.startswith("!") and not ESCAPED.match(text) else []
             word = "close" if is_exit(text) else parts[0].casefold() if parts else ""
+            # `!btw` is not replayed: a side question reaches Claude
             if word and (word in CHAT_COMMANDS or near_commands(word, chat_words())):
                 await self.on_message(room_id, sender, text)
                 return
