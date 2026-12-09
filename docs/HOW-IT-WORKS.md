@@ -161,7 +161,7 @@ list changes). A server that needs signing in can only be signed in from Claude 
 
 ## Permissions
 
-Questions come with ready-made reactions: 👍 and 👎 on permission prompts, and number reactions on
+Questions come with ready-made reactions: 👍 and 👎 on permission prompts (and 🔁, see below), and number reactions on
 multiple-choice questions. Tapping one answers, as does typing. With `question_polls` on (the default), a
 single-choice question from Claude also comes as a poll just below it (see Polls). For an edit too long to read in the prompt, the
 whole change is attached as a `.diff` file just before it (for a huge edit, the old and new text in full). A
@@ -196,6 +196,41 @@ your reply. Your permission rules in Claude Code's settings still decide what ne
 
 `always` answers yes to every later request in that chat until it is restarted or goes to sleep. It never
 approves a plan (ExitPlanMode): that is always asked, and `always` given to a plan counts as a plain yes.
+
+### Don't ask again for this
+
+Claude Code sends each `can_use_tool` request with its own `permission_suggestions`: what a terminal offers as
+"Yes, and don't ask again for ...". When some of them are safe to give from the phone, the prompt gets a 🔁
+reaction and a list of exactly what they allow, for example:
+
+- no more asking for `Bash(git status:*)` until the chat restarts or sleeps
+- switch this chat to `acceptEdits`: file edits in its folders go ahead without asking, until you change it with
+  `!mode default`
+- add `/home/me/other` to Claude's working folders until the chat restarts or sleeps
+
+Tapping 🔁 or replying `this` answers yes and sends those rules back as `updatedPermissions`, so Claude Code
+itself stops asking. Only these are offered (`render.safe_suggestions`), rebuilt from their known fields:
+
+- allow rules (`addRules` with `behavior: allow`). Claude Code suggests Bash rules for `localSettings` (your
+  `.claude/settings.local.json`); wrong-number sends the same rule for the `session` instead, so it lasts only
+  while this chat's claude runs and no settings file is ever written from the phone. A suggestion naming
+  `userSettings` or `projectSettings` is narrowed the same way.
+- `setMode` to `acceptEdits`, and nothing else: never `bypassPermissions`, `plan`, or any other mode. The CLI
+  then reports the new mode, which the chat keeps across restarts as if you had typed `!mode acceptEdits`.
+- extra working folders (`addDirectories`), for the session.
+
+Everything else is dropped: deny or ask rules, replacing or removing rules or folders, a rule for every Bash or
+PowerShell command, rules for plans or questions, anything over 300 characters (it couldn't be shown in full) and
+types wrong-number doesn't know. A suggestion with one bad rule is dropped whole, so no rule changes meaning. Plans
+(ExitPlanMode) and Claude's questions never get the offer. Without the offer, `this` is an ordinary reason for no.
+A voice message can't say it, lines typed in `wrong-number open` can't answer with it, and reactions only count
+from your account. If the chat stops or closes while the prompt waits, it is answered no, with no rules.
+
+How it relates to `always` and `!trust`: `always` and `!trust` are wrong-number's own and say yes to everything
+(for the chat, or for a while, with exceptions). `this` is narrower: one rule that Claude Code proposed, kept by
+Claude Code. Commands it covers no longer come to the chat at all, so unlike trusted prompts they aren't posted as
+a record (the steps line still shows them when `show_tools` is on). A rule like `Bash(git *)` covers more than it
+seems to, so read the list before tapping.
 
 While a question is waiting, `!stop` answers it with no and interrupts Claude, and the other `!` commands still
 work. If Claude withdraws a question, your next message goes to Claude as normal. Replies to a question that quote
@@ -387,7 +422,7 @@ The terminal talks to the bridge through the local control port, and any program
 Claude sessions included: a session can read `state.json` and run `wrong-number open --chat NAME`. So lines from
 the terminal don't carry your authority:
 
-- They never answer a question: not a permission prompt (yes, no, always, a number or a reason), not a plan, not
+- They never answer a question: not a permission prompt (yes, no, always, this, a number or a reason), not a plan, not
   one of Claude's questions. A line sent while a question waits goes to Claude as a message, with a note in the
   chat and the terminal saying it wasn't taken as the answer. Answer from your phone.
 - Only harmless commands run: `!stop` (which only ever says no), `!status`, `!help`, `!agents`, `!agent N`,

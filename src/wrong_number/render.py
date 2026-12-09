@@ -255,7 +255,71 @@ def _other_fields(name: str, tool_input: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def permission_prompt(name: str, tool_input: dict[str, Any], diff: str | None = None) -> str:
+NEVER_REMEMBERED = {"ExitPlanMode", "AskUserQuestion"}  # always asked: no "don't ask again" for these
+WHOLE_SHELL = {"Bash", "PowerShell"}  # a rule for every command of these is too wide to offer
+MAX_RULE = 300  # characters; a longer rule couldn't be shown in full, so it isn't offered
+
+
+def safe_suggestions(tool: str, suggestions: Any) -> list[dict[str, Any]]:
+    """The CLI's own "don't ask again" suggestions for a prompt, cut down to what the phone may give.
+
+    Kept, and rebuilt from their known fields only: allow rules, acceptEdits, and extra working
+    folders. Each is sent back with destination "session", so it lasts only while this chat's claude
+    runs and nothing is written to a settings file (the CLI suggests most Bash rules for
+    localSettings; for the session is the same rule, for less time). Dropped: any other mode
+    (bypassPermissions, plan, ...), deny/ask rules, rule replacement or removal, a rule for a whole
+    shell or for plans and questions, anything too long to show, and every type this doesn't know."""
+    if tool in NEVER_REMEMBERED or not isinstance(suggestions, list):
+        return []
+    kept: list[dict[str, Any]] = []
+    for s in suggestions:
+        if not isinstance(s, dict):
+            continue
+        kind = s.get("type")
+        if kind == "addRules" and s.get("behavior") == "allow" and isinstance(s.get("rules"), list):
+            rules = []
+            for r in s["rules"]:
+                name = r.get("toolName") if isinstance(r, dict) else None
+                content = r.get("ruleContent") if isinstance(r, dict) else None
+                if not isinstance(name, str) or not name or name in NEVER_REMEMBERED:
+                    continue
+                if content is not None and not isinstance(content, str):
+                    continue
+                if name in WHOLE_SHELL and (content or "").strip() in ("", "*", ":*"):
+                    continue
+                if len(name) + len(content or "") > MAX_RULE:
+                    continue
+                rules.append({"toolName": name, "ruleContent": content} if content is not None else {"toolName": name})
+            if rules and len(rules) == len(s["rules"]):  # all or nothing, so no rule changes meaning
+                kept.append({"type": "addRules", "rules": rules, "behavior": "allow", "destination": "session"})
+        elif kind == "setMode" and s.get("mode") == "acceptEdits":
+            kept.append({"type": "setMode", "mode": "acceptEdits", "destination": "session"})
+        elif kind == "addDirectories" and isinstance(s.get("directories"), list):
+            dirs = [d for d in s["directories"] if isinstance(d, str) and d and len(d) <= MAX_RULE]
+            if dirs and len(dirs) == len(s["directories"]):
+                kept.append({"type": "addDirectories", "directories": dirs, "destination": "session"})
+    return kept
+
+
+def describe_suggestions(kept: list[dict[str, Any]]) -> list[str]:
+    """What each kept suggestion allows, in plain words, one line each."""
+    lines = []
+    for s in kept:
+        if s["type"] == "addRules":
+            rules = ", ".join(inline_code(f"{r['toolName']}({r['ruleContent']})" if "ruleContent" in r else r["toolName"])
+                              for r in s["rules"])
+            lines.append(f"no more asking for {rules} until the chat restarts or sleeps")
+        elif s["type"] == "setMode":
+            lines.append("switch this chat to `acceptEdits`: file edits in its folders go ahead without asking, "
+                         "until you change it with `!mode default`")
+        elif s["type"] == "addDirectories":
+            dirs = ", ".join(inline_code(d) for d in s["directories"])
+            lines.append(f"add {dirs} to Claude's working folders until the chat restarts or sleeps")
+    return lines
+
+
+def permission_prompt(name: str, tool_input: dict[str, Any], diff: str | None = None,
+                      remember: list[str] | None = None) -> str:
     if name == "Bash":
         command, shortened = command_view(str(tool_input.get("command", "")))
         detail = code_block(command)
@@ -284,12 +348,16 @@ def permission_prompt(name: str, tool_input: dict[str, Any], diff: str | None = 
     else:
         tail = ("Tap 👍 or 👎, or reply **yes**, **no** or **always** (yes to everything in this chat until it restarts). "
                 "Anything else is sent to Claude as the reason for no.")
+        if remember:
+            tail = ("🔁 or **this**: yes, and don't ask again for this. That will:\n"
+                    + "\n".join(f"- {line}" for line in remember) + "\n\n" + tail)
     return "\n\n".join(p for p in (head, detail, other, tail) if p)
 
 
 YES = {"y", "yes", "ok", "okay", "allow", "sure", "go", "yep", "yeah", "approve", "👍"}
 NO = {"n", "no", "deny", "nope", "stop", "cancel", "👎"}
 ALWAYS = {"always", "yes always", "allow all", "yes all"}
+THIS = {"this", "yes this", "yes, this", "dont ask again", "don't ask again", "🔁"}
 
 
 MAX_DIFF_INPUT = 200_000  # characters; bigger edits are shown by size, not diffed
@@ -375,7 +443,7 @@ def big_edit_text(name: str, tool_input: dict[str, Any]) -> str | None:
     return "\n".join(parts)
 
 
-REACTION_ANSWERS = {"👍": "yes", "✅": "yes", "👌": "yes", "👎": "no", "❌": "no", "🛑": "no"}
+REACTION_ANSWERS = {"👍": "yes", "✅": "yes", "👌": "yes", "👎": "no", "❌": "no", "🛑": "no", "🔁": "this"}
 NUMBER_EMOJI = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣"]
 
 
@@ -395,12 +463,13 @@ def reaction_answer(key: str) -> str | None:
     return None
 
 
-def parse_permission_reply(text: str, spoken: bool = False) -> tuple[str, str]:
-    """Return ("yes"|"no"|"always", message). Free text counts as no with a reason.
+def parse_permission_reply(text: str, spoken: bool = False, this: bool = False) -> tuple[str, str]:
+    """Return ("yes"|"no"|"always"|"this", message). Free text counts as no with a reason.
 
     spoken: a transcribed voice message. Only a plain "yes" or "no" counts, so a
     misheard word (speech models write "Okay." for near silence) is never a yes,
-    and "always" can't be said."""
+    and "always" can't be said.
+    this: the prompt offered "don't ask again for this"; without it, "this" is just a reason for no."""
     clean = text.strip()
     if spoken:
         word = re.sub(r"[^\w ]", "", clean.casefold()).strip()
@@ -412,6 +481,8 @@ def parse_permission_reply(text: str, spoken: bool = False) -> tuple[str, str]:
     word = clean.casefold().rstrip(".!")
     if word in ALWAYS:
         return "always", ""
+    if this and word in THIS:
+        return "this", ""
     if word in YES:
         return "yes", ""
     if word in NO:

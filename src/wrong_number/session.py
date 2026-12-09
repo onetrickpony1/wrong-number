@@ -45,6 +45,7 @@ class Decision:
     allow: bool
     message: str = ""
     updated_input: dict[str, Any] | None = None
+    updated_permissions: list[dict[str, Any]] | None = None  # "don't ask again" rules, sent with an allow
 
 
 @dataclass
@@ -526,6 +527,8 @@ class ClaudeSession:
                 decision = Decision(False, f"wrong-number could not ask the user: {exc}")
         if decision.allow:
             body = {"behavior": "allow", "updatedInput": decision.updated_input or tool_input}
+            if decision.updated_permissions:
+                body["updatedPermissions"] = decision.updated_permissions
         else:
             body = {"behavior": "deny", "message": decision.message or "The user said no."}
         await self._reply_control(request_id, {"subtype": "success", "response": body})

@@ -2,6 +2,7 @@
 
 Each user message is answered according to its text:
 - "ask NAME": asks permission for Bash, then reports the answer
+- "suggest", "suggest unsafe", "suggest plan": a prompt with permission_suggestions; reports updatedPermissions
 - "question": asks an AskUserQuestion question
 - "cancelme": asks permission, then withdraws the request
 - "big": a very long reply
@@ -153,8 +154,33 @@ for line in sys.stdin:
         out({"type": "assistant", "parent_tool_use_id": None, "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": "rm x"}}]}})
         r = control({"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "rm x"}})
         text(f"{r['behavior']}:{r.get('message', '')}")
+    elif body.startswith("suggest"):
+        # A prompt carrying the CLI's own "don't ask again" suggestions (shapes seen from claude 2.1:
+        # Bash rules come for localSettings, modes and folders for the session), plus unsafe ones.
+        # Reports the answer and the updatedPermissions it came with; acceptEdits switches mode, as the CLI does.
+        safe = [{"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "git status:*"}],
+                 "behavior": "allow", "destination": "localSettings"},
+                {"type": "setMode", "mode": "acceptEdits", "destination": "session"},
+                {"type": "addDirectories", "directories": ["/work/other"], "destination": "session"}]
+        unsafe = [{"type": "setMode", "mode": "bypassPermissions", "destination": "session"},
+                  {"type": "setMode", "mode": "plan", "destination": "session"},
+                  {"type": "addRules", "rules": [{"toolName": "Bash"}], "behavior": "allow", "destination": "session"},
+                  {"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "rm:*"}], "behavior": "deny",
+                   "destination": "userSettings"},
+                  {"type": "replaceRules", "rules": [], "behavior": "deny", "destination": "session"},
+                  {"type": "removeDirectories", "directories": ["/"], "destination": "session"}]
+        tool, tool_input, sugg = "Bash", {"command": "git status"}, safe + unsafe
+        if body == "suggest unsafe":
+            sugg = unsafe
+        elif body == "suggest plan":
+            tool, tool_input = "ExitPlanMode", {"plan": "do it"}
+        r = control({"subtype": "can_use_tool", "tool_name": tool, "input": tool_input, "permission_suggestions": sugg})
+        perms = r.get("updatedPermissions")
+        if any(p.get("type") == "setMode" for p in perms or []):
+            out({"type": "system", "subtype": "status", "status": None, "permissionMode": "acceptEdits"})
+        text(f"{r['behavior']}:perms={json.dumps(perms)}")
     elif body == "question":
-        q = {"question": "Which colour?", "options": [{"label": "Red"}, {"label": "Blue"}]}
+        q ={"question": "Which colour?", "options": [{"label": "Red"}, {"label": "Blue"}]}
         r = control({"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": {"questions": [q]}})
         text("answer:" + r["updatedInput"]["answers"]["Which colour?"])
     elif body == "cancelme":

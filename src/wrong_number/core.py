@@ -1876,11 +1876,12 @@ class Bridge(NotifyControls):
             if changed and self.cfg.show_tools and current() and live.session and live.session.busy:
                 self._schedule_progress(live)
 
-        async def permission(name: str, tool_input: dict[str, Any], _req: dict[str, Any]) -> Decision:
+        async def permission(name: str, tool_input: dict[str, Any], req: dict[str, Any]) -> Decision:
             asked_at = time.monotonic()
             if not current():
                 return Decision(False, "The chat was stopped.")
-            return await self._ask_permission(live, name, tool_input, asked_at, current)
+            return await self._ask_permission(live, name, tool_input, asked_at, current,
+                                              suggestions=req.get("permission_suggestions"))
 
         async def busy(on: bool) -> None:
             if on:
@@ -2051,7 +2052,8 @@ class Bridge(NotifyControls):
             log.debug("marking a question failed", exc_info=True)
 
     async def _ask_permission(self, live: Live, name: str, tool_input: dict[str, Any],
-                              asked_at: float = 0.0, current: Callable[[], bool] = lambda: True) -> Decision:
+                              asked_at: float = 0.0, current: Callable[[], bool] = lambda: True,
+                              suggestions: Any = None) -> Decision:
         async with live.ask_lock:
             if not current():
                 return Decision(False, "The chat was stopped.")
@@ -2060,7 +2062,7 @@ class Bridge(NotifyControls):
             live.prompt_files = set()
             live.prompt_gap = False
             try:
-                return await self._ask_permission_locked(live, name, tool_input)
+                return await self._ask_permission_locked(live, name, tool_input, suggestions)
             except Tampered as exc:
                 if exc.note == GAP_NOTE:
                     return Decision(False, "wrong-number may have missed changes to the question shown to the user, "
@@ -2070,7 +2072,8 @@ class Bridge(NotifyControls):
             except Stopped:
                 return Decision(False, "The user stopped this.")
 
-    async def _ask_permission_locked(self, live: Live, name: str, tool_input: dict[str, Any]) -> Decision:
+    async def _ask_permission_locked(self, live: Live, name: str, tool_input: dict[str, Any],
+                                     suggestions: Any = None) -> Decision:
         if name == "AskUserQuestion":
             questions = tool_input.get("questions") or []
             answers: dict[str, str] = {}
@@ -2111,14 +2114,19 @@ class Bridge(NotifyControls):
             await self._attach(live, "plan.md" if name == "ExitPlanMode" else f"{render.plain(name, 40)} input.json".replace("\\", ""),
                                full, "The full plan" if name == "ExitPlanMode" else "The whole request")
         kind = "plan" if name == "ExitPlanMode" else "permission"
-        prompt = render.permission_prompt(name, tool_input, diff)
-        verdict, reason = render.parse_permission_reply(await self._ask(live, prompt, kind=kind))
+        remember = render.safe_suggestions(name, suggestions)  # the CLI's "don't ask again", made safe
+        prompt = render.permission_prompt(name, tool_input, diff, render.describe_suggestions(remember))
+        reply = await self._ask(live, prompt, ("👍", "👎", "🔁") if remember else ("👍", "👎"), kind=kind)
+        verdict, reason = render.parse_permission_reply(reply, this=bool(remember))
         if verdict == "always" and name == "ExitPlanMode":
             verdict = "yes"  # approving a plan never turns on yes-to-everything
-        marks = {"yes": "→ Allowed", "always": "→ Allowed, and everything else in this chat until it restarts", "no": "→ Denied"}
+        marks = {"yes": "→ Allowed", "always": "→ Allowed, and everything else in this chat until it restarts",
+                 "this": "→ Allowed, and not asked again for this", "no": "→ Denied"}
         self._spawn(self._mark_prompt(live, *live.last_prompt, marks[verdict]))
         if verdict == "always":
             live.always = True
+        if verdict == "this":
+            return Decision(True, updated_permissions=remember)
         if verdict in ("yes", "always"):
             if name == "ExitPlanMode" and (live.chat.mode or self.cfg.permission_mode) == "plan":
                 live.chat.mode = "default"  # the plan is approved: don't come back in plan mode
