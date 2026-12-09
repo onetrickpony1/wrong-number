@@ -263,6 +263,7 @@ def test_the_title_request_is_isolated():
     assert "-p" in argv and "--no-session-persistence" in argv
     assert "--resume" not in argv and "--session-id" not in argv
     assert argv[argv.index("--tools") + 1] == ""
+    assert "--strict-mcp-config" in argv and "--disable-slash-commands" in argv
 
 
 def test_title_requests_share_one_private_empty_folder(tmp_path, monkeypatch):
@@ -282,6 +283,130 @@ def test_title_requests_share_one_private_empty_folder(tmp_path, monkeypatch):
     assert not list(folder.iterdir())
     if sys.platform != "win32":
         assert folder.stat().st_mode & 0o077 == 0
+
+
+def capture_names(b):
+    names = []
+    real = b.session_factory
+
+    def factory(handlers, **kw):
+        names.append(kw.get("name"))
+        return real(handlers, **kw)
+
+    b.session_factory = factory
+    return names
+
+
+def test_every_path_that_makes_a_default_name_sets_name_auto_before_the_first_start(make_bridge, tmp_path):
+    async def go():
+        b, t, s = make_bridge()
+        b.cfg.auto_title = "off"
+        names = capture_names(b)
+        # new: MESSAGE starts Claude at once
+        await b.on_message(s.lobby, OWNER, "new: first words here")
+        await t.until(lambda: len(names) == 1)
+        assert names == [""] and s.chats["!room1:test"].name_auto
+        # a bare !new in a chat
+        await b.on_message("!room1:test", OWNER, "!new")
+        room2 = "!room2:test"
+        assert s.chats[room2].name_auto and s.chats[room2].name.startswith("Chat ")
+        await b.on_message(room2, OWNER, "hello")
+        await t.until(lambda: len(names) == 2)
+        assert names[1] == ""
+        # an invite with no room name
+        await b.on_invite("!inv:test", OWNER, "")
+        assert s.chats["!inv:test"].name_auto
+        # a named one, !new NAME and an invite with a name are the owner's
+        await b.on_message("!room1:test", OWNER, "!new called")
+        assert not s.chats["!room3:test"].name_auto
+        await b.on_invite("!inv2:test", OWNER, "Mine")
+        assert not s.chats["!inv2:test"].name_auto
+        await b.shutdown()
+    run(go())
+
+
+def test_the_new_name_is_passed_on_the_next_start(make_bridge, tmp_path, monkeypatch):
+    async def go():
+        fake_title_command(tmp_path, monkeypatch, reply="Fix contact form")
+        b, t, s = make_bridge()
+        names = capture_names(b)
+        await b.on_message(s.lobby, OWNER, "new")
+        room = "!room1:test"
+        await b.on_message(room, OWNER, "fix the form")
+        await t.until(lambda: s.chats[room].name == "Fix contact form")
+        await b.on_message(room, OWNER, "!restart")
+        await b.on_message(room, OWNER, "more")
+        await t.until(lambda: len(names) == 2)
+        assert names == ["", "Fix contact form"]
+        await b.shutdown()
+    run(go())
+
+
+def test_the_mirror_watcher_skips_the_title_folder(make_bridge, tmp_path):
+    from wrong_number.mirror import Mirrors
+
+    async def go():
+        b, t, s = make_bridge()
+        m = Mirrors(b, ["claude"], projects=tmp_path / "projects")
+        b.mirrors = m
+        sessions = [{"sessionId": "title-1", "cwd": str(titles.workdir()), "kind": "sdk-cli", "pid": 1}]
+
+        async def listing():
+            return sessions
+
+        m.list_sessions = listing
+        await m.poll()
+        await m.poll()
+        assert "title-1" not in s.mirrors
+        await b.shutdown()
+    run(go())
+
+
+def test_title_requests_run_one_at_a_time(tmp_path, monkeypatch):
+    log = tmp_path / "log.txt"
+    script = tmp_path / "slow.py"
+    script.write_text("import sys, time\nsys.stdin.read()\n"
+                      f"open({str(log)!r}, 'a').write('start\\n')\ntime.sleep(0.4)\n"
+                      f"open({str(log)!r}, 'a').write('end\\n')\nprint('Title')\n")
+    monkeypatch.setattr(titles, "title_argv", lambda command: [sys.executable, str(script)])
+
+    class Cfg:
+        claude_command = "claude"
+
+    async def go():
+        return await asyncio.gather(titles.model_title(Cfg(), "a"), titles.model_title(Cfg(), "b"))
+
+    assert run(go()) == ["Title", "Title"]
+    assert log.read_text().split() == ["start", "end", "start", "end"]
+
+
+def test_a_timed_out_request_kills_its_whole_process_group(tmp_path, monkeypatch):
+    if sys.platform == "win32":
+        return
+    pidfile = tmp_path / "child.pid"
+    script = tmp_path / "forker.py"
+    script.write_text("import subprocess, sys, time\nsys.stdin.read()\n"
+                      "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+                      f"open({str(pidfile)!r}, 'w').write(str(c.pid))\ntime.sleep(60)\n")
+    monkeypatch.setattr(titles, "title_argv", lambda command: [sys.executable, str(script)])
+    monkeypatch.setattr(titles, "TIMEOUT", 1.5)
+
+    class Cfg:
+        claude_command = "claude"
+
+    assert run(titles.model_title(Cfg(), "x")) == ""
+    import os
+    import time
+    pid = int(pidfile.read_text())
+    for _ in range(50):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    else:
+        os.kill(pid, 9)
+        raise AssertionError("the child of the title request was left running")
 
 
 def test_first_words_and_clean_title():

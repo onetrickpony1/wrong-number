@@ -1620,7 +1620,7 @@ class Bridge(NotifyControls):
         name = await self._lobby_name(name)
         if name is None:
             return
-        room = await self._new_chat(name or self._next_name(), cwd, where=where,
+        room = await self._new_chat(name or self._next_name(), cwd, where=where, auto_name=not name,
                                     then=", working on your message" if first else "")
         if room and first:
             chat = self.state.chats[room]
@@ -1689,7 +1689,8 @@ class Bridge(NotifyControls):
         return "\n".join(lines)
 
     async def _new_chat(self, name: str, cwd: str | None, session_id: str = "", *, raise_errors: bool = False,
-                        where: str = "", fork: bool = False, then: str = "") -> str:
+                        where: str = "", fork: bool = False, then: str = "",
+                        auto_name: bool = False) -> str:
         """Open a chat. Returns its room ID ("" when it couldn't be opened)."""
         folder = os.path.expanduser(cwd) if cwd else self.cfg.cwd
 
@@ -1709,7 +1710,7 @@ class Bridge(NotifyControls):
             log.exception("creating a room failed")
             return await fail(f"I couldn't open the chat: {exc}")
         self.state.chats[room] = Chat(room_id=room, name=name, cwd=folder, session_id=session_id,
-                                         fork=fork, last_used=time.time())
+                                         fork=fork, last_used=time.time(), name_auto=auto_name)
         self._save()
         await self.dress(room, name, self.state.chats[room])
         await self._greet(room)
@@ -2179,10 +2180,11 @@ class Bridge(NotifyControls):
                                   "`!new NAME` for a fresh chat in this folder.", notice=True)
                 return
         default = f"{chat.name} fork" if cmd == "fork" else self._next_name()
+        auto = not name.strip() and cmd == "new"  # a bare `!new` opens "Chat N", which gets a title
         name = self._unique_name(name.strip() or default, "")
         try:
             await self._new_chat(name, chat.cwd, session_id=sid, fork=bool(sid), raise_errors=True,
-                                 where=f" from **{chat.name}**")
+                                 where=f" from **{chat.name}**", auto_name=auto)
         except LookupError as exc:
             await self.t.send(room, str(exc), notice=True)
             return

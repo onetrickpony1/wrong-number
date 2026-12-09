@@ -22,7 +22,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import registry, render
+from . import registry, render, titles
 from .config import Chat, Mirror
 from .render import EXIT_WORDS, tool_summary
 
@@ -199,6 +199,8 @@ class Mirrors:
         for s in sessions:
             if s["sessionId"] in ours or s.get("pid") in our_pids:
                 continue
+            if titles.is_workdir(s.get("cwd") or ""):
+                continue  # a chat-title request of ours, not a session to follow
             if s["sessionId"] in self.state.dismissed and s["sessionId"] not in self.state.mirrors:
                 # You closed its chat while it ran: no new one. Remembered until it hasn't run for a day.
                 # The time it was last seen is moved on (and saved) every 10 minutes, not every poll

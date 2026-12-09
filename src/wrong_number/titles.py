@@ -11,6 +11,9 @@ import asyncio
 import logging
 import os
 import re
+import signal
+import sys
+import weakref
 from pathlib import Path
 from typing import Any
 
@@ -43,16 +46,53 @@ def first_words(message: str, limit: int = 40) -> str:
     return title[:1].upper() + title[1:] if title else ""
 
 
+def workdir_path() -> Path:
+    return config_dir() / "title-workdir"
+
+
 def workdir() -> Path:
     """The one private, empty folder every title request runs in, so Claude Code makes at most one project
     folder under ~/.claude/projects for all of them."""
-    return private_dir(config_dir() / "title-workdir")
+    return private_dir(workdir_path())
+
+
+def is_workdir(cwd: str) -> bool:
+    """Whether a session ran in the title folder (the mirror watcher skips those)."""
+    if not cwd:
+        return False
+    try:
+        return os.path.realpath(cwd) == os.path.realpath(workdir_path())
+    except OSError:
+        return False
+
+
+_locks: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = weakref.WeakKeyDictionary()
+
+
+def _lock() -> asyncio.Lock:
+    """One title request at a time, so several new chats never start several Claude processes at once."""
+    loop = asyncio.get_running_loop()
+    if loop not in _locks:
+        _locks[loop] = asyncio.Lock()
+    return _locks[loop]
+
+
+def _kill(proc: Any) -> None:
+    """Stop the request and anything it started."""
+    try:
+        if sys.platform != "win32":
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            proc.kill()
+    except (OSError, ProcessLookupError):
+        pass
 
 
 def title_argv(command: str) -> list[str]:
     """The title request: print mode, the small model, no tools (so nothing can ask for permission), no session
-    saved or resumed. The message goes in on standard input."""
-    return resolve_command(command) + ["-p", "--model", "haiku", "--no-session-persistence", "--tools", ""]
+    saved or resumed, no MCP servers, no skills or commands. The message goes in on standard input."""
+    return resolve_command(command) + ["-p", "--model", "haiku", "--no-session-persistence", "--tools", "",
+                                        "--strict-mcp-config", "--disable-slash-commands"]
 
 
 async def model_title(cfg: Any, message: str) -> str:
@@ -62,20 +102,22 @@ async def model_title(cfg: Any, message: str) -> str:
     env = {k: v for k, v in os.environ.items() if not k.startswith(("WRONG_NUMBER", "WRONGNUMBER"))}
     proc = None
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *argv, cwd=workdir(), env=env, stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
-        out, _ = await asyncio.wait_for(proc.communicate(prompt.encode()), TIMEOUT)
-        if proc.returncode != 0:
-            return ""
-        return clean_title(out.decode("utf-8", "replace"))
+        async with _lock():
+            proc = await asyncio.create_subprocess_exec(
+                *argv, cwd=workdir(), env=env, stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+                start_new_session=sys.platform != "win32")  # its own process group, killed as one
+            out, _ = await asyncio.wait_for(proc.communicate(prompt.encode()), TIMEOUT)
+            if proc.returncode != 0:
+                return ""
+            return clean_title(out.decode("utf-8", "replace"))
     except (OSError, asyncio.TimeoutError):
         log.debug("the title request failed", exc_info=True)
         return ""
     finally:
         if proc is not None and proc.returncode is None:
+            _kill(proc)
             try:
-                proc.kill()
                 await proc.wait()
             except (OSError, ProcessLookupError):
                 pass

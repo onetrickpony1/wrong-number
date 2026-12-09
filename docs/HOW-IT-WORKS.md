@@ -666,7 +666,8 @@ Then:
   and never makes a title of its own. After the first turn ends, `titles.py` makes one from the first message
   (`auto_title`): by default one `claude -p --model haiku --tools "" --no-session-persistence` request in one fixed empty
   folder (`title-workdir` in the config folder, so only one project folder ever appears under
-  `~/.claude/projects`), 30 seconds at most, so no tool or permission prompt is possible, falling back to the first words. The
+  `~/.claude/projects`), 30 seconds at most (killed with its whole process group), one request at a time, with no MCP servers or skills, so no tool
+  or permission prompt is possible; the mirror watcher ignores sessions that ran in that folder, falling back to the first words. The
   chat is renamed once (cleaned, made unique, room renamed) unless `name_auto` was cleared meanwhile by a rename by
   hand. The files folder keeps its name. A reply spoken only because of `!voice on` is skipped in quiet hours and under
   `!mute` (`_may_speak`), since a voice message can't be sent quietly; `buzz_after_seconds` doesn't hold it back.
