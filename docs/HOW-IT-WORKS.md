@@ -505,11 +505,11 @@ the terminal don't carry your authority:
   one of Claude's questions. A line sent while a question waits goes to Claude as a message, with a note in the
   chat and the terminal saying it wasn't taken as the answer. Answer from your phone.
 - Only harmless commands run: `!stop` (which only ever says no), `!status`, `!help`, `!agents`, `!agent N`,
-  `!agent N stop` (it only stops things), `!usage`, `!context`, `!model`, `!mode`, `!effort` and `!mcp` without a name
-  (showing them), `!trust off`, and `/btw` side questions. `!agents close` is refused. Everything else that changes
-  permissions, settings or the chat (`!trust`, `!mode NAME`, `!model NAME`, `!effort LEVEL`, `!mcp reconnect`,
-  `!mute`, `!unmute`, `!restart`,
-  `!screen`, `!close`, `/exit` and the other exit words) is refused with a note.
+  `!agent N stop` (it only stops things), `!usage`, `!context`, `!diff` (read-only), `!model`, `!mode`, `!effort` and
+  `!mcp` without a name (showing them), `!trust off`, and `/btw` side questions. `!agents close` is refused.
+  Everything else that changes permissions, settings or the chat (`!trust`, `!mode NAME`, `!model NAME`,
+  `!effort LEVEL`, `!mcp reconnect`, `!mute`, `!unmute`, `!restart`, `!screen`, `!retry`, `!get`, `!close`, `/exit`
+  and the other exit words) is refused with a note.
 - Plain messages still go to Claude: that is what the terminal is for.
 
 `terminal_answers = true` in `config.toml` brings back the old way, where terminal lines answer questions and run
@@ -666,6 +666,27 @@ doesn't know the display, it uses the usual Wayland socket in `XDG_RUNTIME_DIR`,
 
 Screenshots are saved in `outgoing` in the files folder, readable only by you, with names the files clean-up knows,
 so they are deleted after `files_keep_days`. `screenshots = false` turns the command off.
+
+## Diff, retry and get
+
+`!diff` runs git in the chat's folder (no shell, no pager, no hooks, no external diff or textconv programs, the repo's
+clean, smudge and process filter programs switched off, submodules not entered, its own environment variables
+dropped, nothing that can reach the network, 15 second limit per call, output capped at `max_file_mb` or 10 MB) and posts the short status and `--stat` summary, with the full diff
+of tracked files attached as `changes.diff`. A folder that isn't a git folder gets a note. Untracked files show in
+the summary only. It is read-only, so it also works from `wrong-number open`.
+
+`!retry` keeps the last message you sent Claude from your phone (text, a voice transcript, or a file with its note)
+per chat, in memory only, and sends it again. It is refused while a turn runs or a question waits, and with nothing
+to resend. Lines typed in `wrong-number open` are never kept or resent.
+
+`!get PATH` posts a file from the computer through the same path as `wrong-number send`, so the size limit
+(`max_file_mb`) and the checks on wrong-number's own settings apply. The path is relative to the chat's folder or
+absolute, and links are followed to the real file. Folders, special files and empty files are refused. It is refused
+from the terminal. Anything under `~/.ssh`, `~/.gnupg`, `~/.config/wrong-number*`, `~/.config/wrongnumber*`,
+`~/.claude/.credentials*`, `~/.claude.json`, `~/.netrc`, `~/.git-credentials`, `~/.pgpass`, `~/.aws`, `~/.kube`,
+`~/.docker/config.json`, `~/.config/gh`, `~/.config/rclone`, `~/.config/continuwuity`, the keyring and password-store
+folders and browser profile folders, and files named `*.pem`, `*.key`, `id_*` or `.env*` (checked on the name you gave and
+on where the link leads) are refused with a note, unless you send `!get --force PATH`.
 
 ## Searching chats
 

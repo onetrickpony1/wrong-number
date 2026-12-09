@@ -3,6 +3,12 @@
 ## Unreleased
 
 ### Features
+- **`!diff`** shows what changed in the chat's folder: the git status and a per-file summary in the chat, and the
+  full diff attached as a file. A folder that isn't under git gets a note.
+- **`!retry`** sends your last message to Claude again, so a crash, an error or a mistaken `!stop` doesn't mean
+  retyping a long prompt. Voice messages and files go again too.
+- **`!get PATH`** sends you a file from the computer, from the chat's folder or by full path. Keys, `.env` files
+  and wrong-number's own settings are refused unless you send `!get --force PATH`.
 - **Approve with "yes please".** A permission prompt now takes a yes with a few words around it as a yes: `yes
   please`, `ok go ahead`, `yes, do it`, `Yep 👍`, and `Yes please.` in a voice message. Only a short fixed list of
   words counts (please, thanks, go ahead, do it, go for it, ok, sure, yep and a few more); a reply with anything

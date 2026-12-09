@@ -172,6 +172,9 @@ In a chat:
 | `!mute`, `!mute all`, `!unmute` | replies stop buzzing (questions still do), nothing buzzes, back to normal |
 | `!restart` | restarts Claude with the conversation intact |
 | `!trust 10m`, `!trust off` | allows permission prompts here by themselves for a while (up to 2 hours), each posted as a record |
+| `!diff` | shows what changed in the chat's folder (a git summary, and the full diff as a file) |
+| `!retry` | sends your last message to Claude again (after a crash, an error or a `!stop`) |
+| `!get PATH` | sends you a file from the computer: a path in the chat's folder or a full path. Keys, `.env` files and wrong-number's settings are refused unless you send `!get --force PATH` |
 | `!screen`, `!screen window` | sends a screenshot of the whole screen, or of the active window |
 | `!status`, `!close` | shows the folder and session ID, ends the chat (with auto-join it leaves your list a moment later, otherwise leave it in your app) |
 

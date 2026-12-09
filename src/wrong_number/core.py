@@ -58,6 +58,9 @@ CHAT_HELP = """**Chat commands.**
 - `!mcp` shows each MCP server (connector) and whether it is connected. `!mcp reconnect NAME` retries one.
 - `!usage` shows how much of your Claude limits is used.
 - `!context` shows how full Claude's context is and what fills it. `/compact` compacts it now.
+- `!diff` shows what changed in this chat's folder (a summary here, the full diff as a file).
+- `!retry` sends your last message to Claude again, after a crash, an error or a `!stop`.
+- `!get PATH` sends you a file from this computer: a path in this chat's folder or a full one. Secret files (keys, `.env`, wrong-number's settings) need `!get --force PATH`.
 - `!mute` stops Claude's replies here buzzing your phone (questions still do). `!mute all` silences everything, `!unmute` undoes it.
 - `!restart` restarts Claude in this chat. The conversation carries on.
 - `!status` shows the folder, session ID and state.
@@ -72,7 +75,7 @@ is_exit = render.is_exit
 
 
 CHAT_COMMANDS = {"stop", "restart", "status", "close", "help", "agents", "agent", "model", "mode", "usage",
-                 "trust", "screen", "effort", "mcp", "context"}
+                 "trust", "screen", "effort", "mcp", "context", "diff", "retry", "get"}
 CHAT_COMMANDS |= NOTIFY_COMMANDS
 LOBBY_COMMANDS = {"new", "resume", "usage", "list", "ls", "chats", "find", "screen", "clear", "close", "help"}
 LOBBY_COMMANDS |= LOBBY_NOTIFY_COMMANDS
@@ -118,11 +121,103 @@ def _or_list(items: list[str]) -> str:
 # What a line typed in `wrong-number open` may run (unless terminal_answers is on). Any Claude session on the
 # computer can type there as you, so nothing that answers a question or changes permissions, settings or the
 # chat's life is taken from it. !stop only ever says no, so it stays.
-TERMINAL_COMMANDS = {"stop", "status", "help", "agents", "agent", "usage", "context"}
+TERMINAL_COMMANDS = {"stop", "status", "help", "agents", "agent", "usage", "context", "diff"}
 TERMINAL_REFUSED = ("came from the computer, so I didn't run it. Answers to questions, and commands that change "
                     "permissions, settings or the chat itself, only count from your phone.")
 TERMINAL_NOT_ANSWER = ("That came from the computer, so it went to Claude as a message, not as the answer to the "
                        "waiting question. Answers only count from your phone.")
+
+
+DIFF_LINES = 30
+GIT_TIMEOUT = 15
+SECRET_DIRS = (".ssh", ".gnupg", ".config/wrongnumber-secrets", ".config/wrongnumber", ".config/gh",
+               ".config/rclone", ".config/continuwuity", ".claude.json", ".netrc", ".git-credentials", ".pgpass",
+               ".aws", ".docker/config.json", ".kube", ".local/share/keyrings", ".password-store", ".mozilla",
+               ".config/google-chrome", ".config/chromium", ".config/BraveSoftware")
+SECRET_PREFIXES = (".config/wrong-number", ".claude/.credentials")
+SECRET_NAMES = ("*.pem", "*.key", "id_*", ".env*")
+
+
+def secret_reason(*paths: Path) -> str:
+    """Why `!get` refuses a path without --force, or "" when it looks fine. Checks the path as typed and
+    where it leads, so a link with an innocent name to a key is caught too."""
+    from fnmatch import fnmatch
+
+    from .config import config_dir
+
+    home = Path.home()
+    guarded = [home / d for d in SECRET_DIRS]
+    guarded += [home / ".config" / "wrong-number", config_dir()]
+    for path in paths:
+        for g in guarded:
+            if path == g or path.is_relative_to(g):
+                return "it is in a folder that holds keys or wrong-number's own settings"
+        for prefix in SECRET_PREFIXES:
+            if str(path).startswith(str(home / prefix)):
+                return "it is a settings or credentials file"
+        if any(fnmatch(path.name.casefold(), pat) for pat in SECRET_NAMES):
+            return "its name looks like a key or secrets file"
+    return ""
+
+
+def _run_vcs(cwd: Path, args: list[str], limit: int, extra: list[str] | None = None) -> tuple[int, str, bool]:
+    """Run the version control tool without a shell, a pager, hooks or external diff programs. Returns (exit
+    code, output as text, cut short), reading at most limit bytes and killing it after GIT_TIMEOUT seconds."""
+    import subprocess
+    import threading
+
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_PAGER="cat", GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0", GIT_CONFIG_NOSYSTEM="1",
+               LC_ALL="C.UTF-8")
+    cmd = ["git", "--no-pager", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
+           "-c", "core.quotepath=false", "-c", "core.sshCommand=", "-c", "protocol.allow=never",
+           *(extra or []), *args]
+    proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL)
+    timer = threading.Timer(GIT_TIMEOUT, proc.kill)
+    timer.start()
+    try:
+        data = proc.stdout.read(limit + 1)
+        cut = len(data) > limit
+        if cut:
+            proc.kill()
+        proc.wait()
+    finally:
+        timer.cancel()
+        proc.stdout.close()
+    return proc.returncode, data[:limit].decode("utf-8", "replace"), cut
+
+
+def _git_changes(cwd: Path, limit: int) -> "str | tuple[str, str, str, bool]":
+    """(status, stat, diff, cut) for the folder, or a sentence saying why there is none."""
+    if not cwd.is_dir():
+        return f"The folder `{render.plain(str(cwd), 200)}` doesn't exist."
+    try:
+        code, out, _ = _run_vcs(cwd, ["rev-parse", "--is-inside-work-tree"], 100)
+    except FileNotFoundError:
+        return "git isn't installed on this computer."
+    except OSError as exc:
+        return f"I couldn't run git: {exc}."
+    if code != 0 or out.strip() != "true":
+        return f"`{render.plain(str(cwd), 200)}` isn't a git folder, so there is nothing to compare."
+    try:
+        # Filter programs named in the repo's config would run for every changed file: blank them all. Reading
+        # the config runs nothing.
+        _, names, _ = _run_vcs(cwd, ["config", "--name-only", "--get-regexp", r"^filter\."], 100_000)
+        extra: list[str] = []
+        for key in dict.fromkeys(n.strip().rsplit(".", 1)[0] for n in names.splitlines() if "." in n.strip()[7:]):
+            for what in ("clean", "smudge", "process"):
+                extra += ["-c", f"{key}.{what}="]
+        _, status, _ = _run_vcs(cwd, ["status", "--short", "--untracked-files=normal", "--ignore-submodules=dirty"],
+                                limit, extra)
+        base = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=dirty"]
+        has_head = _run_vcs(cwd, ["rev-parse", "--verify", "-q", "HEAD"], 100)[0] == 0
+        target = ["HEAD"] if has_head else []
+        _, stat, _ = _run_vcs(cwd, [*base, "--stat=100", *target], limit, extra)
+        _, diff, cut = _run_vcs(cwd, [*base, *target], limit, extra)
+    except OSError as exc:
+        return f"I couldn't run git: {exc}."
+    return status, stat, diff, cut
 
 
 def terminal_may(word: str, args: list[str]) -> bool:
@@ -302,6 +397,7 @@ class Live:
     btw: list[dict[str, str]] = field(default_factory=list)  # earlier side questions and answers (/btw)
     asking_side: int = 0  # side questions in flight: the chat isn't put to sleep under them
     polls: list[Any] = field(default_factory=list)  # your polls handed to Claude, waiting for its vote
+    last_message: tuple[Any, bool] | None = None  # what you last sent Claude from your phone (!retry): (content, voice)
     prompt_poll: str = ""  # the poll posted with the waiting question, if any (a vote in it answers)
 
     @property
@@ -520,6 +616,8 @@ class Bridge(NotifyControls):
                 text = text[1:]  # `!!word` sends `!word` to Claude, past the "did you mean"
             if reply_to and origin != "terminal":
                 text = await self._quoted(room_id, reply_to, text)
+            if not terminal:
+                live.last_message = (text, False)  # for !retry; a line typed on the computer is never replayed
             await self._to_claude(live, text, arrived=arrived)
 
     def remember(self, room_id: str, event_id: str, role: str, text: str) -> None:
@@ -688,6 +786,7 @@ class Bridge(NotifyControls):
                 message = f"[Voice message, transcribed on this computer]\n{text}\n\n(The recording is saved at {path})"
                 if reply_to:
                     message = await self._quoted(room_id, reply_to, message)
+                live.last_message = (message, True)
                 await self._to_claude(live, message, voice=True, arrived=arrived)
                 return
             size = os.path.getsize(path)
@@ -717,8 +816,10 @@ class Bridge(NotifyControls):
                     {"type": "image", "source": {"type": "base64", "media_type": sniffed, "data": data}},
                     {"type": "text", "text": note},
                 ]
+                live.last_message = (content, False)
                 await self._to_claude(live, content, arrived=arrived)
             else:
+                live.last_message = (note, False)
                 await self._to_claude(live, note, arrived=arrived)
 
     async def _transcribe(self, room_id: str, path: str) -> str | None:
@@ -942,8 +1043,8 @@ class Bridge(NotifyControls):
 
         from .config import config_dir
 
-        real = Path(path).resolve()
-        if not real.is_file():
+        real = await asyncio.to_thread(lambda: Path(path).resolve())  # a stalled mount must not freeze the loop
+        if not await asyncio.to_thread(real.is_file):
             raise FileNotFoundError(f"no file at {path}")
         if real.parts[:2] in (("/", "proc"), ("/", "sys"), ("/", "dev")):
             raise PermissionError("system files can't be sent")
@@ -952,7 +1053,8 @@ class Bridge(NotifyControls):
             raise PermissionError("wrong-number's own settings files can't be sent")
         # Opened once, without following a link, and checked as opened: a file swapped
         # for a link to the settings after the check above is refused.
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+        flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+                 | getattr(os, "O_NONBLOCK", 0))  # a file swapped for a FIFO can't block; fstat refuses it below
         try:
             fd = os.open(real, flags)
         except OSError as exc:
@@ -1672,6 +1774,12 @@ class Bridge(NotifyControls):
             await self.trust.command(live, args)
         elif cmd == "screen":
             await screenshot.post(self, room, args)
+        elif cmd == "diff":
+            await self._diff(live)
+        elif cmd == "retry":
+            await self._retry(live)
+        elif cmd == "get":
+            await self._get(live, args)
         else:
             trusted = self.trust.status(room)
             await self.t.send(room, CHAT_HELP + "\n\n" + self.notify_line(live.chat)
@@ -1803,6 +1911,89 @@ class Bridge(NotifyControls):
         await self.t.send(room, context.breakdown(usage, f"The last turn cost {cost[3:]}." if cost else ""),
                           notice=True)
 
+    async def _retry(self, live: Live) -> None:
+        """`!retry`: your last message goes to Claude again."""
+        room = live.chat.room_id
+        if live.last_message is None:
+            await self.t.send(room, "There's no earlier message of yours here to send again.", notice=True)
+            return
+        if live.waiting or (live.session is not None and live.session.running and live.session.busy):
+            await self.t.send(room, "Claude is working on a turn. `!stop` it first, then `!retry`.", notice=True)
+            return
+        text, voice = live.last_message
+        shown = text if isinstance(text, str) else "your file"
+        await self.t.send(room, f"Sending again: {render.plain(shown, 80)}", notice=True, quiet=True)
+        await self._to_claude(live, text, voice=voice, arrived=time.monotonic())
+
+    async def _diff(self, live: Live) -> None:
+        """`!diff`: what changed in the chat's folder, from git."""
+        room = live.chat.room_id
+        cwd = Path(live.chat.cwd).expanduser()
+        limit = min(self.cfg.max_file_mb, 10) * 1024 * 1024
+        result = await asyncio.to_thread(_git_changes, cwd, limit)
+        if isinstance(result, str):
+            await self.t.send(room, result, notice=True)
+            return
+        status, stat, diff, cut = result
+        if not status.strip():
+            await self.t.send(room, f"No changes in `{render.plain(str(cwd), 200)}`.", notice=True)
+            return
+        lines = [render.plain(ln, 200).replace("```", "'" * 3) for ln in status.splitlines()]
+        shown = lines[:DIFF_LINES] + ([f"... and {len(lines) - DIFF_LINES} more"] if len(lines) > DIFF_LINES else [])
+        text = "**Changes in this folder**\n```\n" + "\n".join(shown) + "\n```"
+        if stat.strip():
+            sl = [render.plain(ln, 200).replace("```", "'" * 3) for ln in stat.splitlines()]
+            if len(sl) > DIFF_LINES:
+                sl = sl[:DIFF_LINES - 1] + sl[-1:]
+            text += "\n```\n" + "\n".join(sl) + "\n```"
+        if cut:
+            text += "\nThe diff is cut short, because it is very large."
+        await self.t.send(room, text[:6000])
+        if diff.strip():
+            path = self._outgoing(live, "changes.diff")
+            await asyncio.to_thread(write_new, path, diff.encode("utf-8", "replace"))
+            await self.t.send_file(room, str(path), "The full diff of tracked files")
+
+    async def _get(self, live: Live, args: list[str]) -> None:
+        """`!get PATH`: a file from this computer to the phone. Secret-looking files need `--force`."""
+        room = live.chat.room_id
+        force = bool(args) and args[0].casefold() == "--force"
+        raw = " ".join(args[1:] if force else args).strip()
+        if not raw:
+            await self.t.send(room, "Use `!get PATH`, a path in this chat's folder or a full one.", notice=True)
+            return
+        shown = render.plain(raw, 100)
+        base = Path(live.chat.cwd).expanduser()
+        given = Path(raw).expanduser()
+        given = given if given.is_absolute() else base / given
+        try:
+            real = await asyncio.to_thread(given.resolve)
+        except (OSError, RuntimeError) as exc:
+            await self.t.send(room, f"I can't read `{shown}`: {exc}.", notice=True)
+            return
+        why = None if force else secret_reason(given, real)
+        if why:
+            await self.t.send(room, f"I didn't send `{shown}`: {why}. If you do want it, send `!get --force {shown}`.",
+                              notice=True)
+            return
+        try:
+            st = await asyncio.to_thread(real.stat)
+        except OSError:
+            await self.t.send(room, f"No file at `{shown}`.", notice=True)
+            return
+        import stat as stat_mod
+
+        if stat_mod.S_ISDIR(st.st_mode):
+            await self.t.send(room, f"`{shown}` is a folder. Send a file.", notice=True)
+            return
+        if not stat_mod.S_ISREG(st.st_mode):
+            await self.t.send(room, f"`{shown}` isn't a regular file.", notice=True)
+            return
+        try:
+            await self.send_file(room, str(real), "")
+        except (OSError, PermissionError, LookupError, RuntimeError) as exc:
+            await self.t.send(room, f"I didn't send `{shown}`: {render.plain(str(exc), 200)}.", notice=True)
+
     async def _send_long(self, live: Live, head: str, body: str, filename: str) -> None:
         """Send a heading and text. Long text goes as a file, with the start shown."""
         room = live.chat.room_id
@@ -1884,7 +2075,7 @@ class Bridge(NotifyControls):
                 if live.session is None:
                     await self._set_typing(live, False)
                 live.voice_turn = False
-                await self.t.send(live.chat.room_id, f"Couldn't reach Claude: {exc}. Send your message again to retry.", notice=True)
+                await self.t.send(live.chat.room_id, f"Couldn't reach Claude: {exc}. Send `!retry` to send your message again.", notice=True)
 
     async def side_question(self, live: Live, question: str, event_id: str = "", room: str = "",
                             about: Any = None) -> None:
