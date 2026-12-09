@@ -217,6 +217,7 @@ def test_many_subagents_do_not_break_text():
     a = Activity()
     for i in range(55):
         a.feed({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": f"a{i}", "name": "Agent", "input": {"description": str(i)}}]}})
+        a.feed({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": f"a{i}", "content": "ok"}]}})
     a.new_segment()  # used to raise KeyError
     assert len(a.order) == 50
 

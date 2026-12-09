@@ -58,9 +58,11 @@ def test_wake_cannot_revive_a_closed_chat(make_bridge):
         await b.on_message(s.lobby, OWNER, "new gone")
         room = "!room1:test"
         await b.on_message(room, OWNER, "!close")
-        with pytest.raises(LookupError):
-            await b.notify(room, "late", wake=True)
+        n = len(t.texts(room))
+        # It goes to the lobby instead (see test_core_concurrency.py), and never starts the closed chat's Claude
+        assert await b.notify(room, "late", wake=True) == s.lobby
         assert room not in b.live
+        assert len(t.texts(room)) == n
     run(go())
 
 

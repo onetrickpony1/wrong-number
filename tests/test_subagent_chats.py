@@ -383,6 +383,8 @@ def test_numbers_stay_stable_and_go_on_after_a_restart(make_bridge, cfg):
         for i in range(55):  # past the 50 the list keeps
             ev = agent_event(f"a{i}", f"job {i}")
             live.activity.feed(ev)
+            live.activity.feed({"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": f"a{i}", "content": "ok"}]}})  # finished: may be dropped
         assert live.activity.number_of(live.activity.agents["a54"]) == 55
         assert live.activity.agent_detail(55)[0].startswith("**55. Explore: job 54**")
         assert live.activity.agent_detail(1) is None  # dropped from the list

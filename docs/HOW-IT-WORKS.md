@@ -233,6 +233,13 @@ next message starts it again with `--resume` and the conversation carries on. Ea
 hundred megabytes of memory, which is why `max_running` exists. Stopping a process also stops Claude's own
 background tasks, so Claude is told to start long watchers as detached processes.
 
+When `max_running` is reached, the chat that has been idle longest is put to sleep to make room; when every
+running chat is busy (working, waiting for an answer or running background subagents), one more starts anyway.
+Each start, including spawning the process, happens under one lock, so two chats starting at once both count.
+Lock order: a chat's own lock (starting and stopping it), then the start lock; under the start lock nothing waits
+for another chat's lock, so a message to the chat being put to sleep can't hang both. When Claude stops, any
+way, its subagents are marked stopped, background ones included.
+
 ## Reliability
 
 - Each Matrix event is handled in its own task. A failure is logged and never stops the bridge, and each room's
@@ -492,6 +499,12 @@ bridge is running (so the token never goes to a program sitting on an old port),
 straight to 127.0.0.1 and never through an HTTP proxy. Sessions get the variable `WRONG_NUMBER_CHAT` set
 to their own room, so `wrong-number notify` run by Claude goes into its own chat by default. With `--wake`, the text
 is also sent to Claude as a message starting with `[notification]`.
+
+A message for a chat that has closed since (a watcher can outlive its chat, which closes after `close_idle_days`)
+goes to the lobby instead, naming the chat and giving `resume SESSION-ID` to open it again. `--wake` never starts
+a closed chat's Claude; the lobby message says Claude hasn't seen it. The control port's `/notify` answers
+`200 {"ok": true, "room": ROOM}` with the room it was posted in (the lobby here), `404` for a chat it never knew,
+and `502` when the chat server didn't take the message.
 
 ## Code map
 

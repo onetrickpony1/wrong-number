@@ -63,6 +63,23 @@
   `joiner.py` to `/usr/local/lib/wrong-number` and restart the helper (see the setup guide).
 - The auto-join helper only accepts an invite when every invite to you in it comes from the bot. Another server
   could put a fake "the bot invited you" line in front of its own invite and get you joined to its room.
+- Two chats could hang for good when `max_running` put one to sleep just as a message, `/btw` or `notify --wake`
+  for it arrived. After that no sleeping chat could start again, idle chats stopped closing, and shutdown hung.
+- `max_running` held only when chats started one after another: two sleeping chats woken at once could both start
+  without checking it. Each start now sees the others.
+- A background subagent of a Claude that stopped (a restart, a crash, `max_running`, an account switch) counted
+  as running for ever when it had no subagent chat (`subagent_chats = false`, or past the 20-chat limit), so the
+  chat never went to sleep or closed. Every subagent now stops with its Claude, as `!agents` shows.
+- A background subagent still running after 50 more subagents had started was dropped from the chat's list, so
+  its finish was never announced, its subagent chat never got the report, and the chat could be put to sleep
+  while it worked. Running subagents now stay; finished ones make room.
+- `wrong-number notify` for a chat that has closed (since chats close after 3 unused days, a watcher started in
+  it can easily outlive it) was dropped without a trace. It now goes to the lobby, saying which chat it was for
+  and how to open it again (`resume SESSION-ID`). `--wake` doesn't start a closed chat's Claude.
+- When Claude crashed but a helper it started kept its output open, a message sent in the next 3 seconds hid the
+  crash: no "Claude stopped (exit code N)" note, and its progress message and subagent chats stayed "working".
+- The note "That reply is to another message" was posted twice.
+- `!agent ²` (or another digit that isn't 0 to 9) gave no answer at all. It now says how to use `!agent N`.
 
 ## 0.3.0 - 2026-11-28
 

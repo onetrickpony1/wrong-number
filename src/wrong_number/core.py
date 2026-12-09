@@ -392,6 +392,7 @@ class Bridge(NotifyControls):
         # These skip the room's queue, so they work while a file is still downloading
         # or a voice message is being transcribed: !stop, and answers to a waiting question.
         chat = self.state.chats.get(room_id)
+        noted: str | None = None  # the question the "reply is to another message" note was already posted for
         if chat and not chat.closed:
             self._touch(chat)
             live = self._live(chat)
@@ -410,8 +411,11 @@ class Bridge(NotifyControls):
                 return
             if terminal and word not in CHAT_COMMANDS and live.waiting:
                 await self.t.send(room_id, TERMINAL_NOT_ANSWER, notice=True, quiet=True)
-            elif not terminal and word not in CHAT_COMMANDS and await self._answer(live, text, arrived, reply_to):
-                return
+            elif not terminal and word not in CHAT_COMMANDS:
+                if live.waiting and reply_to and reply_to != live.prompt_event:
+                    noted = live.prompt_event
+                if await self._answer(live, text, arrived, reply_to):
+                    return
         # One message at a time per room, in order, without holding up other rooms.
         async with self._inbox.setdefault(room_id, asyncio.Lock()):
             if room_id == self.state.lobby:
@@ -428,11 +432,12 @@ class Bridge(NotifyControls):
                     return  # refused above
                 await self._chat_command(live, word, [] if word == "close" else parts[1:])
                 return
-            if not terminal and await self._answer(live, text, arrived, reply_to):
+            if not terminal and await self._answer(live, text, arrived, reply_to, noted=noted):
                 return
             await self._to_claude(live, text, arrived=arrived)
 
-    async def _answer(self, live: Live, text: str, arrived: float, reply_to: str = "", spoken: bool = False) -> bool:
+    async def _answer(self, live: Live, text: str, arrived: float, reply_to: str = "", spoken: bool = False,
+                      noted: str | None = None) -> bool:
         """Use a message as the answer to the waiting question, if it is one.
 
         Only a message that arrived after the question appeared counts, so a
@@ -444,6 +449,8 @@ class Bridge(NotifyControls):
             return False
         room = live.chat.room_id
         if reply_to and reply_to != live.prompt_event:
+            if noted == live.prompt_event:
+                return False  # said already, before the message waited its turn
             await self.t.send(room, "That reply is to another message, not the waiting question, so it went to Claude as "
                               "a message. To answer the question, tap it, reply to it, or send your answer on its own.",
                               notice=True, quiet=True)
@@ -1030,13 +1037,23 @@ class Bridge(NotifyControls):
         await self.archive_room(old)
 
     async def notify(self, target: str, text: str, wake: bool = False, wait_wake: bool = True) -> str:
-        """Post a message from outside (the notify command). Returns the room used."""
+        """Post a message from outside (the notify command). Returns the room used.
+
+        A message for a chat that has closed since (a detached watcher outliving its chat) goes to the lobby,
+        saying which chat it was for and how to open it again. Raises LookupError for a chat never known."""
         chat = self.state.find(target) if target else None
-        if target and chat is None:
+        gone = self._closed_chat(target) if target and chat is None else None
+        if target and chat is None and gone is None:
             raise LookupError(f"no open chat called {target!r}")
         room = chat.room_id if chat else self.state.lobby
         # Marked as coming from a program, so it can't pass as one of wrong-number's own questions
         shown = f"📣 **Message from a program on your computer**\n\n{text}"
+        if gone is not None:
+            again = (f"`resume {gone.session_id}` opens it again here" if gone.session_id
+                     else "`claude --resume` can open it in a terminal")
+            woke = " It asked to wake that chat's Claude, so Claude hasn't seen it." if wake else ""
+            shown = (f"📣 **Message from a program on your computer** for **{render.plain(gone.name, 100)}**, "
+                     f"a chat that has closed.{woke} {again}.\n\n{text}")
         live = self.live.get(room)
         if live and live.waiting:
             shown += "\n\n_A question above is still waiting for your answer._"
@@ -1050,6 +1067,15 @@ class Bridge(NotifyControls):
             else:
                 self._spawn(self._to_claude(self._live(chat), f"[notification] {text}"))
         return room
+
+    def _closed_chat(self, target: str) -> Chat | None:
+        """A closed chat by room ID or name (the newest of that name), for a notify that came too late."""
+        chat = self.state.chats.get(target)
+        if chat is not None:
+            return chat if chat.closed else None
+        wanted = target.strip().casefold()
+        named = [c for c in self.state.chats.values() if c.closed and c.name.casefold() == wanted]
+        return named[-1] if named else None
 
     async def on_account_switch(self, who: str, signed_in: bool = True) -> None:
         """The computer's Claude sign-in changed (see accounts.py)."""
@@ -1414,7 +1440,9 @@ class Bridge(NotifyControls):
         elif cmd == "agents":
             await self.t.send(room, live.activity.agent_list(), notice=True)
         elif cmd == "agent":
-            detail = live.activity.agent_detail(int(args[0])) if args and args[0].isdigit() else None
+            # isdigit() alone takes "²", which int() refuses
+            detail = (live.activity.agent_detail(int(args[0]))
+                      if args and args[0].isascii() and args[0].isdigit() else None)
             if detail is None:
                 await self.t.send(room, "Use `!agent N` with a number from `!agents`.", notice=True)
             else:
@@ -1521,19 +1549,24 @@ class Bridge(NotifyControls):
             if live.chat.closed or self.live.get(live.chat.room_id) is not live:
                 return
             try:
-                if live.session is None or not live.session.running:
-                    async with self._start_lock:  # two chats starting at once can't both skip max_running
-                        await self._make_room_for_one(live)
-                        live.session = self._new_session(live)
                 if arrived is not None and arrived < live.user_stopped_at:
                     # Sent before !stop, but its turn came after (queued behind a start or a download)
                     preview = text if isinstance(text, str) else "your file"
                     await self.t.send(live.chat.room_id, f"Not sent to Claude, because you sent !stop after it: {render.plain(preview, 80)}", notice=True)
                     return
+                if live.session is None or not live.session.running:
+                    await self._start_session(live)
                 await live.session.send(text)
             except OSError as exc:  # includes BrokenPipeError and a missing command
                 log.exception("sending to claude failed")
-                live.session = None
+                failed = live.session
+                if failed is not None and failed.proc is not None and not failed.running and not failed.retired:
+                    await self._session_died(live)  # it died: its ended() says how
+                else:
+                    live.session = None
+                    if failed is not None:
+                        failed.retired = True
+                        self._spawn(failed.stop())  # don't leave a process behind that nothing tracks
                 live.voice_turn = False
                 await self.t.send(live.chat.room_id, f"Couldn't reach Claude: {exc}. Send your message again to retry.", notice=True)
 
@@ -1597,25 +1630,38 @@ class Bridge(NotifyControls):
             if live.chat.closed or self.live.get(live.chat.room_id) is not live:
                 raise LookupError("the chat is closed")
             if live.session is None or not live.session.running:
-                async with self._start_lock:
-                    await self._make_room_for_one(live)
-                    live.session = self._new_session(live)
-                try:
-                    await live.session.start()
-                except OSError:
-                    live.session = None
-                    raise
+                await self._start_session(live)
             return live.session
+
+    async def _start_session(self, live: Live) -> None:
+        """Start (resume) the chat's Claude. Called with live.life_lock held. Raises OSError when it can't start.
+
+        Lock order: a chat's life_lock, then _start_lock. Under _start_lock nothing waits for another chat's
+        life_lock (its holder may be waiting for _start_lock). The process is spawned under _start_lock, so two
+        chats starting at once can't both slip past max_running."""
+        if live.session is not None and not live.session.running:
+            await self._session_died(live)  # it died and its reader hasn't said so yet (a helper holds its output)
+        async with self._start_lock:
+            await self._make_room_for_one(live)
+            live.session = self._new_session(live)
+            try:
+                await live.session.start()
+            except OSError:
+                live.session = None
+                raise
 
     async def _make_room_for_one(self, starting: Live) -> None:
         running = [l for l in self.live.values() if l is not starting and l.session and l.session.running]
         if len(running) < max(1, self.cfg.max_running):
             return
-        idle = [l for l in running if not l.session.busy and not l.waiting and not l.activity.background_running()]
+        # A chat whose life_lock is held is starting, sending or stopping: not idle
+        idle = [l for l in running if not l.session.busy and not l.waiting and not l.activity.background_running()
+                and not l.life_lock.locked()]
         if idle:
             oldest = min(idle, key=lambda l: l.session.last_active)
             log.info("max_running reached, putting %s to sleep", oldest.chat.name)
-            await self._stop_session(oldest)
+            # Its session runs, so no start of it is in progress: no need to wait for its life_lock (see above)
+            await self._stop_session(oldest, wait_for_start=False)
         else:
             log.info("max_running reached but every chat is busy; starting one more")
 
@@ -1717,17 +1763,13 @@ class Bridge(NotifyControls):
                 self._save()
 
         async def ended(code: int | None, stderr: str) -> None:
-            if not current():
+            if me[0].retired:
                 return  # stopped on purpose
-            # Cleared before any await: a message arriving meanwhile must start a fresh
-            # session that stays tracked, not one this handler then overwrites.
-            live.session = None
-            live.always = False
-            live.polls.clear()  # no vote comes from a process that stopped
-            _stop_reply(live)
-            self.subchats.parent_stopped(room)
-            await self._abandon_progress(live, "■ Claude stopped")
-            await self._set_typing(live, False)
+            if current():
+                await self._session_died(live)
+                await self._set_typing(live, False)
+            # else a message came after it died (a helper held its output, so this comes late) and started a new
+            # one, which tidied up after this one first (_start_session): only the report is left.
             if not live.chat.closed:
                 msg = f"Claude stopped (exit code {code}). Your next message starts it again."
                 if stderr:
@@ -2022,6 +2064,18 @@ class Bridge(NotifyControls):
         if end["voice"] and end["turn_text"] and self.speaker and self.cfg.voice_replies:
             self._spawn(self._speak(live, "\n\n".join(end["turn_text"])))
 
+    async def _session_died(self, live: Live) -> None:
+        """The chat's Claude stopped by itself (a crash): tidy up after it. The report comes from its ended()."""
+        # Cleared before any await: a message arriving meanwhile must start a fresh
+        # session that stays tracked, not one this then overwrites.
+        live.session = None
+        live.always = False
+        live.polls.clear()  # no vote comes from a process that stopped
+        _stop_reply(live)
+        self.subchats.parent_stopped(live.chat.room_id)
+        live.activity.stop_running()
+        await self._abandon_progress(live, "■ Claude stopped")
+
     async def _abandon_progress(self, live: Live, mark: str) -> None:
         """A turn ended without finishing (stopped, restarted, crashed): close its progress message."""
         live.turn_gen += 1
@@ -2064,12 +2118,15 @@ class Bridge(NotifyControls):
             except Exception:
                 log.debug("typing notice failed", exc_info=True)
 
-    async def _stop_session(self, live: Live, everything: bool = False) -> None:
+    async def _stop_session(self, live: Live, everything: bool = False, wait_for_start: bool = True) -> None:
         # Detach first, so a message that arrives meanwhile starts a fresh process
         # (with --resume) instead of writing into the one that is closing.
         # With everything=True (closing, shutting down) that fresh one is stopped too.
+        # wait_for_start=False: don't take live.life_lock (the caller holds _start_lock, see _start_session).
         was_busy = bool(live.session and live.session.busy)
         session, live.session = live.session, None
+        if session is not None:
+            session.retired = True
         if session is not None:  # Claude's last work counts as use, whichever way the session ends
             worked = time.time() - (time.monotonic() - session.last_active)
             if worked > live.chat.last_used:
@@ -2081,9 +2138,17 @@ class Bridge(NotifyControls):
         _stop_reply(live)
         if session is not None:
             self.subchats.parent_stopped(live.chat.room_id)
+            live.activity.stop_running()  # background ones too, with or without a subagent chat
         if was_busy:
             await self._abandon_progress(live, "■ Stopped")
         await self._set_typing(live, False)
+        if not wait_for_start:
+            try:
+                if session is not None:
+                    await session.stop()
+            except Exception:
+                log.exception("stopping %s failed", live.chat.name)
+            return
         async with live.life_lock:
             # A start that was in progress has finished by now; stop that one too.
             for s in (session, live.session if everything else None):
@@ -2091,6 +2156,7 @@ class Bridge(NotifyControls):
                     continue
                 if s is live.session:
                     live.session = None
+                    s.retired = True
                 try:
                     await s.stop()
                 except Exception:

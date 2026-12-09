@@ -1,0 +1,302 @@
+"""Starting and stopping sessions at once: max_running, crashes, background subagents, late notifications."""
+import asyncio
+import time
+
+import pytest
+
+from wrong_number.activity import Activity
+
+OWNER = "@me:test"
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+@pytest.mark.parametrize("to_a", ["again A", "/btw what was it?"])
+def test_putting_a_chat_to_sleep_while_it_gets_a_message_does_not_hang(make_bridge, cfg, to_a):
+    """max_running=1: chat B's start puts idle chat A to sleep. A message (or side question) for A arriving while
+    that stop waits on the network used to hang both chats for good (_start_lock against A's life_lock)."""
+    async def go():
+        cfg.max_running = 1
+        b, t, s = make_bridge()
+        await b.on_message(s.lobby, OWNER, "new A")
+        await b.on_message(s.lobby, OWNER, "new B")
+        A, B = "!room1:test", "!room2:test"
+        await b.on_message(A, OWNER, "hi")
+        await t.wait_for(lambda: "echo:hi" in t.texts(A))
+        await t.until(lambda: not b.live[A].session.busy)
+        inner = t.typing
+        gate = asyncio.Event()
+
+        async def slow_typing(room, on):
+            if room == A and not on and b.live[A].session is None:
+                gate.set()
+                await asyncio.sleep(0.3)  # a network round trip
+            await inner(room, on)
+
+        t.typing = slow_typing
+        tb = asyncio.create_task(b.on_message(B, OWNER, "hello B"))
+        await gate.wait()
+        ta = asyncio.create_task(b.on_message(A, OWNER, to_a))
+        done, pending = await asyncio.wait({ta, tb}, timeout=8)
+        assert not pending, "both chats hang"
+        await t.wait_for(lambda: "echo:hello B" in t.texts(B))
+        if to_a.startswith("/btw"):
+            await t.wait_for(lambda: any("Side answer" in x for x in t.texts(A)))
+        else:
+            await t.wait_for(lambda: "resumed echo:again A" in t.texts(A))
+        await asyncio.wait_for(b.shutdown(), 15)
+    run(go())
+
+
+def test_two_sleeping_chats_starting_at_once_keep_max_running(make_bridge, cfg, caplog):
+    """The process is spawned under _start_lock, so the second start sees the first as running. It used to see
+    nothing (the first had no process yet) and start without checking max_running."""
+    async def go():
+        cfg.max_running = 1
+        b, t, s = make_bridge()
+        await b.on_message(s.lobby, OWNER, "new A")
+        await b.on_message(s.lobby, OWNER, "new B")
+        await b.on_message(s.lobby, OWNER, "new C")
+        A, B, C = "!room1:test", "!room2:test", "!room3:test"
+        await b.on_message(C, OWNER, "hi C")
+        await t.wait_for(lambda: "echo:hi C" in t.texts(C))
+        await t.until(lambda: not b.live[C].session.busy)
+        caplog.set_level("INFO", logger="wrong_number.core")
+        await asyncio.gather(b.on_message(A, OWNER, "hi A"), b.on_message(B, OWNER, "hi B"))
+        await t.wait_for(lambda: "echo:hi A" in t.texts(A) and "echo:hi B" in t.texts(B))
+        said = [r.getMessage() for r in caplog.records if "max_running reached" in r.getMessage()]
+        # The first start put C to sleep; the second saw the first one running (busy, so it started one more)
+        assert len(said) == 2 and "putting C to sleep" in said[0]
+        assert b.live[C].session is None
+        await b.shutdown()
+    run(go())
+
+
+@pytest.mark.parametrize("subagent_chats", [False, True])
+def test_background_subagent_stops_with_its_claude(make_bridge, cfg, subagent_chats):
+    """Without a subagent chat (turned off, or past the 20-chat limit) a stopped Claude's background subagent
+    used to count as running for ever: the chat was never put to sleep or closed."""
+    async def go():
+        cfg.subagent_chats = subagent_chats
+        b, t, s = make_bridge()
+        await b.on_message(s.lobby, OWNER, "new A")
+        A = "!room1:test"
+        await b.on_message(A, OWNER, "bgstuck")
+        await t.wait_for(lambda: "started bg" in t.texts(A))
+        await t.until(lambda: not b.live[A].session.busy)
+        live = b.live[A]
+        assert live.activity.background_running()
+        await b.on_message(A, OWNER, "!restart")
+        assert not live.activity.background_running()
+        assert live.activity.agents["toolu_s"].status == "stopped"
+        assert not b._in_use(s.chats[A])
+        await b.on_message(A, OWNER, "hi")
+        await t.wait_for(lambda: "resumed echo:hi" in t.texts(A))
+        await t.until(lambda: not b.live[A].session.busy)
+        b.live[A].session.last_active -= 10_000
+        await b.reap_idle()
+        assert b.live[A].session is None  # put to sleep
+        s.chats[A].last_used = time.time() - 30 * 86400
+        assert await b.close_idle(3 * 86400, "x")
+        await b.shutdown()
+    run(go())
+
+
+def test_background_subagent_crash_marks_it_stopped(make_bridge, cfg):
+    async def go():
+        cfg.subagent_chats = False
+        b, t, s = make_bridge()
+        await b.on_message(s.lobby, OWNER, "new A")
+        A = "!room1:test"
+        await b.on_message(A, OWNER, "bgstuck")
+        await t.wait_for(lambda: "started bg" in t.texts(A))
+        await t.until(lambda: not b.live[A].session.busy)
+        live = b.live[A]
+        await b.on_message(A, OWNER, "crash")
+        await t.wait_for(lambda: any("exit code 3" in x for x in t.texts(A)))
+        assert not live.activity.background_running()
+        await b.shutdown()
+    run(go())
+
+
+def _agent(aid, bg=False):
+    return {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": aid, "name": "Agent",
+            "input": {"description": aid, "run_in_background": bg}}]}}
+
+
+def _result(aid, text="ok"):
+    return {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": aid, "content": text}]}}
+
+
+def test_running_background_subagent_is_never_dropped_from_the_list():
+    a = Activity()
+    a.feed(_agent("bg", True))
+    a.feed({"type": "system", "subtype": "task_started", "task_id": "tbg", "tool_use_id": "bg"})
+    a.feed(_result("bg", "Async agent launched successfully."))
+    for i in range(60):
+        a.feed(_agent(f"fg{i}"))
+        a.feed(_result(f"fg{i}"))
+    assert "bg" in a.agents and len(a.order) == 50  # the oldest finished ones went instead
+    assert a.background_running()
+    a.feed({"type": "system", "subtype": "task_updated", "task_id": "tbg", "patch": {"status": "completed"}})
+    a.feed({"type": "system", "subtype": "task_notification", "task_id": "tbg", "tool_use_id": "bg",
+            "status": "completed", "summary": "done"})
+    assert a.agents["bg"].status == "completed" and a.agents["bg"].result == "done"
+    assert a.finished_in_background == [a.agents["bg"]]
+    assert a.number_of(a.agents["bg"]) == 1
+    assert not a.background_running()
+
+
+def test_many_running_subagents_are_all_kept():
+    a = Activity()
+    for i in range(55):
+        a.feed(_agent(f"a{i}"))
+    assert len(a.order) == 55  # none finished, so none dropped
+    a.stop_running()
+    a.feed(_agent("last"))
+    assert len(a.order) == 50 and "last" in a.agents
+
+
+def test_events_for_unknown_tasks_change_nothing():
+    a = Activity()
+    a.feed(_agent("x", True))
+    a.feed(_result("x", "Async agent launched successfully."))
+    for ev in (
+        {"type": "system", "subtype": "task_updated", "task_id": "nope", "patch": {"status": "completed"}},
+        {"type": "system", "subtype": "task_notification", "task_id": "nope", "status": "completed"},
+        {"type": "system", "subtype": "task_notification", "tool_use_id": ["odd"], "task_id": 7},
+        {"type": "system", "subtype": "task_updated", "tool_use_id": "x", "patch": "odd"},
+    ):
+        assert a.feed(ev) is False
+    assert a.agents["x"].running and not a.finished_in_background
+    a.feed({"type": "system", "subtype": "task_notification", "tool_use_id": "x", "status": {"odd": 1}})
+    assert a.agents["x"].status == "completed"
+
+
+def test_notify_wake_to_a_closed_chat_goes_to_the_lobby(make_bridge):
+    """Chats close by themselves after 3 idle days; a detached watcher's notify --wake used to be lost (404)."""
+    async def go():
+        b, t, s = make_bridge()
+        await b.on_message(s.lobby, OWNER, "new A")
+        A = "!room1:test"
+        await b.on_message(A, OWNER, "hi")
+        await t.wait_for(lambda: "echo:hi" in t.texts(A))
+        sid = s.chats[A].session_id
+        s.chats[A].last_used = time.time() - 4 * 86400
+        b.live[A].session.last_active -= 4 * 86400
+        await b.close_stale()
+        assert s.chats[A].closed
+        n, m = len(t.texts(s.lobby)), len(t.texts(A))
+        assert await b.notify(A, "PR #12 merged", wake=True) == s.lobby
+        shown = "\n".join(t.texts(s.lobby)[n:])
+        assert "PR #12 merged" in shown and "**A**" in shown and f"resume {sid}" in shown
+        assert "hasn't seen it" in shown
+        assert len(t.texts(A)) == m and A not in b.live
+        assert await b.notify("a", "by name") == s.lobby  # by its name too
+        with pytest.raises(LookupError):
+            await b.notify("never-was", "x")
+        await b.shutdown()
+    run(go())
+
+
+def test_notify_to_a_closed_chat_over_the_control_port(make_bridge, monkeypatch):
+    from wrong_number import control
+
+    monkeypatch.setattr(control, "bridge_running", lambda: True)
+
+    async def go():
+        b, t, s = make_bridge()
+        await b.on_message(s.lobby, OWNER, "new A")
+        A = "!room1:test"
+        await b.on_message(A, OWNER, "!close")
+        server = await control.start_control(b, s)
+        try:
+            reply = await asyncio.to_thread(control.send_notify, s, "late news", A, True)
+        finally:
+            server.close()
+            await server.wait_closed()
+        assert reply == {"ok": True, "room": s.lobby}
+        await t.wait_for(lambda: any("late news" in x for x in t.texts(s.lobby)))
+        await b.shutdown()
+    run(go())
+
+
+def test_crash_is_reported_when_a_message_starts_a_new_session_first(make_bridge):
+    """Claude exits (code 4) but a helper it left holds stdout, so its reader waits ~3 s before saying so. A
+    message in that window starts a new process; the crash note used to be lost."""
+    async def go():
+        b, t, s = make_bridge()
+        await b.on_message(s.lobby, OWNER, "new A")
+        A = "!room1:test"
+        await b.on_message(A, OWNER, "hi")
+        await t.wait_for(lambda: "echo:hi" in t.texts(A))
+        old = b.live[A].session
+        await b.on_message(A, OWNER, "orphan")
+        await t.until(lambda: old.proc.returncode is not None)
+        await b.on_message(A, OWNER, "after")
+        await t.wait_for(lambda: "resumed echo:after" in t.texts(A))
+        new = b.live[A].session
+        await t.wait_for(lambda: any("exit code 4" in x for x in t.texts(A)), timeout=10)
+        assert b.live[A].session is new and new.running  # the new one is left alone
+        await b.on_message(A, OWNER, "more")
+        await t.wait_for(lambda: "resumed echo:more" in t.texts(A))
+        await b.shutdown()
+    run(go())
+
+
+def test_stopping_on_purpose_is_not_reported_as_a_crash(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        await b.on_message(s.lobby, OWNER, "new A")
+        A = "!room1:test"
+        await b.on_message(A, OWNER, "hi")
+        await t.wait_for(lambda: "echo:hi" in t.texts(A))
+        await b.on_message(A, OWNER, "!restart")
+        await b.on_message(A, OWNER, "x")
+        await t.wait_for(lambda: "resumed echo:x" in t.texts(A))
+        await asyncio.sleep(0.5)
+        assert not any("exit code" in x for x in t.texts(A))
+        await b.shutdown()
+    run(go())
+
+
+def test_reply_to_another_message_note_comes_once(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        await b.on_message(s.lobby, OWNER, "new A")
+        A = "!room1:test"
+        await b.on_message(A, OWNER, "ask")
+        await t.wait_for(lambda: any("Allow Bash?" in x for x in t.texts(A)))
+        await b.on_message(A, OWNER, "what does rm do", reply_to="$ev1")
+        assert sum("That reply is to another message" in x for x in t.texts(A)) == 1
+        await b.on_message(A, OWNER, "no")
+        await b.shutdown()
+    run(go())
+
+
+def test_agent_with_a_superscript_digit_gets_an_answer(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        await b.on_message(s.lobby, OWNER, "new c")
+        room = "!room1:test"
+        await b.on_message(room, OWNER, "!agent ²")
+        assert "Use `!agent N`" in t.texts(room)[-1]
+        await b.shutdown()
+    run(go())
+
+
+def test_pipes_are_closed_when_a_helper_held_the_output(make_bridge):
+    """Left to garbage collection, the subprocess transport was closed after the event loop ("Event loop is
+    closed" in BaseSubprocessTransport.__del__)."""
+    async def go():
+        b, t, s = make_bridge()
+        await b.on_message(s.lobby, OWNER, "new A")
+        A = "!room1:test"
+        await b.on_message(A, OWNER, "orphan")
+        old = b.live[A].session
+        await t.wait_for(lambda: any("exit code 4" in x for x in t.texts(A)), timeout=10)
+        assert old.proc._transport.is_closing()
+        await b.shutdown()
+    run(go())

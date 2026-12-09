@@ -16,6 +16,7 @@ from .render import one_line, plain, tool_summary
 
 AGENT_TOOLS = ("Agent", "Task")
 MAX_LINES = 12
+MAX_AGENTS = 50  # subagents kept for !agents; running ones are never dropped
 
 
 @dataclass
@@ -125,7 +126,10 @@ class Activity:
             return changed
         if kind == "system":
             sub = event.get("subtype")
-            agent = self.agents.get(event.get("tool_use_id", "")) or self._by_task(event.get("task_id", ""))
+            # An unknown ID (a task that isn't a subagent, or odd input) finds nothing and changes nothing
+            tid, task = event.get("tool_use_id"), event.get("task_id")
+            agent = (self.agents.get(tid) if isinstance(tid, str) else None) or self._by_task(
+                task if isinstance(task, str) else "")
             if sub == "task_started" and agent:
                 agent.description = one_line(event.get("description") or agent.description, 120)
                 agent.task_id = event.get("task_id") or agent.task_id
@@ -135,7 +139,8 @@ class Activity:
                 # The CLI sends task_updated (completed) first, then this one.
                 if agent.background and agent not in self.finished_in_background and not agent.announced:
                     self.finished_in_background.append(agent)
-                agent.status = event.get("status") or "completed"
+                status = event.get("status")
+                agent.status = status if status in ("completed", "failed", "stopped") else "completed"
                 agent.ended = time.monotonic()
                 agent.output_file = event.get("output_file") or agent.output_file
                 summary = event.get("summary") or event.get("result") or ""
@@ -143,7 +148,8 @@ class Activity:
                     agent.result = str(summary)
                 return True
             if sub == "task_updated" and agent and agent.running:
-                status = (event.get("patch") or {}).get("status")
+                patch = event.get("patch")
+                status = patch.get("status") if isinstance(patch, dict) else None
                 if status in ("completed", "failed", "stopped"):
                     agent.status, agent.ended = status, time.monotonic()
                     if agent.background and not agent.announced and agent not in self.finished_in_background:
@@ -175,11 +181,22 @@ class Activity:
         self.order.append(tool_use_id)
         if not parent:
             self.segment_agents.append(tool_use_id)  # nested ones show in their parent's own chat
-        if len(self.order) > 50:  # keep the list bounded
-            old = self.order.pop(0)
+        while len(self.order) > MAX_AGENTS:  # keep the list bounded
+            # Drop the oldest finished one. One still running stays, or its end would never be seen.
+            old = next((t for t in self.order if not self.agents[t].running), None)
+            if old is None:
+                break
+            self.order.remove(old)
             self.agents.pop(old, None)
             if old in self.segment_agents:
                 self.segment_agents.remove(old)
+
+    def stop_running(self) -> None:
+        """The chat's Claude stopped (any way): its subagents, background ones too, stopped with it."""
+        now = time.monotonic()
+        for agent in self.agents.values():
+            if agent.running:
+                agent.status, agent.ended = "stopped", now
 
     def _add_line(self, line: str) -> None:
         self.lines.append(line)

@@ -196,6 +196,13 @@ for line in sys.stdin:
         out({"type": "system", "subtype": "task_updated", "task_id": "tg", "patch": {"status": "completed"}})
         out({"type": "system", "subtype": "task_notification", "task_id": "tg", "tool_use_id": g, "status": "completed", "summary": "The build passed."})
         continue
+    elif body == "bgstuck":
+        # A background subagent that never ends (until the process stops)
+        g = "toolu_s"
+        tool_use(None, g, "Agent", {"description": "Watch forever", "subagent_type": "general-purpose", "prompt": "Watch.", "run_in_background": True})
+        out({"type": "system", "subtype": "task_started", "task_id": "ts1", "tool_use_id": g, "description": "Watch forever"})
+        tool_result(None, g, "Async agent launched successfully.")
+        text("started bg")
     elif body == "numbered":
         import time
         time.sleep(1.0)  # still working: a poll sent now waits in stdin

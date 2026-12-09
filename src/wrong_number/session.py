@@ -161,6 +161,7 @@ class ClaudeSession:
         self.proc: asyncio.subprocess.Process | None = None
         self.busy = False
         self.stopping = False
+        self.retired = False  # the bridge let go of it on purpose (stopping it), so its end isn't a crash
         self.last_active = time.monotonic()
         self._reader: asyncio.Task | None = None
         self._stderr_tail: list[str] = []
@@ -383,6 +384,11 @@ class ClaudeSession:
                     self._kill(self.proc)  # its leftover helpers (detached ones, with setsid, are spared)
                     lines.cancel()
                     await asyncio.wait({lines})
+                    # Close our ends of the pipes now: left to garbage collection, the transport is closed
+                    # after the event loop is (a ResourceWarning and "Event loop is closed")
+                    transport = getattr(self.proc, "_transport", None)
+                    if transport is not None:
+                        transport.close()
         except asyncio.CancelledError:
             # Cancelled while the process still runs (shutdown): stop it, so the wait below ends
             lines.cancel()
