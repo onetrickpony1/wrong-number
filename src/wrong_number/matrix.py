@@ -951,6 +951,8 @@ class MatrixTransport:
 
 def _reply_to(relates: dict) -> str:
     """The event a message replies to, from its m.relates_to, or ""."""
+    if relates.get("is_falling_back") is True:
+        return ""  # a message in a thread: its m.in_reply_to only points at the thread's latest message
     reply = relates.get("m.in_reply_to")
     event_id = reply.get("event_id", "") if isinstance(reply, dict) else ""
     return event_id if isinstance(event_id, str) else ""

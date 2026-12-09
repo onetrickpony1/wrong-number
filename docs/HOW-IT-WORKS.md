@@ -603,10 +603,14 @@ do this one in TypeScript
   always looks the message up itself. Nothing is saved to disk for this.
 - Only messages from the bot or from you are quoted. One from anyone else is named ("a message from someone
   else") but not shown. When the message can't be loaded, Claude gets your text with a short note saying so.
-- A quote over 1,500 characters keeps its start and end. Its own `«`, `»`, `[` and `]` are swapped for
-  look-alikes and invisible or direction-changing characters are taken out, so a quoted message can't end the
-  quote and pass for your words.
-- A message too big for one Matrix event is sent in parts; replying to one part quotes that part.
+- A quote over 1,500 characters keeps its start and end and says how much was left out. Its own `«`, `»`, `[`
+  and `]` are swapped for look-alikes, and invisible, direction-changing, control and private-use characters
+  are taken out, so a quoted message can't end the quote and pass for your words.
+- A long reply is posted in parts, and replying to one part quotes that part. A part still too big for one
+  Matrix event is split in two once more: replying to its second half quotes the whole part, and replying to
+  the first half quotes that half (fetched from the server).
+- Replying to one of Claude's spoken replies quotes what it said.
+- Messages in a thread aren't replies: they go to Claude without a quote.
 - A reply on the waiting question answers it as before (see Permissions). A reply to another message, typed or
   spoken, goes to Claude with its quote, and the chat says it didn't answer the question.
 - Lines typed in `wrong-number open` are never replies. Mirror and subagent chats don't take messages.

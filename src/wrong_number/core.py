@@ -545,7 +545,7 @@ class Bridge(NotifyControls):
             return quotes.frame(None, "", text)
         sender = event.get("sender")
         role = quotes.BOT if sender == self.cfg.user_id else quotes.OWNER if sender == self.cfg.owner else quotes.OTHER
-        body = quotes.fetched_text(event) if role != quotes.OTHER else ""
+        body = quotes.fetched_text(event).replace("\0", " ") if role != quotes.OTHER else ""
         if role != quotes.OTHER:
             self.remembered.add(room_id, reply_to, role, body)
         return quotes.frame(role, body, text)
@@ -2488,7 +2488,10 @@ class Bridge(NotifyControls):
         path = self._outgoing(live, "reply.ogg")
         try:
             seconds = await self.speaker.speak(spoken, path)
-            await self.t.send_file(live.chat.room_id, str(path), "", voice_seconds=seconds)
+            event_id = await self.t.send_file(live.chat.room_id, str(path), "", voice_seconds=seconds)
+            # A reply to the voice message quotes what was said, not just the recording's name
+            self.remember(live.chat.room_id, event_id, quotes.BOT,
+                          quotes.file_text("a voice message", path.name, transcript=text))
         except Exception:
             log.exception("spoken reply failed")
 

@@ -8,7 +8,7 @@ else (older, or from before a restart) is fetched from the server by the bridge.
 from __future__ import annotations
 
 import json
-import re
+import unicodedata
 from collections import OrderedDict
 
 KEEP = 2000  # messages remembered, over all chats
@@ -18,8 +18,10 @@ FETCH_TIMEOUT = 5  # seconds to wait for the server to hand over a message not r
 
 BOT, OWNER, OTHER = "bot", "owner", "other"
 
-# Invisible and direction-changing characters, which could hide or reorder text in the quote
-_HIDDEN = re.compile(r"[\x00-\x08\x0b-\x1f\x7f​-‏‪-‮⁠-⁩﻿]")
+# Characters that could hide or reorder text in the quote: format (invisible, direction-changing, tag
+# characters), control (but newline and tab), private-use and lone surrogate characters
+_HIDDEN = {"Cf", "Cc", "Co", "Cs"}
+_BREAKS = {"\r\n": "\n", "\r": "\n", "\u2028": "\n", "\u2029": "\n", "\x85": "\n"}
 # Anything that could close the quote or the bracket around it, or open a new one
 _FRAME = str.maketrans({"«": "‹", "»": "›", "[": "(", "]": ")", "‹": "‹", "›": "›"})
 
@@ -35,7 +37,11 @@ class Remembered:
         if not event_id:
             return
         key = (room_id, event_id)
-        self._seen[key] = (role, text[:ENTRY_MAX])
+        text = text.replace("\0", " ")  # a NUL marks a cut (below)
+        # Kept: the start and end (enough for the quote), with a NUL where the middle was cut out
+        if len(text) > ENTRY_MAX:
+            text = text[:ENTRY_MAX // 2] + "\0" + text[-(ENTRY_MAX // 2):]
+        self._seen[key] = (role, text)
         self._seen.move_to_end(key)
         while len(self._seen) > self.keep:
             self._seen.popitem(last=False)
@@ -71,16 +77,26 @@ def fetched_text(event: dict) -> str:
 
 
 def trimmed(text: str, limit: int = QUOTE_MAX) -> str:
-    """Cut out the middle of a long text, keeping its start and end."""
-    if len(text) <= limit:
-        return text
+    """Cut out the middle of a long text, keeping its start and end. A text Remembered shortened has a NUL
+    where its middle was: then the count says "at least"."""
+    if "\0" not in text:
+        if len(text) <= limit:
+            return text
+        start, end, least = text[:len(text) // 2], text[len(text) // 2:], ""
+    else:
+        start, _, end = text.partition("\0")
+        least = "at least "
     head, tail = limit * 2 // 3, limit // 3
-    return f"{text[:head]} … ({len(text) - head - tail} characters left out) … {text[-tail:]}"
+    left = max(len(start) - head, 0) + max(len(end) - tail, 0)
+    return f"{start[:head]} … ({least}{left} characters left out) … {end[-tail:]}"
 
 
 def neutral(text: str) -> str:
     """The quoted text with nothing in it that could end the quote early and pose as the user's own words."""
-    return _HIDDEN.sub(" ", text.replace("\r\n", "\n").replace("\r", "\n")).translate(_FRAME)
+    for old, new in _BREAKS.items():
+        text = text.replace(old, new)
+    text = "".join(c if c in "\n\t" or unicodedata.category(c) not in _HIDDEN else " " for c in text)
+    return text.translate(_FRAME)
 
 
 def frame(role: str | None, quoted: str, text: str) -> str:
