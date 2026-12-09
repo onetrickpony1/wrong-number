@@ -24,7 +24,8 @@
 - Lists Claude writes now show as lists: right after a line of text, nested with 2 or 3 spaces, and a numbered
   list straight after a bullet list.
 - Only web, mail and Matrix links (`http`, `https`, `mailto`, `matrix`) stay links; any other kind, such as
-  `javascript:`, is shown as plain text. A remote image becomes a link instead of being loaded. Only `mxc://` pictures stay pictures.
+  `javascript:`, is shown as plain text. A remote image becomes a link instead of being loaded. Only `mxc://`
+  pictures stay pictures.
 - Long messages split inside `~~~` fences and fences of 4 or more backticks keep the fence, and the next part
   reopens it with its language. A stray ``` in normal text no longer turns the rest into code.
 - Spoken replies no longer read out code inside fences of 4 or more backticks or `~~~`.
