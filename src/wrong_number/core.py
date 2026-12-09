@@ -1350,7 +1350,7 @@ class Bridge(NotifyControls):
                 await self.t.send(self.state.lobby, f"Session `{sid}` is already open in **{open_chat.name}**. "
                                   "Use that chat.", notice=True)
                 return
-            running = self.mirrors is not None and await self.mirrors.is_running(sid)
+            running = self.mirrors is not None and await self.mirrors.is_running(sid, cwd)
             if running:
                 await self.t.send(self.state.lobby, f"Session `{sid}` is still running on the computer, so the "
                                   "new chat carries on as a copy (the two continue separately).", notice=True)

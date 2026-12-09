@@ -33,6 +33,7 @@ log = logging.getLogger(__name__)
 
 KEEP_ENDED = 24 * 3600  # an ended session's chat is left this long after it stopped
 MAX_STEP_LINES = 12
+RECENT_WRITE = 60  # seconds: a session whose transcript changed this recently may be running (is_running)
 
 
 def project_folder(cwd: str) -> str:
@@ -470,8 +471,16 @@ class Mirrors:
         self.bridge._save()
         return True
 
-    async def is_running(self, sid: str) -> bool:
-        """Might this session be running on the computer? True when unsure: a copy of a stopped session is harmless."""
+    async def is_running(self, sid: str, cwd: str = "") -> bool:
+        """Might this session be running on the computer? True when unsure: a copy of a stopped session is harmless.
+        A session whose transcript changed in the last minute counts as running: one started a moment ago may be
+        missing from the last `claude agents` list."""
+        path = transcript_path(self.projects, cwd, sid) if sid and "/" not in sid and "\\" not in sid else None
+        try:
+            if path is not None and time.time() - path.stat().st_mtime < RECENT_WRITE:
+                return True
+        except OSError:
+            pass
         if time.monotonic() - self._listed_at < 30:
             return sid in self._listed
         sessions = await self.list_sessions(timeout=3)

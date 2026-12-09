@@ -143,6 +143,34 @@ def test_resume_forks_when_claude_agents_fails(make_bridge, tmp_path):
             return None
 
         m.list_sessions = fail  # no poll yet, so nothing cached: unsure means copy
+        _age(m.transcript)  # not written just now, so only the failed listing makes it unsure
         await b.on_message(s.lobby, OWNER, f"resume {sid} one in {x}")
         assert [c.fork for c in s.chats.values() if c.session_id == sid] == [True]
+    run(go())
+
+
+def _age(path, seconds=3600):
+    import os
+    import time
+
+    os.utime(path, (time.time() - seconds, time.time() - seconds))
+
+
+def test_resume_of_a_session_started_a_moment_ago_forks(make_bridge, tmp_path):
+    async def go():
+        b, t, s = make_bridge()
+        sid = str(uuid.uuid4())
+        m, x = _live_mirror(b, tmp_path, sid)
+        m.sessions_list.clear()  # the last `claude agents` list is from before it started
+        await m.poll()
+        # its transcript was just written: it may be running, so the chat is a copy
+        await b.on_message(s.lobby, OWNER, f"resume {sid} one in {x}")
+        assert [c.fork for c in s.chats.values() if c.session_id == sid] == [True]
+        # written long ago and not listed: stopped, so the chat carries it on
+        other = str(uuid.uuid4())
+        old = m.transcript.with_name(f"{other}.jsonl")
+        old.write_text(json.dumps({"cwd": str(x)}) + "\n")
+        _age(old)
+        await b.on_message(s.lobby, OWNER, f"resume {other} two in {x}")
+        assert [c.fork for c in s.chats.values() if c.session_id == other] == [False]
     run(go())

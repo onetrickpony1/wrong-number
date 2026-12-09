@@ -45,7 +45,8 @@
   your first message starts the copy. It also closes the "Waiting for you on the computer" alert in the new chat.
 - `resume SESSION-ID` in the lobby of a session that still runs on the computer now opens a copy, like `!take`,
   instead of two programs writing one session. Its mirror no longer says the session stopped. A second chat on a
-  session that already has an open chat is refused, and the lobby names that chat.
+  session that already has an open chat is refused, and the lobby names that chat. A session started on the
+  computer a few seconds before also counts as running (its transcript changed in the last minute).
 - Chat names typed after `new` or `resume` in the lobby are cleaned like other names (control characters out,
   100 characters at most), and a name starting with a dash is refused.
 - Lists Claude writes now show as lists: right after a line of text, nested with 2 or 3 spaces, and a numbered
