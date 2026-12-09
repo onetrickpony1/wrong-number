@@ -21,6 +21,19 @@
   session that already has an open chat is refused, and the lobby names that chat.
 - Chat names typed after `new` or `resume` in the lobby are cleaned like other names (control characters out,
   100 characters at most), and a name starting with a dash is refused.
+- Lists Claude writes now show as lists: right after a line of text, nested with 2 or 3 spaces, and a numbered
+  list straight after a bullet list.
+- Links that run a script (`javascript:` and similar) are shown as plain text, and a remote image becomes a link
+  instead of being loaded. Only `mxc://` pictures stay pictures.
+- Long messages split inside `~~~` fences and fences of 4 or more backticks keep the fence, and the next part
+  reopens it with its language. A stray ``` in normal text no longer turns the rest into code.
+- Spoken replies no longer read out code inside fences of 4 or more backticks or `~~~`.
+- Chats, mirror chats and subagent chats in `state.json` keep the settings this version doesn't know, so going back
+  and forth between versions loses nothing.
+- A setting with a DEL character is saved so `config.toml` still loads.
+- Two commands starting at once after the 0.1.0 upgrade can no longer end up with the old settings folder.
+- The "install the voice extra" hint now gives the command for this release's wheel on GitHub, not the PyPI name.
+- The docs say that `voice_language` only works with a multilingual speech model.
 - A mirror chat closed a day after its session stopped now leaves your chat list too. Before, the bot left it
   without the closed mark, so the auto-join helper never took you out and the dead chat stayed listed.
 

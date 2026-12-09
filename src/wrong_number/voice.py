@@ -11,6 +11,8 @@ import asyncio
 import logging
 import time
 
+from .render import voice_install_command
+
 log = logging.getLogger(__name__)
 
 
@@ -43,7 +45,7 @@ class Transcriber:
             from faster_whisper import WhisperModel
         except ImportError:
             raise VoiceUnavailable(
-                "voice messages need the voice extra. Reinstall with: uv tool install --force 'wrong-number[voice]'"
+                f"voice messages need the voice extra. Reinstall with: {voice_install_command()}"
             ) from None
         log.info("loading speech model %s (downloaded on first use)", self.model_name)
         # The default model is pinned to a known revision, so a changed upload can't swap it

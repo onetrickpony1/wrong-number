@@ -565,7 +565,7 @@ class Bridge(NotifyControls):
 
     async def _transcribe(self, room_id: str, path: str) -> str | None:
         if self.transcriber is None:
-            await self.t.send(room_id, "Voice messages aren't set up on this computer. Reinstall with the voice extra: `uv tool install --force 'wrong-number[voice]'`", notice=True)
+            await self.t.send(room_id, f"Voice messages aren't set up on this computer. Reinstall with the voice extra: `{render.voice_install_command()}`", notice=True)
             return None
         try:
             await self.t.typing(room_id, True)

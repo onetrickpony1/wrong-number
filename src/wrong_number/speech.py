@@ -221,6 +221,17 @@ _TABLE_RULE = re.compile(r"\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?")
 _LIST_ITEM = re.compile(r"\s*(?:[-*+]|\d+[.)])\s")
 
 
+def _fence_start(line: str) -> str:
+    """The run of backticks or tildes that opens a code fence on this line, or "" (any length of 3 or more)."""
+    m = re.match(r"(`{3,}|~{3,})", line.strip())
+    return m.group(1) if m else ""
+
+
+def _fence_ends(line: str, fence: str) -> bool:
+    """A line made only of at least as many of the same fence character."""
+    return bool(re.fullmatch(re.escape(fence[0]) + "{%d,}" % len(fence), line.strip()))
+
+
 def _indented_code(lines: list[str], i: int) -> bool:
     """A block indented by four spaces after a blank line, and not part of a list, is code."""
     if not lines[i].startswith(("    ", "\t")) or not lines[i].strip() or _LIST_ITEM.match(lines[i]):
@@ -266,10 +277,10 @@ def speakable(markdown_text: str) -> str:
     while i < len(lines) and said <= MAX_SPOKEN:
         line = lines[i].strip()
         next_line = lines[i + 1].strip() if i + 1 < len(lines) else ""
-        if line.startswith(("```", "~~~")):
-            fence = line[:3]
+        if _fence_start(line):
+            fence = _fence_start(line)
             i += 1
-            while i < len(lines) and not lines[i].strip().startswith(fence):
+            while i < len(lines) and not _fence_ends(lines[i], fence):
                 i += 1
             new_paragraph()
             paragraphs[-1].append("There's some code in the chat.")

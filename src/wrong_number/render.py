@@ -12,6 +12,15 @@ MAX_MESSAGE = 8000  # characters; the transport splits again by encoded size
 EXIT_WORDS = frozenset({"/exit", "/quit", "/close", "!exit", "!quit"})
 
 
+def voice_install_command() -> str:
+    """The command that adds the voice extra to this release. Releases are GitHub wheels, not on PyPI."""
+    from . import __version__
+
+    wheel = (f"https://github.com/onetrickpony1/wrong-number/releases/download/v{__version__}/"
+             f"wrong_number-{__version__}-py3-none-any.whl")
+    return f'uv tool install --force --python 3.12 "wrong-number[voice] @ {wheel}"'
+
+
 def is_exit(text: str) -> bool:
     return text.strip().casefold() in EXIT_WORDS
 
@@ -20,6 +29,39 @@ def btw_question(text: str) -> str | None:
     """The question in `/btw QUESTION` (or `!btw`), "" for a bare `/btw`, None for any other message."""
     m = re.match(r"[/!]btw(?:\s+|$)(.*)", text.strip(), re.S | re.I)
     return m.group(1).strip() if m else None
+
+
+_FENCE_LINE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+
+
+def fence_open(line: str) -> tuple[str, int] | None:
+    """The fence character and length when this line opens a code fence (CommonMark rules), else None."""
+    m = _FENCE_LINE.match(line.rstrip("\r"))
+    if not m:
+        return None
+    run, info = m.groups()
+    if run[0] == "`" and "`" in info:  # a backtick fence's info string has no backticks: this is inline code
+        return None
+    return run[0], len(run)
+
+
+def fence_closes(line: str, fence: tuple[str, int]) -> bool:
+    """Whether this line closes the open fence: the same character, at least as long, and nothing else."""
+    m = _FENCE_LINE.match(line.rstrip("\r"))
+    return bool(m and m.group(1)[0] == fence[0] and len(m.group(1)) >= fence[1] and not m.group(2).strip())
+
+
+def open_fence_at_end(text: str) -> tuple[str, int, str] | None:
+    """The fence still open at the end of the text: its character, length and opening line."""
+    fence: tuple[str, int] | None = None
+    opener = ""
+    for line in text.split("\n"):
+        if fence is None:
+            fence = fence_open(line)
+            opener = line
+        elif fence_closes(line, fence):
+            fence = None
+    return (fence[0], fence[1], opener) if fence else None
 
 
 def split_message(text: str, limit: int = MAX_MESSAGE) -> list[str]:
@@ -35,9 +77,11 @@ def split_message(text: str, limit: int = MAX_MESSAGE) -> list[str]:
         if cut < limit // 2:
             cut = limit
         chunk, rest = rest[:cut], rest[cut:].lstrip("\n")
-        if chunk.count("```") % 2:  # close an open fence and reopen it in the next part
-            chunk += "\n```"
-            rest = "```\n" + rest
+        open_ = open_fence_at_end(chunk)
+        if open_:  # close an open fence and reopen it, language tag and all, in the next part
+            char, size, opener = open_
+            chunk += "\n" + char * size
+            rest = opener.strip() + "\n" + rest
         parts.append(chunk)
     if rest:
         parts.append(rest)
@@ -369,6 +413,98 @@ def parse_question_reply(question: dict[str, Any], text: str) -> str:
     return text.strip()
 
 
+_LIST_ITEM = re.compile(r"^([ \t]*)([-*+]|\d{1,9}[.)])[ \t]+\S")
+_RULE = re.compile(r"^ {0,3}([-*_][ \t]*){3,}$")
+
+
+def fix_lists(text: str) -> str:
+    """Make the lists Claude writes into lists Python-Markdown understands, outside code fences.
+
+    A list straight after a text line gets a blank line before it, a numbered list straight after a
+    bullet list (or the other way round) starts a new list, and nested items indented by 2 or 3
+    spaces are indented by 4 per level."""
+    out: list[str] = []
+    fence: tuple[str, int] | None = None
+    levels: list[int] = []  # the indents of the open list levels
+    prev_kind = ""  # "item" or "text" for the last line, "" after a blank line
+    prev_marker: dict[int, bool] = {}  # indent level -> whether the last item there was numbered
+    for line in text.split("\n"):
+        if fence is not None:
+            out.append(line)
+            if fence_closes(line, fence):
+                fence = None
+            continue
+        opened = fence_open(line)
+        if opened:
+            if prev_kind == "text" and not levels:
+                out.append("")
+            fence, prev_kind = opened, ""
+            out.append(line)
+            continue
+        if not line.strip():
+            out.append(line)
+            prev_kind = ""
+            continue
+        m = None if _RULE.match(line) else _LIST_ITEM.match(line)
+        indent = len(line[: len(m.group(1))].expandtabs(4)) if m else 0
+        if m and (levels or indent < 4):
+            while levels and indent < levels[-1]:
+                levels.pop()
+            if not levels or indent > levels[-1]:
+                levels.append(indent)
+            depth = len(levels) - 1
+            numbered = m.group(2)[0].isdigit()
+            for deeper in [d for d in prev_marker if d > depth]:
+                del prev_marker[deeper]
+            if prev_kind == "text" and not levels[:-1]:
+                out.append("")  # a list right after a text line
+            elif prev_kind == "item" and prev_marker.get(depth) not in (None, numbered):
+                out.append("")  # the other kind of list right after a list
+            prev_marker[depth] = numbered
+            out.append("    " * depth + line[len(m.group(1)):])
+            prev_kind = "item"
+            continue
+        if line[0] not in " \t":
+            levels.clear()
+            prev_marker.clear()
+        out.append(line)
+        prev_kind = "text"
+    return "\n".join(out)
+
+
+_SAFE_LINK = re.compile(r"(https?|mailto|matrix):", re.I)
+
+
+def _link_target(url: str) -> str | None:
+    """The link address when it is safe to leave in a message (web, mail, Matrix, or no scheme), else None."""
+    clean = re.sub(r"[\x00-\x20\x7f-\x9f\u200b-\u200f\u2028\u2029\u2060\ufeff]", "", url)
+    if _SAFE_LINK.match(clean) or not re.match(r"[A-Za-z][A-Za-z0-9+.\-]*:", clean):
+        return url
+    return None
+
+
+def _sanitize_tree(root: Any) -> None:
+    """Links keep only safe addresses, and images only mxc:// ones (a remote image tells its server who reads)."""
+    for el in list(root.iter()):
+        if el.tag == "a":
+            if _link_target(el.get("href", "")) is None:
+                del el.attrib["href"]
+                el.tag = "span"
+        elif el.tag == "img":
+            src = el.get("src", "")
+            if src.lower().startswith("mxc://"):
+                continue
+            alt = el.get("alt", "") or src
+            target = _link_target(src) if re.match(r"https?:", src, re.I) else None
+            el.attrib.clear()
+            el.text = alt
+            if target:
+                el.set("href", target)
+                el.tag = "a"
+            else:
+                el.tag = "span"
+
+
 def to_html(markdown_text: str) -> str:
     try:
         import markdown
@@ -382,6 +518,14 @@ def to_html(markdown_text: str) -> str:
     md.preprocessors.deregister("html_block")
     md.inlinePatterns.deregister("html")
     md.inlinePatterns.deregister("entity")
+    from markdown.treeprocessors import Treeprocessor
+
+    class _Sanitize(Treeprocessor):
+        def run(self, root):
+            _sanitize_tree(root)
+
+    md.treeprocessors.register(_Sanitize(md), "wn_sanitize", 5)
+    markdown_text = fix_lists(markdown_text)
     # Markdown still passes things like &nbsp; through: hide every & while converting,
     # then put it back escaped, so entities show as typed.
     amp = "\ue000"

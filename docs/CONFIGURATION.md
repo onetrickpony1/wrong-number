@@ -27,7 +27,7 @@ restart wrong-number.
 | `close_done_subagents_minutes` | `60` | a subagent chat is closed this long after its subagent finished and its report was posted. `0`: only `!agents close`, `close idle` or closing the main chat close them |
 | `subagent_chats` | `true` | give each subagent Claude starts its own view-only chat, named after its chat, that shows its task, steps and report without buzzing. `false`: subagents only show in the progress message |
 | `voice_model` | `small.en` | speech model for voice messages. `base.en` is faster and smaller, `medium.en` more accurate. The default is pinned to a checked version; other names are downloaded as they are |
-| `voice_language` | `en` | language of voice messages. Empty means detect it |
+| `voice_language` | `en` | language of voice messages. Empty means detect it, but only a multilingual model (`small`, `medium`, `large-v3`) can do that: the default `small.en` and every other `.en` model always transcribe English and ignore this setting |
 | `files_dir` | `files` in the config folder | where files you send are saved, in one folder per chat |
 | `max_file_mb` | `100` | largest file you can send in, or `wrong-number send` out |
 | `files_keep_days` | `30` | files wrong-number saved or made (names starting with a date and time) older than this are deleted, in the chat folders and `outgoing` only. Other files are never touched, and nothing is pruned if `files_dir` holds the settings. `0` turns it off |

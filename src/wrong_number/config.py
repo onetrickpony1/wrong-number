@@ -41,7 +41,8 @@ def config_dir() -> Path:
         try:
             old.rename(new)
         except OSError:
-            return old
+            # Another command may have just moved it: then the new folder is the one to use
+            return new if new.is_dir() else old
     return new
 
 
@@ -93,7 +94,12 @@ class Config:
 def _toml_key(k: str) -> str:
     import re
 
-    return k if re.fullmatch(r"[A-Za-z0-9_-]+", k) else json.dumps(k, ensure_ascii=False)
+    return k if re.fullmatch(r"[A-Za-z0-9_-]+", k) else _toml_string(k)
+
+
+def _toml_string(text: str) -> str:
+    """A TOML basic string. json.dumps escapes the control characters except DEL, which TOML forbids raw."""
+    return json.dumps(text, ensure_ascii=False).replace("\x7f", "\\u007f")
 
 
 def _toml_value(v: Any) -> str:
@@ -109,7 +115,7 @@ def _toml_value(v: Any) -> str:
         return "[" + ", ".join(_toml_value(x) for x in v) + "]"
     if isinstance(v, dict):
         return "{" + ", ".join(f"{_toml_key(k)} = {_toml_value(x)}" for k, x in v.items()) + "}"
-    return json.dumps(str(v), ensure_ascii=False)
+    return _toml_string(str(v))
 
 
 def load_config(path: Path | None = None) -> Config:
@@ -271,6 +277,8 @@ class State:
         self.dismissed: dict[str, float] = {}
         self.subrooms: dict[str, SubRoom] = {}  # subagent chats, by room ID
         self._extra: dict[str, Any] = {}
+        # keys in a chat, mirror or subagent entry that this version doesn't know, kept for the next save
+        self._entry_extra: dict[str, dict[str, dict[str, Any]]] = {"chats": {}, "mirrors": {}, "subagent_rooms": {}}
         if self.path.exists():
             self._load()
 
@@ -305,6 +313,7 @@ class State:
             except (AttributeError, TypeError):
                 continue  # a hand-edited entry missing its IDs
             self.mirrors[mirror.session_id] = mirror
+            self._keep_unknown("mirrors", mirror.session_id, raw, known)
         subrooms = data.pop("subagent_rooms", [])
         for raw in subrooms if isinstance(subrooms, list) else []:
             known = {f.name for f in fields(SubRoom)}
@@ -314,6 +323,7 @@ class State:
                 continue
             if isinstance(sub.room_id, str) and isinstance(sub.chat_room, str):
                 self.subrooms[sub.room_id] = sub
+                self._keep_unknown("subagent_rooms", sub.room_id, raw, known)
         chats = data.pop("chats", [])
         for raw in chats if isinstance(chats, list) else []:
             known = {f.name for f in fields(Chat)}
@@ -322,7 +332,18 @@ class State:
             except (AttributeError, TypeError):
                 continue
             self.chats[chat.room_id] = chat
+            self._keep_unknown("chats", chat.room_id, raw, known)
         self._extra = data
+
+    def _keep_unknown(self, kind: str, key: Any, raw: dict, known: set[str]) -> None:
+        extra = {k: v for k, v in raw.items() if k not in known}
+        if extra and isinstance(key, str):
+            self._entry_extra[kind][key] = extra
+
+    def _entries(self, kind: str, items: dict[str, Any]) -> list[dict[str, Any]]:
+        """Saved form of chats, mirrors or subagent chats: unknown keys first, so the known fields win."""
+        kept = self._entry_extra[kind]
+        return [{**kept.get(key, {}), **vars(item)} for key, item in items.items()]
 
     def dismiss(self, session_id: str, now: float | None = None) -> None:
         """Remember that you closed this session's mirror chat, so it doesn't get a new one."""
@@ -353,9 +374,9 @@ class State:
             picture_urls=self.picture_urls,
             quiet=self.quiet,
             dismissed_mirrors=self.dismissed,
-            chats=[vars(c) for c in self.chats.values()],
-            mirrors=[vars(m) for m in self.mirrors.values()],
-            subagent_rooms=[vars(r) for r in self.subrooms.values()],
+            chats=self._entries("chats", self.chats),
+            mirrors=self._entries("mirrors", self.mirrors),
+            subagent_rooms=self._entries("subagent_rooms", self.subrooms),
         )
         _write_private(self.path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
