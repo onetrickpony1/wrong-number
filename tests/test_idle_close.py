@@ -5,7 +5,7 @@ import os
 import time
 
 from wrong_number.config import Mirror, State, SubRoom
-from wrong_number.mirror import Mirrors
+from wrong_number.mirror import Mirrors, project_folder
 
 OWNER = "@me:test"
 LOBBY = "!lobby:test"
@@ -43,6 +43,7 @@ def test_closing_idle_chats_can_be_turned_off(make_bridge):
 def test_an_older_chat_goes_by_its_session_file_or_counts_from_now(make_bridge, tmp_path, monkeypatch):
     async def go():
         monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))  # Python reads the home folder from USERPROFILE on Windows
         b, t, s = make_bridge()
         known = await b._new_chat("known", None)
         unknown = await b._new_chat("unknown", None)
@@ -212,7 +213,8 @@ class QuietSession:
 def test_a_resumed_old_session_is_not_closed_again_on_the_next_tick(make_bridge, tmp_path, monkeypatch):
     async def go():
         monkeypatch.setenv("HOME", str(tmp_path))
-        f = tmp_path / ".claude" / "projects" / ("-" + str(tmp_path).replace("/", "-")[1:]) / f"{SID}.jsonl"
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))  # Python reads the home folder from USERPROFILE on Windows
+        f = tmp_path / ".claude" / "projects" / project_folder(str(tmp_path)) / f"{SID}.jsonl"
         f.parent.mkdir(parents=True)
         f.write_text('{"cwd": "%s"}\n' % tmp_path)
         stamp = time.time() - 4 * DAY
@@ -334,3 +336,9 @@ def test_a_taken_mirror_chat_counts_as_just_used(make_bridge, tmp_path):
         assert s.chats["!m:test"].last_used > time.time() - 60
 
     asyncio.run(go())
+
+
+def test_the_project_folder_is_named_the_way_claude_code_names_it():
+    from pathlib import PureWindowsPath
+    assert project_folder(str(PureWindowsPath("C:/Users/me/x"))) == "C--Users-me-x"
+    assert project_folder("/home/me/x") == "-home-me-x"

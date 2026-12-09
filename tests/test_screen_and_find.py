@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from wrong_number import screenshot, search
+from wrong_number.mirror import project_folder
 from wrong_number.config import Mirror
 
 OWNER = "@me:test"
@@ -152,7 +153,7 @@ def line(kind, text, stamp, **extra):
 
 
 def transcript(projects, cwd, sid, lines):
-    folder = projects / re.sub(r"[^A-Za-z0-9]", "-", cwd)
+    folder = projects / project_folder(cwd)
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{sid}.jsonl"
     path.write_text("".join(lines), encoding="utf-8")

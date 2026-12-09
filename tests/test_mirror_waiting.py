@@ -4,7 +4,7 @@ import json
 import re
 
 from wrong_number import notifying, registry
-from wrong_number.mirror import Mirrors
+from wrong_number.mirror import Mirrors, project_folder
 
 OWNER = "@me:test"
 RID = "session_01GJRQ6hfFSK5sPpijrQpSv8"
@@ -19,7 +19,7 @@ def setup(make_bridge, tmp_path, monkeypatch, remote=""):
     b, t, s = make_bridge()
     site = tmp_path / "site"
     site.mkdir()
-    folder = tmp_path / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(site))
+    folder = tmp_path / "projects" / project_folder(str(site))
     folder.mkdir(parents=True)
     (folder / "sid-1.jsonl").write_text("")
     sessions = tmp_path / "sessions"

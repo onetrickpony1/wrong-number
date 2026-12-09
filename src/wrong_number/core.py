@@ -22,6 +22,7 @@ from typing import Any, Callable, Protocol
 from . import polls, render, screenshot, search
 from .activity import Activity
 from .config import Chat, Config, State, chat_files_folder, private_dir, write_new
+from .mirror import project_folder
 from .notifying import NOTIFY_COMMANDS, NotifyControls
 from .session import ClaudeSession, Decision, Handlers
 from .subchats import SubagentChats
@@ -2248,7 +2249,7 @@ def _days(days: float) -> str:
 def _transcript(chat: Chat, projects: Path | None = None) -> Path | None:
     """The chat's session file under ~/.claude/projects, if it is there."""
     projects = projects or Path.home() / ".claude" / "projects"
-    guess = projects / re.sub(r"[^A-Za-z0-9]", "-", chat.cwd) / f"{chat.session_id}.jsonl"
+    guess = projects / project_folder(chat.cwd) / f"{chat.session_id}.jsonl"
     if guess.exists():
         return guess
     return next(iter(projects.glob(f"*/{chat.session_id}.jsonl")), None)

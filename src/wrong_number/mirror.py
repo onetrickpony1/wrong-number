@@ -35,8 +35,13 @@ KEEP_ENDED = 24 * 3600  # an ended session's chat is left this long after it sto
 MAX_STEP_LINES = 12
 
 
+def project_folder(cwd: str) -> str:
+    """Claude Code's folder name under ~/.claude/projects: every non-alphanumeric character of the cwd becomes "-"."""
+    return re.sub(r"[^A-Za-z0-9]", "-", cwd)
+
+
 def transcript_path(projects: Path, cwd: str, session_id: str) -> Path | None:
-    guess = projects / re.sub(r"[^A-Za-z0-9]", "-", cwd) / f"{session_id}.jsonl"
+    guess = projects / project_folder(cwd) / f"{session_id}.jsonl"
     if guess.exists():
         return guess
     found = next(iter(projects.glob(f"*/{session_id}.jsonl")), None)
