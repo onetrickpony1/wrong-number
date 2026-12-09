@@ -12,6 +12,16 @@ message is sent as a notice whenever it shouldn't buzz. Three things decide:
   message that buzzes ("✓ Done after 4 min: ..."). Quick turns, which you are
   probably watching, don't buzz at all. Time spent waiting for your answer to
   a question doesn't count towards "long".
+- ``!buzz done`` in a chat: Claude's messages there arrive quietly and the
+  end of every turn buzzes once, however short. Questions waiting for you
+  still buzz, since Claude can't go on without your answer. ``!buzz all``:
+  every reply buzzes, whatever ``buzz_after_seconds`` says. ``!buzz default``
+  goes back to the config. Mute and quiet hours win over all three.
+
+When quiet hours end (or ``quiet off``), one message in the lobby that buzzes
+sums up what happened in each chat meanwhile: turns finished, questions
+waiting for you, chats closed, errors. It is kept in state.json until it is
+posted, so a restart doesn't lose it; nothing is posted when nothing happened.
 
 ``NotifyControls`` is mixed into the Bridge, so these stay out of core.py.
 """
@@ -20,6 +30,7 @@ from __future__ import annotations
 
 import re
 import time
+from urllib.parse import quote
 from datetime import datetime
 from typing import Any
 
@@ -27,8 +38,11 @@ from . import context, render
 from .activity import _duration
 
 MUTE_WORDS = {"": "", "replies": "replies", "all": "all", "everything": "all"}
-NOTIFY_COMMANDS = {"mute", "unmute"}
+NOTIFY_COMMANDS = {"mute", "unmute", "buzz"}
 LOBBY_NOTIFY_COMMANDS = {"quiet", "status"}  # the lobby words lobby_more answers
+BUZZ_WORDS = {"done": "done", "end": "done", "all": "all", "every": "all", "default": "", "reset": "", "off": ""}
+AWAY_LINES = 8  # chats listed in the summary after quiet hours; the rest are counted
+AWAY_CHATS = 100  # chats remembered in detail during one quiet stretch
 
 
 def parse_quiet(text: str) -> str | None:
@@ -64,6 +78,19 @@ def mute_words(mute: str) -> str:
     return {"replies": "🔕 replies muted (questions still buzz)", "all": "🔕 everything muted"}.get(mute, "")
 
 
+def room_link(room_id: str) -> str:
+    """A matrix.to link that opens the room in any Matrix app."""
+    return "https://matrix.to/#/" + quote(room_id, safe="!:")
+
+
+def _int0(value: Any) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def _n(count: int, word: str) -> str:
+    return f"{count} {word}" + ("" if count == 1 else "s")
+
+
 class NotifyControls:
     """Mixed into Bridge: needs cfg, state, live, mirrors, t and _save."""
 
@@ -88,31 +115,40 @@ class NotifyControls:
             return False
         return kind == "question" or mute != "replies"
 
+    def _ends_buzz(self, chat: Any) -> bool:
+        """Whether Claude's replies in this chat arrive quietly and the end of the turn buzzes instead:
+        `!buzz done`, or buzz_after_seconds without `!buzz all`."""
+        mode = getattr(chat, "buzz", "")
+        return mode == "done" or (mode != "all" and self.cfg.buzz_after_seconds > 0)
+
     def reply_notice(self, live: Any) -> bool:
-        """Claude's text is sent as a notice (no buzz): muted, quiet hours, or long turns
-        only (then the end of a long turn buzzes instead)."""
-        return self.cfg.buzz_after_seconds > 0 or not self.buzzes(live.chat, "reply")
+        """Claude's text is sent as a notice (no buzz): muted, quiet hours, or only the end of the
+        turn buzzes (`!buzz done`, buzz_after_seconds)."""
+        return self._ends_buzz(live.chat) or not self.buzzes(live.chat, "reply")
 
     async def finish_note(self, live: Any, end: dict[str, Any]) -> tuple[str, str, bool] | None:
         """The end of a turn: "✓ Done." for a turn without text, and the buzz for a long one. Returns (event ID,
         text with context.MARK where the context figure goes, notice) when it posted a Done line that shows it."""
         room = live.chat.room_id
-        after = self.cfg.buzz_after_seconds
+        self.note_away(live.chat, "done")
+        mode = getattr(live.chat, "buzz", "")
+        at_end = self._ends_buzz(live.chat)
+        after = 0 if mode == "all" else self.cfg.buzz_after_seconds
         took = time.monotonic() - end.get("started", time.monotonic())
         # Time spent waiting for your answer to a question doesn't make a turn long: you were there
         working = took - end.get("waited", 0.0)
-        long_enough = after <= 0 or working >= after
+        long_enough = mode == "done" or after <= 0 or working >= after
         # Context use and cost, unless the progress message's Done line already shows them
         extra = "" if self.cfg.show_tools and end.get("text") else end.get("context", "")
         if end["turn_text"]:
-            if after > 0 and long_enough and self.buzzes(live.chat, "reply"):
+            if at_end and long_enough and self.buzzes(live.chat, "reply"):
                 preview = context.clean(render.plain(end["turn_text"][-1], 150))
                 line, notice = f"✓ Done after {_duration(took)}{extra}: {preview}", False
             else:
                 return None
         elif end["tools"]:
             buzz = long_enough and self.buzzes(live.chat, "reply")
-            line = f"✓ Done{extra}." if after <= 0 else f"✓ Done after {_duration(took)}{extra}."
+            line = f"✓ Done after {_duration(took)}{extra}." if at_end else f"✓ Done{extra}."
             notice = not buzz
         else:
             return None
@@ -122,11 +158,18 @@ class NotifyControls:
     def notify_line(self, holder: Any) -> str:
         """How notifications stand in a chat, for its help and !status."""
         parts = [mute_words(getattr(holder, "mute", "")) or "🔔 replies and questions buzz"]
-        if self.cfg.buzz_after_seconds > 0 and getattr(holder, "mute", "") != "all":
-            parts.append(f"replies buzz only after turns over {_duration(self.cfg.buzz_after_seconds)}")
+        mode = getattr(holder, "buzz", "")
+        if getattr(holder, "mute", "") != "all":
+            if mode == "done":
+                parts.append("only the end of each turn buzzes (`!buzz done`)")
+            elif mode == "all":
+                parts.append("every reply buzzes (`!buzz all`)")
+            elif self.cfg.buzz_after_seconds > 0:
+                parts.append(f"replies buzz only after turns over {_duration(self.cfg.buzz_after_seconds)}")
         if self.state.quiet:
             parts.append(f"quiet hours {self.state.quiet}" + (" (now: nothing buzzes)" if self.quiet_now() else ""))
-        return "Notifications: " + ", ".join(parts) + ". `!mute`, `!mute all`, `!unmute` change it."
+        return ("Notifications: " + ", ".join(parts) + ". `!mute`, `!mute all`, `!unmute`"
+                + (", `!buzz done|all|default`" if hasattr(holder, "buzz") else "") + " change it.")
 
     # commands
 
@@ -148,12 +191,133 @@ class NotifyControls:
             "all": "Muted completely: nothing here buzzes, questions included. `!unmute` undoes it.",
         }[level] + (f" (Quiet hours {self.state.quiet} still apply.)" if self.state.quiet and level != "all" else "")
 
+    def set_buzz(self, chat: Any, args: list[str]) -> str:
+        """!buzz [done|all|default] on a Chat. Returns the reply."""
+        if not args:
+            now = {"done": "only the end of each turn buzzes, and questions waiting for you",
+                   "all": "every reply from Claude buzzes"}.get(chat.buzz, "")
+            if not now:
+                now = (f"replies arrive quietly and turns over {_duration(self.cfg.buzz_after_seconds)} end with one "
+                       "buzz (the config's buzz_after_seconds)" if self.cfg.buzz_after_seconds > 0
+                       else "every reply from Claude buzzes (the config's default)")
+            return (f"Here {now}. `!buzz done`: only the end of each turn buzzes. `!buzz all`: every reply buzzes. "
+                    "`!buzz default`: as the config says.")
+        word = args[0].casefold()
+        if word not in BUZZ_WORDS:
+            return "Use `!buzz done` (only the end of each turn buzzes), `!buzz all` or `!buzz default`."
+        chat.buzz = BUZZ_WORDS[word]
+        self._save()
+        msg = {
+            "done": "Claude's messages here now arrive quietly, and the end of each turn buzzes once (✓ Done). "
+                    "Questions waiting for you still buzz, since Claude can't go on without your answer.",
+            "all": "Every reply from Claude here buzzes your phone now.",
+            "": "Back to the default: " + (f"only turns over {_duration(self.cfg.buzz_after_seconds)} buzz, when "
+                                          "they end." if self.cfg.buzz_after_seconds > 0 else "every reply buzzes."),
+        }[chat.buzz]
+        if chat.mute:
+            msg += " (This chat is muted, which still wins: `!unmute` undoes it.)"
+        elif self.state.quiet:
+            msg += f" (Quiet hours {self.state.quiet} still apply.)"
+        return msg
+
     async def notify_command(self, live: Any, cmd: str, args: list[str]) -> bool:
-        """!mute and !unmute in a chat. Returns False for other commands."""
+        """!mute, !unmute and !buzz in a chat. Returns False for other commands."""
         if cmd not in NOTIFY_COMMANDS:
             return False
+        if cmd == "buzz":
+            await self.t.send(live.chat.room_id, self.set_buzz(live.chat, args), notice=True)
+            return True
         await self.t.send(live.chat.room_id, self.set_mute(live.chat, args, unmute=cmd == "unmute"), notice=True)
         return True
+
+    # what happened while it was quiet
+
+    def note_away(self, chat: Any, kind: str) -> None:
+        """Remember for the summary after quiet hours: kind is "done" (a turn ended), "asked" (a question waits
+        for you), "closed" or "error". Only during quiet hours."""
+        if chat is None or not self.quiet_now():
+            return
+        away = self.state.away
+        away["on"] = True
+        chats = away.get("chats")
+        if not isinstance(chats, dict):
+            chats = away["chats"] = {}
+        entry = chats.get(chat.room_id)
+        if not isinstance(entry, dict):
+            if len(chats) >= AWAY_CHATS:
+                away["more"] = _int0(away.get("more")) + 1  # counted, not kept: the summary stays bounded
+                self._save()
+                return
+            entry = chats[chat.room_id] = {}
+        entry["name"] = chat.name
+        if kind == "closed":
+            entry["closed"] = True
+        else:
+            entry[kind] = _int0(entry.get(kind)) + 1
+        if kind == "asked":
+            entry["asked_at"] = time.time()
+        entry["last"] = time.time()
+        self._save()
+
+    def away_text(self) -> str:
+        """The summary of what happened while it was quiet, or "" when nothing did."""
+        chats = self.state.away.get("chats")
+        if not isinstance(chats, dict):
+            return ""
+        rows = []
+        for room, entry in chats.items():
+            if not isinstance(entry, dict):
+                continue
+            live = self.live.get(room)
+            waiting = live is not None and live.waiting
+            chat = self.state.chats.get(room)
+            closed = bool(entry.get("closed")) or chat is None or chat.closed
+            asked, done, errors = (_int0(entry.get(k)) for k in ("asked", "done", "error"))
+            bits = []
+            if waiting:
+                when = entry.get("asked_at")
+                since = (f" since {datetime.fromtimestamp(when).strftime('%H:%M')}"
+                         if asked and isinstance(when, (int, float)) else "")
+                bits.append(f"❓ waiting for your answer{since}")
+            elif asked:
+                bits.append(_n(asked, "question") + " (no longer waiting)")
+            if done:
+                bits.append(_n(done, "turn") + " finished")
+            if errors:
+                bits.append("⚠ " + _n(errors, "error"))
+            if entry.get("closed"):
+                bits.append("closed")
+            if not bits:
+                continue
+            name = render.plain(entry.get("name") or (chat.name if chat else "chat"), 60)
+            label = f"**{name}**" if closed else f"[{name}]({room_link(room)})"
+            last = entry.get("last")
+            rows.append((0 if waiting else 1, -(last if isinstance(last, (int, float)) else 0),
+                         f"- {label}: " + ", ".join(bits)))
+        if not rows:
+            return ""
+        rows.sort(key=lambda r: r[:2])  # waiting first, then the most recent
+        lines = ["🌅 **While it was quiet:**"] + [r[2] for r in rows[:AWAY_LINES]]
+        more = max(0, len(rows) - AWAY_LINES) + _int0(self.state.away.get("more"))
+        if more:
+            lines.append(f"- and {more} more. `status` shows every chat.")
+        return "\n".join(lines)
+
+    async def check_quiet(self) -> None:
+        """Called every minute and when quiet hours change: once they have ended, post the summary of what
+        happened meanwhile in the lobby, once, as a message that buzzes."""
+        if self.quiet_now():
+            if not self.state.away.get("on"):
+                self.state.away = {"on": True, "chats": {}}  # a new quiet stretch starts empty
+                self._save()
+            return
+        if not self.state.away:
+            return
+        text = self.away_text()
+        self.state.away = {}  # first, so a failed send or a crash never posts it twice
+        self._save()
+        if text and self.state.lobby:
+            await self.t.send(self.state.lobby, text)
 
     async def lobby_more(self, cmd: str, args: list[str]) -> bool:
         """`quiet` and `status` in the lobby. Returns False for other commands."""
@@ -178,9 +342,11 @@ class NotifyControls:
         if window:
             clock = datetime.now().strftime("%H:%M")
             await self.t.send(lobby, f"Quiet hours set to {window} (it's {clock} on the computer now). During them "
-                              "nothing buzzes your phone, questions included. Messages still arrive.", notice=True)
+                              "nothing buzzes your phone, questions included. Messages still arrive. When they end, "
+                              "one message here sums up what happened meanwhile.", notice=True)
         else:
             await self.t.send(lobby, "Quiet hours off.", notice=True)
+        await self.check_quiet()  # if that ended them: what happened meanwhile
         return True
 
     # the overview

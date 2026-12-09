@@ -15,6 +15,14 @@
   else, like `yes but not the lockfile`, or a question mark, like `yes?`, is still a no with your words as the
   reason, and the prompt now says so.
   `this please` works for "don't ask again for this". `always` still has to be written on its own.
+- **`!buzz done` in a chat**: Claude's messages there arrive quietly and only the end of each turn buzzes, once,
+  with the start of the last reply. Questions waiting for you still buzz, since Claude can't go on without your
+  answer. `!buzz all` makes every reply buzz whatever `buzz_after_seconds` says, `!buzz default` goes back to the
+  config, and `!buzz` shows how it stands. Saved per chat. Mute and quiet hours still win.
+- **A summary when quiet hours end.** One lobby message that buzzes lists what happened in each chat while it was
+  quiet: questions still waiting for you (first, with the time), turns finished, errors and chats that closed,
+  each open chat linked. `quiet off` posts it at once. Nothing comes when nothing happened, and a restart in
+  between doesn't lose it.
 - **"Yes, and don't ask again for this" on permission prompts.** When Claude Code would offer it in a terminal,
   the prompt gets a 🔁 reaction (or reply `this`) and lists exactly what it allows, such as `Bash(git status:*)`.
   Rules last until the chat restarts or sleeps and are never written to your settings files. It may also offer to

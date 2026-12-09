@@ -46,12 +46,12 @@ restart wrong-number.
 | `chat_pictures` | `true` | give each chat its own picture and Claude the chat's name in it, so "typing" shows which chat it is |
 | `screenshots` | `true` | let `!screen` (and `screen` in the lobby) send a screenshot of this computer's screen. `false` turns it off |
 | `mirror_sessions` | `true` | give every Claude session started outside wrong-number on this computer a read-only chat (see SETUP.md) |
-| `buzz_after_seconds` | `0` | `0`: every reply from Claude buzzes your phone. Above `0`: replies arrive quietly, and a turn that took at least this many seconds ends with one short message that buzzes. Time spent waiting for your answer to a question doesn't count. Questions always buzz (unless muted or in quiet hours) |
+| `buzz_after_seconds` | `0` | `0`: every reply from Claude buzzes your phone. Above `0`: replies arrive quietly, and a turn that took at least this many seconds ends with one short message that buzzes. Time spent waiting for your answer to a question doesn't count. Questions always buzz (unless muted or in quiet hours). `!buzz done`, `!buzz all` and `!buzz default` change this per chat |
 | `terminal_answers` | `false` | let lines typed in `wrong-number open` answer questions and run every chat command, as in 0.1.1. **Turning it on lets any Claude session on the computer answer its own questions** (and turn on `!trust` or `bypassPermissions`) through `wrong-number open`, because they run as you and can reach the same control port. Off, terminal lines still go to Claude as messages, and `!stop`, `!status`, `!help`, `!agents`, `!agent`, `!usage` and `!context` still work |
 
 `!model`, `!mode` and `!effort` settings are kept per chat in `state.json`; `!model` and `!mode` win over `model`
 and `permission_mode`.
-So are `!mute` and `!mute all`, and the lobby's quiet hours (`quiet 23-08`).
+So are `!mute`, `!mute all` and `!buzz`, and the lobby's quiet hours (`quiet 23-08`).
 
 Your normal Claude Code settings still apply on top: permission rules in `~/.claude/settings.json` decide what is
 allowed without asking, exactly as in a terminal.

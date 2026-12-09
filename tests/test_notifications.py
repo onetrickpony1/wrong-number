@@ -69,7 +69,8 @@ def test_quiet_command_saves_and_silences_questions(make_bridge, monkeypatch):
         await b.on_message(s.lobby, OWNER, "quiet")
         assert "It's quiet now" in t.texts(s.lobby)[-1]
         await b.on_message(s.lobby, OWNER, "!quiet off")
-        assert s.quiet == "" and "off" in t.texts(s.lobby)[-1]
+        assert s.quiet == "" and "off" in t.texts(s.lobby)[-2]
+        assert "While it was quiet" in t.texts(s.lobby)[-1]  # #56: what happened meanwhile
         await b.shutdown()
     run(go())
 

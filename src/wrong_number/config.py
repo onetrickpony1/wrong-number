@@ -248,6 +248,7 @@ class Chat:
     fork: bool = False  # the next start copies session_id into a new conversation (--fork-session)
     picture: int = 0  # which of the chat pictures this chat has (0: none yet)
     mute: str = ""  # "": replies and questions buzz, "replies": only questions do, "all": nothing does
+    buzz: str = ""  # "": as buzz_after_seconds says, "done": only turn ends and questions, "all": every reply
     invited: bool = False  # you made the room and invited the bot: closing it never takes it off your list
     subagents: int = 0  # subagents numbered so far, so numbers (and subagent chat names) go on after a restart
     last_used: float = 0.0  # when you last wrote in it or Claude last worked in it (wall clock; 0: not known yet)
@@ -319,6 +320,8 @@ class State:
         self.lobby_look: int = 0  # which version of the lobby's name and picture it has
         self.picture_urls: dict[str, str] = {}  # picture file name -> its mxc:// address once uploaded
         self.quiet: str = ""  # quiet hours, "HH:MM-HH:MM" on the computer's clock ("": none)
+        # what happened in each chat during the current quiet hours, for the summary when they end (notifying.py)
+        self.away: dict[str, Any] = {}
         # sessions whose mirror chat you closed while they ran -> when last seen running (time.time())
         self.dismissed: dict[str, float] = {}
         self.subrooms: dict[str, SubRoom] = {}  # subagent chats, by room ID
@@ -347,6 +350,8 @@ class State:
         self.picture_next = _int(data.pop("picture_next", 0))
         self.lobby_look = _int(data.pop("lobby_look", 0))
         self.quiet = text(data.pop("quiet", ""))
+        away = data.pop("quiet_away", {})
+        self.away = away if isinstance(away, dict) else {}
         urls = data.pop("picture_urls", {})
         self.picture_urls = {str(k): str(v) for k, v in urls.items()} if isinstance(urls, dict) else {}
         dismissed = data.pop("dismissed_mirrors", {})
@@ -458,6 +463,7 @@ class State:
             lobby_look=self.lobby_look,
             picture_urls=self.picture_urls,
             quiet=self.quiet,
+            quiet_away=self.away,
             dismissed_mirrors=self.dismissed,
             chats=self._entries("chats", self.chats),
             mirrors=self._entries("mirrors", self.mirrors),

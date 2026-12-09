@@ -46,7 +46,9 @@ Claude:             Fixed: the handler was attached twice. Tests pass. Want me t
   doesn't buzz your phone. Replies and questions do.
 - **You decide what buzzes.** `!mute` stops a chat's replies buzzing your phone (questions still do), and
   `!mute all` silences it completely. `quiet 23-08` in the lobby keeps every chat quiet at night. With
-  `buzz_after_seconds` set, only turns that took a while buzz, once, when they finish.
+  `buzz_after_seconds` set, only turns that took a while buzz, once, when they finish. `!buzz done` does that
+  per chat for every turn: only the end buzzes (and questions waiting for you). When quiet hours end, one lobby
+  message sums up what happened meanwhile, with links to the chats.
 - **Everything at a glance.** `status` in the lobby shows every chat in one message: what each is doing, for how
   long, its model and mode, and whether it is muted.
 - **Watch each subagent.** Subagents Claude starts show in the progress message with what each is doing, and
@@ -141,7 +143,7 @@ In the lobby:
 | `find TEXT` | searches what you and Claude said in all chats, newest first |
 | `screen`, `screen window` | sends a screenshot of the whole screen, or of the active window |
 | `status` | every chat and mirror chat in one message: state, current step, time, model, mode, muted |
-| `quiet 23-08`, `quiet off` | nothing buzzes your phone during those hours (the computer's clock), questions included |
+| `quiet 23-08`, `quiet off` | nothing buzzes your phone during those hours (the computer's clock), questions included; when they end, one message sums up what happened |
 | `close NAME` | ends a chat; its session stays on disk |
 | `close idle` | ends every chat unused for an hour, every finished subagent chat and every mirror chat whose session stopped (chats unused for 3 days close by themselves) |
 | `clear` | swaps the lobby for a new, empty one; the bot leaves the old one (with auto-join it leaves your list too, otherwise leave it yourself), and chats stay open |
@@ -174,6 +176,7 @@ In a chat:
 | `!mute`, `!mute all`, `!unmute` | replies stop buzzing (questions still do), nothing buzzes, back to normal |
 | `!fork NAME` | opens a new chat on a copy of this conversation; the two carry on separately |
 | `!new NAME` | opens a fresh chat in this chat's folder |
+| `!buzz done`, `!buzz all`, `!buzz default` | only the end of each turn buzzes (and questions), every reply buzzes, as the config says; `!buzz` shows it |
 | `!restart` | restarts Claude with the conversation intact |
 | `!trust 10m`, `!trust off` | allows permission prompts here by themselves for a while (up to 2 hours), each posted as a record |
 | `!diff` | shows what changed in the chat's folder (a git summary, and the full diff as a file) |

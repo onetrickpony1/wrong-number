@@ -40,7 +40,7 @@ LOBBY_HELP = """**wrong-number lobby.** Each chat with me is its own Claude sess
 - `list` shows your chats and what each is doing.
 - `usage` shows how much of your Claude limits is used.
 - `status` shows every chat at once: what each is doing, for how long, and whether it's muted.
-- `quiet 23-08` keeps every chat from buzzing your phone between those hours, questions included. `quiet off` ends it.
+- `quiet 23-08` keeps every chat from buzzing your phone between those hours, questions included. `quiet off` ends it. When they end, one message here sums up what happened.
 - `close NAME` ends a chat. Its session stays on disk, so `claude --resume` still finds it.
 - `close idle` ends every chat unused for an hour, every finished subagent chat and every mirror whose session stopped.
 - `find TEXT` searches what you and Claude said in all your chats, newest first.
@@ -65,6 +65,7 @@ CHAT_HELP = """**Chat commands.**
 - `!get PATH` sends you a file from this computer: a path in this chat's folder or a full one. Secret files (keys, `.env`, wrong-number's settings) need `!get --force PATH`.
 - `!mute` stops Claude's replies here buzzing your phone (questions still do). `!mute all` silences everything, `!unmute` undoes it.
 - `!fork NAME` opens a new chat that carries on a copy of this conversation; the two then go their own ways. `!new NAME` opens a fresh chat in this chat's folder.
+- `!buzz done` buzzes only when a turn ends (and for questions waiting for you). `!buzz all` buzzes for every reply, `!buzz default` follows the config. `!buzz` shows it.
 - `!restart` restarts Claude in this chat. The conversation carries on.
 - `!status` shows the folder, session ID and state.
 - `!trust 10m` allows permission prompts here by themselves for 10 minutes (up to 2 hours), posting each as a record. Plans, questions, ⚠ prompts, changes outside this folder or to settings (every change, when the folder is your home), and commands naming wrong-number, `.claude` or sudo are still asked. Other commands are let through and can change anything you can. `!trust off` ends it.
@@ -2451,9 +2452,11 @@ class Bridge(NotifyControls):
                 msg = f"Claude stopped (exit code {code}). Your next message starts it again."
                 if stderr:
                     msg += "\n\n" + render.code_block(stderr[-1500:])
+                self.note_away(live.chat, "error")
                 await self.t.send(room, msg, notice=not self.buzzes(live.chat, "question"))
 
         async def error(detail: str) -> None:
+            self.note_away(live.chat, "error")
             await self.t.send(room, f"Claude reported an error: {detail[:2000]}", notice=True)
 
         # Files the owner sends in this chat are saved in its own folder, so Claude may read them
@@ -2511,6 +2514,7 @@ class Bridge(NotifyControls):
             event_id = await self.t.send(live.chat.room_id, prompt, notice=not self.buzzes(live.chat, "question"))
             if not event_id:
                 raise RuntimeError("the question couldn't be sent to the chat")
+            self.note_away(live.chat, "asked")  # for the summary after quiet hours
             # Only now, so a message sent before the question appeared isn't taken as
             # the answer, but before adding reactions, so an early tap counts.
             fut = asyncio.get_running_loop().create_future()
@@ -2908,6 +2912,7 @@ class Bridge(NotifyControls):
         """archive: you closed it yourself, so the bot leaves marked as closed, and with auto-join the room then leaves
         your chat list (see archive_room)."""
         chat.closed = True
+        self.note_away(chat, "closed")
         self.trust.end(chat.room_id)
         feed = self.feeds.pop(chat.room_id, None)
         if feed is not None:
