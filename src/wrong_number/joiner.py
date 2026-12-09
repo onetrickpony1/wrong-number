@@ -169,8 +169,14 @@ def run(config_path: str) -> int:
                     print(f"auto-join: joining {room_id} failed: {exc}", flush=True)
                 except Exception as exc:
                     print(f"auto-join: joining {room_id} failed: {exc}; trying again", flush=True)
-            if since and sync.get("next_batch") in (None, since) and time.monotonic() - started < 1.0:
-                time.sleep(NO_PROGRESS_WAIT)  # the server answered at once with nothing new: don't ask again at once
+            # Never ask again at once: wait a while when the sync didn't move on (no token, or the same one),
+            # and make every round take at least a second even when it did
+            elapsed = time.monotonic() - started
+            if not sync.get("next_batch") or sync.get("next_batch") == since:
+                if elapsed < 1.0:
+                    time.sleep(NO_PROGRESS_WAIT)
+            elif elapsed < 1.0:
+                time.sleep(1.0 - elapsed)
             since = sync.get("next_batch") or since
             backoff = 1.0
         except SignedOut:

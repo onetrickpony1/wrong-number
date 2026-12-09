@@ -260,6 +260,7 @@ def test_the_helper_joins_invites_and_leaves_closed_chats(tmp_path, monkeypatch)
 
     monkeypatch.setattr(joiner, "_call", call)
     monkeypatch.setattr(joiner, "LEAVE_DELAY", 0)
+    monkeypatch.setattr(joiner.time, "sleep", lambda s: None)
     assert joiner.run(str(cfg)) == joiner.EXIT_SIGNED_OUT
     posts = [(m, p) for m, p, _ in calls if m == "POST"]
     assert ("POST", "/_matrix/client/v3/rooms/%21new/join") in posts
@@ -293,7 +294,17 @@ def test_the_helper_never_spins_when_the_server_answers_at_once(tmp_path, monkey
     monkeypatch.setattr(joiner, "_call", call)
     monkeypatch.setattr(joiner.time, "sleep", sleeps.append)
     assert joiner.run(helper_config(tmp_path)) == joiner.EXIT_SIGNED_OUT
-    assert sleeps == [joiner.NO_PROGRESS_WAIT] * 2 and joiner.NO_PROGRESS_WAIT >= 1
+    # One pause per round: a long one when the token didn't move, the rest of a second when it did
+    assert len(sleeps) == 4 and sleeps[1:3] == [joiner.NO_PROGRESS_WAIT] * 2 and joiner.NO_PROGRESS_WAIT >= 1
+    assert all(0.5 < s <= 1 for s in (sleeps[0], sleeps[3]))
+
+    # A server that never gives a token, or a new token on every instant answer, can't make it spin either
+    for answers, long_waits in (([{}] * 3, 3), ([{"next_batch": str(i)} for i in range(3)], 0)):
+        syncs[:] = answers
+        sleeps.clear()
+        assert joiner.run(helper_config(tmp_path)) == joiner.EXIT_SIGNED_OUT
+        assert len(sleeps) == 3 and sleeps.count(joiner.NO_PROGRESS_WAIT) == long_waits
+        assert all(s > 0.5 for s in sleeps)
 
 
 def test_a_withdrawn_invite_is_not_joined(tmp_path, monkeypatch):
@@ -311,5 +322,6 @@ def test_a_withdrawn_invite_is_not_joined(tmp_path, monkeypatch):
         return syncs.pop(0)
 
     monkeypatch.setattr(joiner, "_call", call)
+    monkeypatch.setattr(joiner.time, "sleep", lambda s: None)
     assert joiner.run(helper_config(tmp_path)) == joiner.EXIT_SIGNED_OUT
     assert posts == []
