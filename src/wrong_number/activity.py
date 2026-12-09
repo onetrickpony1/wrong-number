@@ -12,7 +12,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from .render import tool_summary
+from .render import one_line, plain, tool_summary
 
 AGENT_TOOLS = ("Agent", "Task")
 MAX_LINES = 12
@@ -49,7 +49,7 @@ class Subagent:
         detail = f"{self.tools} tool{'s' if self.tools != 1 else ''}, {self.elapsed()}"
         if self.running and self.last_action:
             detail += f", now {self.last_action}"
-        return f"🤖 {self.kind}: {self.description} {mark} ({detail})"
+        return f"🤖 {plain(self.kind, 60)}: {plain(self.description, 120)} {mark} ({detail})"
 
 
 class Activity:
@@ -127,7 +127,7 @@ class Activity:
             sub = event.get("subtype")
             agent = self.agents.get(event.get("tool_use_id", "")) or self._by_task(event.get("task_id", ""))
             if sub == "task_started" and agent:
-                agent.description = event.get("description") or agent.description
+                agent.description = one_line(event.get("description") or agent.description, 120)
                 agent.task_id = event.get("task_id") or agent.task_id
                 agent.background = agent.background or bool(event.get("is_backgrounded"))
                 return True
@@ -162,8 +162,9 @@ class Activity:
             return
         agent = Subagent(
             tool_use_id=tool_use_id,
-            kind=str(tool_input.get("subagent_type") or "agent"),
-            description=str(tool_input.get("description") or "subagent")[:120],
+            # Claude's own words: one line, hidden characters shown (they also name the subagent's chat)
+            kind=one_line(tool_input.get("subagent_type") or "agent", 60),
+            description=one_line(tool_input.get("description") or "subagent", 120),
             background=bool(tool_input.get("run_in_background")),
             prompt=str(tool_input.get("prompt") or ""),
             parent=parent,
@@ -227,7 +228,7 @@ class Activity:
         a = next((self.agents[t] for t in self.order if self.agents[t].number == number), None)
         if a is None:
             return None
-        head = f"**{number}. {a.kind}: {a.description}**, {a.status}, {a.tools} tools, {a.elapsed()}"
+        head = f"**{number}. {plain(a.kind, 60)}: {plain(a.description, 120)}**, {a.status}, {a.tools} tools, {a.elapsed()}"
         if a.output_file:
             head += f"\nFull log: `{a.output_file}`"
         if a.result:

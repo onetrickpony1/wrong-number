@@ -45,11 +45,14 @@
   mention badge from the server's default rule for the mark, until the leave. Chats that are already stuck in Element X need one "Clear cache" (Settings, Advanced).
 - Claude in one chat can no longer read other chats' saved files, voice recordings or your screenshots without
   asking. Each chat's Claude may only read its own chat's folder freely, as before for the files you sent there.
+  New chats get a folder named after the chat plus a short code, kept when the chat is renamed, so no two chats
+  share one. Existing chats keep their folder.
 - A file's type and caption can no longer pose as your own words to Claude. A forwarded file keeps the details its
   first sender gave it, so its type is only shown when it looks like a real type, and its caption is quoted and
-  marked as possibly someone else's.
+  marked as possibly someone else's. A type with details such as `audio/ogg; codecs=opus` is shown without them.
 - Progress lines show each step's input as code on one line, with hidden and direction-changing characters made
-  visible, so a command can no longer show as a harmless step followed by a made-up one.
+  visible, so a command can no longer show as a harmless step followed by a made-up one. Subagent descriptions
+  and types are shown on one line too.
 - A mirror chat closed a day after its session stopped now leaves your chat list too. Before, the bot left it
   without the closed mark, so the auto-join helper never took you out and the dead chat stayed listed.
 - The auto-join helper no longer runs in a busy loop. On continuwuity, once you had left a closed chat, every

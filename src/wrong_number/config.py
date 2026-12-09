@@ -178,6 +178,19 @@ def safe_name(name: str, max_bytes: int = 120) -> str:
     return name or "file"
 
 
+def chat_files_folder(chat: Chat) -> str:
+    """The chat's own folder in the files folder, chosen once and kept, so a rename doesn't move it.
+
+    Its name plus a short hash of the room ID: two chats never share a folder, even when their
+    names map to the same safe name, and a new chat named like a closed one doesn't get its files."""
+    if not chat.files_folder:
+        import hashlib
+
+        tag = hashlib.sha256(chat.room_id.encode()).hexdigest()[:8]
+        chat.files_folder = f"{safe_name(chat.name, 80)} {tag}"
+    return chat.files_folder
+
+
 def write_new(path: Path, data: bytes) -> None:
     """Write a new file, never overwriting one (O_EXCL), readable only by you."""
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
@@ -224,6 +237,7 @@ class Chat:
     invited: bool = False  # you made the room and invited the bot: closing it never takes it off your list
     subagents: int = 0  # subagents numbered so far, so numbers (and subagent chat names) go on after a restart
     last_used: float = 0.0  # when you last wrote in it or Claude last worked in it (wall clock; 0: not known yet)
+    files_folder: str = ""  # its own folder in the files folder, named once and kept (see chat_files_folder)
 
 
 @dataclass
@@ -356,6 +370,10 @@ class State:
                 chat = Chat(**{k: v for k, v in raw.items() if k in known})
             except (AttributeError, TypeError):
                 continue
+            if "files_folder" not in raw and isinstance(chat.name, str):
+                # From before chats had their own folder: keep the one named after the chat, where its files are
+                legacy = safe_name(chat.name)
+                chat.files_folder = "" if legacy.casefold() == "outgoing" else legacy
             self.chats[chat.room_id] = chat
             self._keep_unknown("chats", chat.room_id, raw, known)
         self._extra = data

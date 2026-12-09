@@ -556,8 +556,8 @@ class MatrixTransport:
         url, event_id = event.url, event.event_id
         chat = self.state.chats.get(room.room_id)
 
-        async def download(chat_name: str) -> str:
-            folder = self.cfg.files / _safe(chat_name)
+        async def download(folder_name: str) -> str:
+            folder = self.cfg.files / _safe(folder_name)
             private_dir(folder)
             stem = f"{datetime.now():%Y-%m-%d %H%M%S} {event_id[-6:].strip('$')} "
             filename = _safe(name, 200 - len(stem.encode()))
@@ -569,10 +569,12 @@ class MatrixTransport:
             return str(path)
 
         # The download starts now, outside the room's queue, so a big or stalled file
-        # never holds up commands. The bridge awaits it in the room's order.
-        task = asyncio.create_task(download(chat.name)) if chat and not chat.closed else None
+        # never holds up commands. The bridge awaits it in the room's order. It goes into the
+        # chat's own folder, the one the bridge lets that chat's Claude read.
+        task = (asyncio.create_task(download(self.bridge.files_folder_name(chat)))
+                if chat and not chat.closed else None)
 
-        async def fetch(chat_name: str) -> str:
+        async def fetch(_folder_name: str) -> str:  # the folder was chosen when the download started
             if task is None:
                 raise RuntimeError("this room isn't an open chat")
             try:

@@ -209,7 +209,7 @@ class SubagentChats:
                     started = agents.get(block.get("id", "")) if name in AGENT_TOOLS else None
                     if view is not None:
                         if started is not None:
-                            view.step(f"🤖 {started.kind}: {render.plain(started.description, 100)}")
+                            view.step(f"🤖 {render.plain(started.kind, 60)}: {render.plain(started.description, 100)}")
                         else:
                             view.step("→ " + tool_summary(name, tool_input, 120))
                         changed = True

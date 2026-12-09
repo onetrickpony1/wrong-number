@@ -183,13 +183,27 @@ def tool_summary(name: str, tool_input: dict[str, Any], limit: int = 200) -> str
     The input is shown as inline code on one line, with hidden and direction-changing
     characters made visible: in modes that don't ask, this line is the only record of
     what ran, so a command must not be able to pose as a harmless step or a second one."""
-    shown_name = plain(name, 80)
+    shown_name = tool_name(name)
     for key in ("command", "file_path", "path", "pattern", "url", "query", "description", "prompt"):
         if key in tool_input and tool_input[key]:
             return f"{shown_name}: {_one_line(tool_input[key], limit)}"
     if tool_input:
         return f"{shown_name}: {_one_line(tool_input, limit)}"
     return shown_name
+
+
+def tool_name(name: str) -> str:
+    """A tool's name as is when it is a plain name (``mcp__github__get_issue``), else as inline code."""
+    name = str(name)
+    if len(name) <= 80 and re.fullmatch(r"[A-Za-z0-9]([\w.:-]*[A-Za-z0-9])?", name, re.ASCII):
+        return name  # underscores inside a word don't format, so the plain-text copy stays readable
+    return inline_code(name[:80])
+
+
+def one_line(text: Any, limit: int = 200) -> str:
+    """Untrusted text on one line, hidden characters shown, cut to limit; no markdown escaping."""
+    text = re.sub(r"\s+", " ", reveal(str(text))).strip()
+    return text[: limit - 1] + "…" if len(text) > limit else text
 
 
 def _one_line(value: Any, limit: int) -> str:
