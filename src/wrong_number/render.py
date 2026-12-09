@@ -178,13 +178,26 @@ def code_block(text: str) -> str:
 
 
 def tool_summary(name: str, tool_input: dict[str, Any], limit: int = 200) -> str:
-    """One line describing a tool call, such as ``Bash: git status``."""
+    """One line describing a tool call, such as ``Bash: `git status` ``.
+
+    The input is shown as inline code on one line, with hidden and direction-changing
+    characters made visible: in modes that don't ask, this line is the only record of
+    what ran, so a command must not be able to pose as a harmless step or a second one."""
+    shown_name = plain(name, 80)
     for key in ("command", "file_path", "path", "pattern", "url", "query", "description", "prompt"):
         if key in tool_input and tool_input[key]:
-            return f"{name}: {_short(tool_input[key], limit)}"
+            return f"{shown_name}: {_one_line(tool_input[key], limit)}"
     if tool_input:
-        return f"{name}: {_short(tool_input, limit)}"
-    return name
+        return f"{shown_name}: {_one_line(tool_input, limit)}"
+    return shown_name
+
+
+def _one_line(value: Any, limit: int) -> str:
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    text = reveal(text.strip()).replace("\r", "").replace("\n", "⏎")
+    if len(text) > limit:
+        text = text[: limit - 1] + "…"
+    return inline_code(text)
 
 
 # The input fields each prompt shows itself; any other field is listed, so nothing that

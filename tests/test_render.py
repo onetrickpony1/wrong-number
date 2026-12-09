@@ -32,8 +32,8 @@ def test_question_replies():
 
 
 def test_tool_summary():
-    assert render.tool_summary("Bash", {"command": "git status"}) == "Bash: git status"
-    assert render.tool_summary("Read", {"file_path": "/x"}) == "Read: /x"
+    assert render.tool_summary("Bash", {"command": "git status"}) == "Bash: `git status`"
+    assert render.tool_summary("Read", {"file_path": "/x"}) == "Read: `/x`"
     assert render.tool_summary("Thing", {}) == "Thing"
 
 

@@ -86,7 +86,7 @@ def test_background_subagent_finishes_after_task_notification(make_bridge):
         sub = next(iter(s.subrooms))
         shown = everything(t, sub)
         assert "in the background" in shown[0]
-        assert any("→ Bash: make" in x for x in shown)
+        assert any("→ Bash: `make" in x for x in shown)
         assert any("The build passed." in x for x in shown) and shown[-1].startswith("✓ Done")
         await b.shutdown()
     run(go())

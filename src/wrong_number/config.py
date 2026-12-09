@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 import tomllib
@@ -160,6 +161,21 @@ def private_dir(path: Path) -> Path:
         except OSError:
             pass
     return path
+
+
+def safe_name(name: str, max_bytes: int = 120) -> str:
+    """A file or folder name that is safe on every OS, cut to fit in max_bytes of UTF-8."""
+    # Brackets too: the saved path is quoted to Claude inside [ ... ]
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f\[\]]', "_", name).strip(" .")
+    if re.fullmatch(r"(?i)(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?", name):
+        name = "_" + name  # names Windows reserves for devices
+    if len(name.encode()) > max_bytes:
+        suffix = Path(name).suffix if len(Path(name).suffix) <= 10 else ""
+        stem = name[: len(name) - len(suffix)]
+        while stem and len((stem + suffix).encode()) > max_bytes:
+            stem = stem[:-1]
+        name = stem.rstrip(" .") + suffix
+    return name or "file"
 
 
 def write_new(path: Path, data: bytes) -> None:

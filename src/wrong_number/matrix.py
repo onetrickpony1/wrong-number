@@ -56,7 +56,7 @@ from nio import (
 )
 
 from . import polls, render
-from .config import Config, State, private_dir, write_new
+from .config import Config, State, private_dir, safe_name, write_new
 
 log = logging.getLogger(__name__)
 
@@ -705,19 +705,7 @@ def _halve(text: str) -> tuple[str, str]:
     return first, second or " "
 
 
-def _safe(name: str, max_bytes: int = 120) -> str:
-    """A file or folder name that is safe on every OS, cut to fit in max_bytes of UTF-8."""
-    # Brackets too: the saved path is quoted to Claude inside [ ... ]
-    name = re.sub(r'[<>:"/\\|?*\x00-\x1f\[\]]', "_", name).strip(" .")
-    if re.fullmatch(r"(?i)(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?", name):
-        name = "_" + name  # names Windows reserves for devices
-    if len(name.encode()) > max_bytes:
-        suffix = Path(name).suffix if len(Path(name).suffix) <= 10 else ""
-        stem = name[: len(name) - len(suffix)]
-        while stem and len((stem + suffix).encode()) > max_bytes:
-            stem = stem[:-1]
-        name = stem.rstrip(" .") + suffix
-    return name or "file"
+_safe = safe_name  # kept under its old name: tests and older code use it
 
 
 def _image_size(path: Path) -> tuple[int, int] | None:

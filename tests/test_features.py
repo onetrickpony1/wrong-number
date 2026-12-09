@@ -20,7 +20,7 @@ def test_progress_is_one_message_edited_in_place(make_bridge):
         room = await chat(b, s)
         await b.on_message(room, OWNER, "tools")
         await t.wait_for(lambda: any("✓ Done" in e[2] for e in t.edits) or any("✓ Done" in x for x in t.texts(room)))
-        progress = [x for r, x, notice in t.sent if r == room and notice and "Bash: step" in x]
+        progress = [x for r, x, notice in t.sent if r == room and notice and "Bash: `step" in x]
         assert len(progress) == 1  # sent once, then edited
         final = (t.edits[-1][2] if t.edits else progress[0])
         assert "step 2" in final and "✓ Done" in final

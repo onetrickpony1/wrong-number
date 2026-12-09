@@ -121,7 +121,7 @@ def test_outside_session_gets_a_read_only_chat(make_bridge, tmp_path):
         await m.poll()
         texts = t.texts(room)
         assert any("You, on the computer:** fix the form" in x for x in texts)
-        assert any("→ Bash: grep submit" in x for x in texts) and "Found it: attached twice." in texts
+        assert any("→ Bash: `grep submit`" in x for x in texts) and "Found it: attached twice." in texts
         assert not any("subagent noise" in x for x in texts)
         # typing in it can't reach the session
         await b.on_message(room, OWNER, "hello?")

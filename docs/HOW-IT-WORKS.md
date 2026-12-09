@@ -422,11 +422,15 @@ waves`) goes to Claude as `* waves`.
 
 ## Photos, files and voice
 
-Files you send are downloaded into `files/<chat name>/` in the config folder (see `files_dir`). Then:
+Files you send are downloaded into `files/<chat name>/` in the config folder (see `files_dir`). Each chat's
+Claude may read its own chat's folder without asking (`--add-dir`), but not other chats' folders or `outgoing`.
+A chat renamed while Claude runs keeps saving into the folder its session started with. Then:
 
 - **Photos** (JPEG, PNG, GIF, WebP up to 3.5 MB) go to Claude as images, with the saved path and your caption.
   Bigger images go as a path, and Claude opens them with its Read tool.
-- **Other files** go to Claude as a note with the saved path, name, size and type.
+- **Other files** go to Claude as a note with the saved path, name, size and type. The name and caption are
+  quoted, and a type that doesn't look like `type/subtype` is shown as unknown: a forwarded file's details come
+  from whoever first sent it, so they can't pose as your words or the bridge's.
 - **Audio files** that aren't voice messages (an mp3 you attach) go to Claude as files, not transcribed.
 - **Voice messages** (recorded in the app) are transcribed with faster-whisper on this computer. The text is posted back to you
   (`🎤 ...`) and sent to Claude. If a question is waiting, the transcript answers it, so you can say "yes" or
