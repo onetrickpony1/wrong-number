@@ -286,3 +286,109 @@ def test_a_leave_that_keeps_failing_backs_off_and_is_given_up(make_bridge, caplo
         assert sum("giving up on leaving !x:test" in r.getMessage() for r in caplog.records) == 1
 
     run(go())
+
+
+def joinable(t, joined: set):
+    """The transport tells whether you joined a room, like MatrixTransport.owner_joined."""
+    async def owner_joined(room_id):
+        return room_id in joined
+    t.owner_joined = owner_joined
+
+
+def test_clear_marks_the_old_lobby_only_once_you_joined_the_new_one(make_bridge):
+    async def go():
+        b, t, s = delayed(make_bridge)
+        joined = {LOBBY}
+        joinable(t, joined)
+        await b.on_message(LOBBY, OWNER, "clear")
+        new = s.lobby
+        # only invited to the new lobby: Element X would keep listing the old one, so it isn't marked yet
+        assert t.tombstones == [] and LOBBY in s.leave_due and LOBBY not in t.left
+        assert State(s.path).lobby_joined is False and LOBBY not in State(s.path).replaced_by
+        await b.on_message(LOBBY, OWNER, "list")
+        assert t.texts(LOBBY)[-1].startswith("This chat is closed.")
+        # a chat closed meanwhile waits too
+        room = await b._new_chat("a", None)
+        await b.on_message(room, OWNER, "!close")
+        assert t.tombstones == [] and room in s.leave_due
+        await b.leave_closed()  # the minute check asks the server: not joined yet
+        assert t.tombstones == [] and t.left == []
+        joined.add(new)
+        await b.leave_closed()  # now joined: both marked, still not left
+        assert sorted(t.tombstones) == sorted([(LOBBY, new, "This chat is closed."),
+                                               (room, new, "This chat is closed.")])
+        assert t.left == [] and State(s.path).replaced_by == {LOBBY: new, room: new}
+        assert State(s.path).lobby_joined is True
+        # once joined, a chat closed later is marked at once
+        other = await b._new_chat("b", None)
+        await b.on_message(other, OWNER, "!close")
+        assert t.tombstones[-1] == (other, new, "This chat is closed.")
+
+    run(go())
+
+
+def test_your_join_marks_the_waiting_rooms_at_once(make_bridge):
+    async def go():
+        b, t, s = delayed(make_bridge)
+        joinable(t, {LOBBY})
+        await b.on_message(LOBBY, OWNER, "clear")
+        assert t.tombstones == []
+        await b.on_owner_joined("!elsewhere:test")
+        assert t.tombstones == []
+        await b.on_owner_joined(s.lobby)
+        assert t.tombstones == [(LOBBY, s.lobby, "This chat is closed.")]
+
+    run(go())
+
+
+def test_never_joining_the_new_lobby_still_leaves_the_old_one_when_due(make_bridge):
+    async def go():
+        b, t, s = delayed(make_bridge)
+        joinable(t, {LOBBY})
+        await b.on_message(LOBBY, OWNER, "clear")
+        await b.leave_closed(now=time.time() + 73 * 3600)
+        assert t.archived == [LOBBY] and s.leave_due == {} and t.tombstones == []
+
+    run(go())
+
+
+def test_leaving_an_old_lobby_early_points_its_chats_at_the_current_lobby(make_bridge):
+    async def go():
+        b, t, s = delayed(make_bridge)
+        room = await b._new_chat("a", None)
+        await b.on_message(room, OWNER, "!close")  # marked as replaced by the first lobby
+        assert t.tombstones == [(room, LOBBY, "This chat is closed.")]
+        await b.on_message(LOBBY, OWNER, "clear")
+        new = s.lobby
+        await b.on_owner_left(LOBBY)  # you left the old lobby early
+        assert LOBBY in t.left and LOBBY not in s.leave_due
+        # your app may forget the old lobby ("Clear cache"), so the chat now points at the current one
+        assert t.tombstones[-1] == (room, new, "This chat is closed.")
+        assert room in s.leave_due and room not in t.left and State(s.path).replaced_by[room] == new
+
+    run(go())
+
+
+def test_leaving_an_old_lobby_before_you_joined_the_new_one_makes_its_chats_wait(make_bridge):
+    async def go():
+        b, t, s = delayed(make_bridge)
+        joinable(t, {LOBBY})
+        room = await b._new_chat("a", None)
+        await b.on_message(room, OWNER, "!close")
+        await b.on_message(LOBBY, OWNER, "clear")
+        new = s.lobby
+        await b.on_owner_left(LOBBY)
+        assert room not in s.replaced_by and room in s.leave_due
+        await b.on_owner_joined(new)
+        assert t.tombstones[-1] == (room, new, "This chat is closed.")
+
+    run(go())
+
+
+def test_old_files_count_waiting_rooms_as_marked(tmp_path):
+    path = tmp_path / "s.json"
+    path.write_text(json.dumps({"lobby": LOBBY, "leave_due": {"!a:test": time.time() + 3600}}))
+    state = State(path)
+    assert state.replaced_by == {"!a:test": ""} and state.lobby_joined is True
+    state.save()
+    assert State(path).replaced_by == {"!a:test": ""}

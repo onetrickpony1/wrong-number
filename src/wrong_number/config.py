@@ -314,6 +314,10 @@ class State:
         self.dismissed: dict[str, float] = {}
         self.subrooms: dict[str, SubRoom] = {}  # subagent chats, by room ID
         self.leave_due: dict[str, float] = {}  # closed rooms the bot leaves later -> when (time.time())
+        # closed rooms in leave_due -> the room their m.room.tombstone points at ("": marked, target unknown).
+        # A room in leave_due but not here isn't marked yet: it waits for you to join the lobby (lobby_joined).
+        self.replaced_by: dict[str, str] = {}
+        self.lobby_joined: bool = True  # False from `clear` until you have joined the new lobby
         self._extra: dict[str, Any] = {}
         # keys in a chat, mirror or subagent entry that this version doesn't know, kept for the next save
         self._entry_extra: dict[str, dict[str, dict[str, Any]]] = {"chats": {}, "mirrors": {}, "subagent_rooms": {}}
@@ -350,6 +354,13 @@ class State:
                     self.leave_due[str(room)] = float(when)
                 except (TypeError, ValueError):
                     continue
+        marks = data.pop("replaced_by", None)
+        if isinstance(marks, dict):
+            self.replaced_by = {str(k): v for k, v in marks.items()
+                                if isinstance(v, str) and str(k) in self.leave_due}
+        else:  # from before this: every waiting room was marked when it closed
+            self.replaced_by = dict.fromkeys(self.leave_due, "")
+        self.lobby_joined = data.pop("lobby_joined", True) is not False
         mirrors = data.pop("mirrors", [])
         for raw in mirrors if isinstance(mirrors, list) else []:
             known = {f.name for f in fields(Mirror)}
@@ -429,6 +440,8 @@ class State:
             mirrors=self._entries("mirrors", self.mirrors),
             subagent_rooms=self._entries("subagent_rooms", self.subrooms),
             leave_due=self.leave_due,
+            replaced_by=self.replaced_by,
+            lobby_joined=self.lobby_joined,
         )
         _write_private(self.path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 

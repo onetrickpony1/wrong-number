@@ -289,6 +289,27 @@ def test_invite_to_a_room_with_other_people_is_left_with_a_notice(tr, monkeypatc
     assert "on_owner_left" in names and "on_joined" not in names
 
 
+def test_your_join_is_passed_on_and_owner_joined_asks_the_server(tr):
+    tr.cfg.user_id = "@bot:test"
+    room = nio.MatrixRoom("!lobby2:test", "@bot:test")
+    run(tr._on_member(room, invite(OWNER, who=OWNER, membership="join")))
+    run(tr._on_member(room, invite(OWNER, who=OWNER, membership="invite")))
+    assert tr.bridge.calls == [("on_owner_joined", ("!lobby2:test",))]
+
+    members = {"!in:test": [OWNER, "@bot:test"], "!invited:test": ["@bot:test"]}
+
+    class Client:
+        async def joined_members(self, room_id):
+            if room_id not in members:
+                return nio.JoinedMembersError("nope")
+            return nio.JoinedMembersResponse([nio.RoomMember(u, None, None) for u in members[room_id]], room_id)
+
+    tr.client = Client()
+    assert run(tr.owner_joined("!in:test")) is True
+    assert run(tr.owner_joined("!invited:test")) is False
+    assert run(tr.owner_joined("!gone:test")) is None
+
+
 # send_file
 
 

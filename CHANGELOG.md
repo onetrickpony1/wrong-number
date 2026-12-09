@@ -72,6 +72,9 @@
   mention badge from the server's default rule for the mark, until the leave. Chats that are already stuck in
   Element X need one "Clear cache" (Settings, Advanced). A leave the server keeps refusing is tried less and less
   often and given up on after about six hours, instead of a log entry with the full error every minute.
+  After `clear`, the old lobby (and chats closed meanwhile) is marked only once you have joined the new lobby,
+  since Element X kept listing it while the new lobby was only an invite. Leaving an old lobby early no longer
+  brings back chats that pointed at it after a "Clear cache".
 - Claude in one chat can no longer read other chats' saved files, voice recordings or your screenshots without
   asking. Each chat's Claude may only read its own chat's folder freely, as before for the files you sent there.
   New chats get a folder named after the chat plus a short code, kept when the chat is renamed, so no two chats

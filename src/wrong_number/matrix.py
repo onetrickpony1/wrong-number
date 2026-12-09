@@ -295,6 +295,16 @@ class MatrixTransport:
             return False
         return True
 
+    async def owner_joined(self, room_id: str) -> bool | None:
+        """Whether the owner has joined the room (not just been invited), as the server says. None when it
+        couldn't say."""
+        from nio import JoinedMembersResponse
+
+        resp = await self.client.joined_members(room_id)
+        if not isinstance(resp, JoinedMembersResponse):
+            return None
+        return self.cfg.owner in {m.user_id for m in resp.members}
+
     async def rename_room(self, room_id: str, name: str) -> None:
         resp = await self.client.room_put_state(room_id, "m.room.name", {"name": name})
         if not isinstance(resp, RoomPutStateResponse):
@@ -903,6 +913,8 @@ class MatrixTransport:
     async def _on_member(self, room: MatrixRoom, event: RoomMemberEvent) -> None:
         if event.state_key == self.cfg.owner and event.membership in ("leave", "ban"):
             await self.bridge.on_owner_left(room.room_id)
+        elif event.state_key == self.cfg.owner and event.membership == "join":
+            await self.bridge.on_owner_joined(room.room_id)
         elif event.state_key not in (self.cfg.owner, self.cfg.user_id) and event.membership in ("join", "invite"):
             await self.bridge.on_stranger(room.room_id, event.state_key, event.membership)
 

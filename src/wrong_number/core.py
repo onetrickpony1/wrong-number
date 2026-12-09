@@ -191,6 +191,7 @@ class Transport(Protocol):
     async def leave(self, room_id: str, reason: str = "") -> None: ...
     # optional: async def set_look(self, room_id: str, name: str, picture: Path | None) -> None
     # optional: async def tombstone(self, room_id: str, replacement: str, body: str) -> bool
+    # optional: async def owner_joined(self, room_id: str) -> bool | None  (None: the server couldn't say)
 
 
 from .joiner import CLOSED_REASON  # noqa: E402
@@ -1123,12 +1124,13 @@ class Bridge(NotifyControls):
                               notice=True)
             return
         self.state.lobby = room
+        joined, self.state.lobby_joined = self.state.lobby_joined, False  # you are only invited so far
         try:
             self.state.save()
         except OSError as exc:
             # Leaving the old lobby now would leave state.json pointing at a room the bot is no longer in
             log.error("could not save the new lobby %s: %s", room, exc)
-            self.state.lobby = old
+            self.state.lobby, self.state.lobby_joined = old, joined
             await self.archive_room(room)  # marked as closed, so the auto-join helper leaves it for you too
             gone = ("The new, empty Lobby leaves your chat list in a moment." if self.cfg.archive_closed
                     and autojoin_active() else "Leave the new, empty Lobby in your app.")
@@ -2541,29 +2543,91 @@ class Bridge(NotifyControls):
         continuwuity's sliding sync never tells Element X about a leave it didn't make itself, so without the
         mark the room stays listed until "clear cache". Element X must see the mark while you are still in the
         room, so the leave then waits close_leave_delay_hours (kept in state.json as leave_due, see
-        leave_closed)."""
+        leave_closed).
+
+        Element X hides a marked room only once you have joined the room the mark points at (an invite isn't
+        enough), and doesn't look again when you join it later. So after `clear`, until you have joined the new
+        lobby, closed rooms (the old lobby too) wait unmarked and are marked when you join (on_owner_joined)."""
         if room_id in self.state.leave_due:
             return True
         hours = self.cfg.close_leave_delay_hours
-        if self.cfg.archive_closed and await self._tombstone(room_id) and hours and hours > 0:
+        waits = bool(hours and hours > 0)
+        if self.cfg.archive_closed and waits and not self._lobby_joined() and self._can_mark(room_id):
             self.state.leave_due[room_id] = time.time() + hours * 3600
             self._save()
             return True
+        if self.cfg.archive_closed and await self._tombstone(room_id) and waits:
+            self.state.leave_due[room_id] = time.time() + hours * 3600
+            self._save()
+            return True
+        self.state.replaced_by.pop(room_id, None)
         return await self._archive_now(room_id)
 
-    async def _tombstone(self, room_id: str) -> bool:
-        """Mark a closed room as replaced by the lobby. Never a room pointing at itself (Element X ignores a
-        mark that makes a loop), nor a room you made and invited the bot to."""
-        mark = getattr(self.t, "tombstone", None)
+    def _can_mark(self, room_id: str) -> bool:
+        """Never a room pointing at itself (Element X ignores a mark that makes a loop), nor a room you made and
+        invited the bot to."""
         chat = self.state.chats.get(room_id)
         lobby = self.state.lobby
-        if mark is None or not lobby or lobby == room_id or (chat is not None and chat.invited):
+        return (getattr(self.t, "tombstone", None) is not None and bool(lobby) and lobby != room_id
+                and not (chat is not None and chat.invited))
+
+    async def _tombstone(self, room_id: str) -> bool:
+        """Mark a closed room as replaced by the lobby (see _can_mark), noted in replaced_by."""
+        if not self._can_mark(room_id):
             return False
+        lobby = self.state.lobby
         try:
-            return bool(await mark(room_id, lobby, "This chat is closed."))
+            done = bool(await self.t.tombstone(room_id, lobby, "This chat is closed."))
         except Exception:
             log.info("marking %s as replaced failed", room_id, exc_info=True)
             return False
+        if done:
+            self.state.replaced_by[room_id] = lobby
+        return done
+
+    def _lobby_joined(self) -> bool:
+        """Whether you have joined the current lobby. True when the transport can't tell (owner_joined)."""
+        return self.state.lobby_joined or getattr(self.t, "owner_joined", None) is None
+
+    async def on_owner_joined(self, room_id: str) -> None:
+        """You joined a room: the new lobby after `clear` marks the closed rooms that waited for that."""
+        if room_id != self.state.lobby or self.state.lobby_joined:
+            return
+        self.state.lobby_joined = True
+        self._save()
+        for room in [r for r in self.state.leave_due if r not in self.state.replaced_by]:
+            if room in self.state.leave_due and not await self._tombstone(room):
+                await self._leave_closed_now(room)  # can't be marked any more: left at once, as archive_room does
+        self._save()
+
+    async def _check_lobby_joined(self) -> None:
+        """The minute check, while closed rooms wait for you to join the lobby: ask the server, in case the
+        join itself was missed (a restart in between)."""
+        ask = getattr(self.t, "owner_joined", None)
+        waiting = any(r not in self.state.replaced_by for r in self.state.leave_due)
+        if self.state.lobby_joined or ask is None or not waiting or not self.state.lobby:
+            return
+        try:
+            joined = await ask(self.state.lobby)
+        except Exception:
+            log.debug("checking the lobby's members failed", exc_info=True)
+            return
+        if joined:
+            await self.on_owner_joined(self.state.lobby)
+
+    async def _left_closed(self, room_id: str) -> None:
+        """The bot left a closed room. Rooms still marked as replaced by it (an old lobby you left early, say)
+        would show again once your app forgets it ("Clear cache"), so they are marked again, as replaced by the
+        current lobby, or wait unmarked until you join it."""
+        self.state.leave_due.pop(room_id, None)
+        self.state.replaced_by.pop(room_id, None)
+        self._leave_fails.pop(room_id, None)
+        for room in [r for r, into in self.state.replaced_by.items() if into == room_id]:
+            if self._lobby_joined():
+                await self._tombstone(room)
+            else:
+                self.state.replaced_by.pop(room, None)
+        self._save()
 
     async def leave_closed(self, now: float | None = None) -> None:
         """The minute check: leave the closed rooms whose close_leave_delay_hours is up (all of them when it
@@ -2571,14 +2635,15 @@ class Bridge(NotifyControls):
         given up on after the last try."""
         now = time.time() if now is None else now
         hours = self.cfg.close_leave_delay_hours
+        await self._check_lobby_joined()
         for room, due in list(self.state.leave_due.items()):
-            if due > now and hours and hours > 0:
+            if room not in self.state.leave_due or (due > now and hours and hours > 0):
                 continue
             fails, retry = self._leave_fails.get(room, (0, 0.0))
             if retry > now:
                 continue
             if await self._archive_now(room, trace=not fails):
-                self._leave_fails.pop(room, None)
+                pass
             elif fails < len(LEAVE_RETRY_WAITS):
                 self._leave_fails[room] = (fails + 1, now + LEAVE_RETRY_WAITS[fails])
                 if fails:
@@ -2586,17 +2651,14 @@ class Bridge(NotifyControls):
                 continue
             else:
                 log.warning("giving up on leaving %s after %d tries", room, fails + 1)
-                self._leave_fails.pop(room, None)
-            self.state.leave_due.pop(room, None)
-            self._save()
+            await self._left_closed(room)
 
     async def _leave_closed_now(self, room_id: str) -> bool:
         """A closed room still waiting for its leave: leave it now (you left it, someone else joined)."""
         if room_id not in self.state.leave_due:
             return False
         if await self._archive_now(room_id):
-            self.state.leave_due.pop(room_id, None)
-            self._save()
+            await self._left_closed(room_id)
         return True
 
     async def _closed_reply(self, room_id: str) -> None:
