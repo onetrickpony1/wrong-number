@@ -1,0 +1,357 @@
+"""The Matrix link: server outages, cut-short syncs, the bridge's own events, and the account check."""
+import asyncio
+import sys
+import time
+from types import SimpleNamespace
+
+import aiohttp
+import nio
+import pytest
+
+from wrong_number.config import State
+from wrong_number.matrix import GAP_NOT_SEEN, MatrixTransport, SignedOut
+
+OWNER = "@me:test"
+BOT = "@bot:test"
+ROOM = "!a:test"
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+class _Bridge:
+    def __init__(self):
+        self.calls = []
+
+    async def on_message(self, room, sender, text, reply_to="", event_id=""):
+        self.calls.append(("msg", room, text))
+
+    async def on_sync_gap(self, room):
+        self.calls.append(("gap", room))
+
+    async def announce(self, text):
+        self.calls.append(("announce", text))
+
+    async def on_tampered(self, room, event_id, how):
+        self.calls.append(("tampered", room, event_id, how))
+
+    async def on_impostor_post(self, room, what="message"):
+        self.calls.append(("post", room, what))
+
+    async def on_reaction(self, room, sender, event_id, key):
+        pass
+
+    async def on_owner_left(self, room):
+        pass
+
+    async def on_stranger(self, room, user, membership):
+        pass
+
+    async def on_room_renamed(self, room, name):
+        pass
+
+
+def _transport(cfg, tmp_path, since="s0"):
+    state = State(tmp_path / "state.json")
+    state.since = since
+    tr = MatrixTransport(cfg, state)
+    tr.bridge = _Bridge()
+    sent = []
+
+    async def room_send(room_id, kind, content, tx_id=None, ignore_unverified_devices=False):
+        sent.append((room_id, kind, content, tx_id))
+        return SimpleNamespace(event_id=f"$sent{len(sent)}")
+
+    tr.client.room_send = room_send
+    tr.sent = sent
+    return tr
+
+
+def _msg(n, ts, sender=OWNER, body=None):
+    return {"type": "m.room.message", "event_id": f"$m{n}", "sender": sender, "origin_server_ts": ts,
+            "content": {"msgtype": "m.text", "body": body or f"msg {n}"}}
+
+
+def _sync(next_batch, events, limited=False, prev_batch="p"):
+    return nio.SyncResponse.from_dict({
+        "next_batch": next_batch,
+        "rooms": {"join": {ROOM: {"timeline": {"events": events, "limited": limited, "prev_batch": prev_batch},
+                                  "state": {"events": []}, "ephemeral": {"events": []},
+                                  "account_data": {"events": []}}}},
+    })
+
+
+async def _run_syncs(tr, responses):
+    """Run the transport with nio's sync loop replaced: each response goes through nio as a real sync would."""
+    c = tr.client
+
+    async def sync_forever(**kw):
+        tr.sync_calls.append(kw)
+        while responses:
+            item = responses.pop(0)
+            if isinstance(item, BaseException):
+                raise item
+            await c.receive_response(item)
+            await c.run_response_callbacks([item])
+        tr._stopping = True
+
+    tr.sync_calls = []
+    c.sync_forever = sync_forever
+    await tr.run(tr.bridge)
+    while tr._tasks:
+        await asyncio.gather(*list(tr._tasks))
+
+
+def _pages(tr, pages):
+    """Fake /messages: each call returns the next page (newest event first)."""
+    asked = []
+
+    async def room_messages(room_id, start=None, end=None, direction=None, limit=10, message_filter=None):
+        asked.append(start)
+        chunk, end_token = pages.pop(0)
+        return nio.RoomMessagesResponse.from_dict({"chunk": chunk, "start": start, "end": end_token}, room_id)
+
+    tr.client.room_messages = room_messages
+    return asked
+
+
+# 1. a server outage
+
+
+def test_a_server_outage_is_waited_out_from_the_saved_position(cfg, tmp_path, monkeypatch):
+    sleeps = []
+    real_sleep = asyncio.sleep
+
+    async def sleep(seconds):
+        sleeps.append(seconds)
+        await real_sleep(0)
+
+    monkeypatch.setattr("wrong_number.matrix.asyncio.sleep", sleep)
+
+    async def go():
+        tr = _transport(cfg, tmp_path)
+        responses = [aiohttp.ClientConnectionError("Cannot connect to host"), TimeoutError(),
+                     aiohttp.ServerDisconnectedError(), _sync("s1", [_msg(1, 1000)])]
+        await _run_syncs(tr, responses)
+        # every retry starts from the saved position, and the message after the outage is handled
+        assert [k["since"] for k in tr.sync_calls] == ["s0"] * 4
+        assert tr.client.next_batch == "s1" and tr.state.since == "s1"
+        assert sleeps == [2.0, 4.0, 8.0]
+        assert ("msg", ROOM, "msg 1") in tr.bridge.calls
+        assert tr._backoff == 0
+        await tr.client.close()
+    run(go())
+
+
+def test_a_sign_out_still_ends_the_run(cfg, tmp_path):
+    async def go():
+        tr = _transport(cfg, tmp_path)
+        with pytest.raises(SignedOut):
+            await _run_syncs(tr, [SignedOut("signed out")])
+        await tr.client.close()
+    run(go())
+
+
+def test_the_lobby_hears_when_the_server_is_back_after_a_long_outage(cfg, tmp_path):
+    async def go():
+        tr = _transport(cfg, tmp_path)
+        tr._down_since = time.monotonic() - 10  # a blip: nothing to say
+        await tr._on_sync(_sync("s1", []))
+        tr._down_since = time.monotonic() - 300
+        await tr._on_sync(_sync("s2", []))
+        await asyncio.gather(*tr._tasks)
+        notes = [c for c in tr.bridge.calls if c[0] == "announce"]
+        assert len(notes) == 1 and "5 minutes" in notes[0][1]
+        assert tr._down_since == 0
+        await tr.client.close()
+    run(go())
+
+
+# 2. cut-short syncs
+
+
+def test_messages_skipped_by_a_cut_short_sync_are_fetched_and_handled_in_order(cfg, tmp_path):
+    async def go():
+        tr = _transport(cfg, tmp_path)
+        asked = _pages(tr, [([_msg(4, 4000), _msg(3, 3000)], "p2"), ([_msg(2, 2000), _msg(1, 1000)], "p3")])
+        first = _sync("s1", [_msg(1, 1000)])
+        gap = _sync("s2", [_msg(5, 5000), _msg(6, 6000)], limited=True, prev_batch="p1")
+        await _run_syncs(tr, [first, gap])
+        msgs = [c[2] for c in tr.bridge.calls if c[0] == "msg"]
+        assert msgs == ["msg 1", "msg 2", "msg 3", "msg 4", "msg 5", "msg 6"]  # each once, in order
+        assert asked == ["p1", "p2"]  # paged back from the gap to the last message seen
+        assert ("gap", ROOM) in tr.bridge.calls
+        assert not tr.sent  # nothing lost, so no notice
+        await tr.client.close()
+    run(go())
+
+
+def test_the_first_sync_after_a_restart_is_checked_for_a_gap_too(cfg, tmp_path):
+    async def go():
+        tr = _transport(cfg, tmp_path)
+        tr.state._extra["last_seen"] = {ROOM: ["$m1", 1000], "": ["", 1000]}  # saved before the restart
+        _pages(tr, [([_msg(2, 2000), _msg(1, 1000)], "p2")])
+        await _run_syncs(tr, [_sync("s1", [_msg(3, 3000)], limited=True)])
+        msgs = [c[2] for c in tr.bridge.calls if c[0] == "msg"]
+        assert msgs == ["msg 2", "msg 3"]
+        assert ("gap", ROOM) in tr.bridge.calls
+        assert tr.state._extra["last_seen"][ROOM] == ["$m3", 3000]
+        await tr.client.close()
+    run(go())
+
+
+def test_the_very_first_sync_of_a_new_setup_is_not_a_gap(cfg, tmp_path):
+    async def go():
+        tr = _transport(cfg, tmp_path, since="")
+
+        async def no_paging(*a, **kw):
+            raise AssertionError("no catch-up expected")
+
+        tr.client.room_messages = no_paging
+        await _run_syncs(tr, [_sync("s1", [_msg(1, 1000)], limited=True)])
+        assert tr.bridge.calls == [] and not tr.sent
+        await tr.client.close()
+    run(go())
+
+
+def test_a_gap_that_cant_be_filled_is_said_in_the_chat(cfg, tmp_path):
+    async def go():
+        # nothing known about the room or the server's time: nothing to page back to
+        tr = _transport(cfg, tmp_path)
+        await _run_syncs(tr, [_sync("s1", [_msg(9, 9000)], limited=True)])
+        assert [(r, c["body"]) for r, _k, c, _t in tr.sent] == [(ROOM, GAP_NOT_SEEN)]
+        assert [c[2] for c in tr.bridge.calls if c[0] == "msg"] == ["msg 9"]
+
+        # more skipped than the catch-up fetches: the newest are handled, and the chat is told
+        tr = _transport(cfg, tmp_path)
+        tr.state._extra["last_seen"] = {ROOM: ["$m0", 1]}
+        pages = [([_msg(n, 10_000 + n) for n in range(start, start - 100, -1)], f"p{start}")
+                 for start in range(600, 0, -100)]
+        _pages(tr, pages)
+        await _run_syncs(tr, [_sync("s1", [_msg(1000, 99_000)], limited=True)])
+        msgs = [c[2] for c in tr.bridge.calls if c[0] == "msg"]
+        assert len(msgs) == 501 and msgs[0] == "msg 101" and msgs[-2:] == ["msg 600", "msg 1000"]
+        assert [c["body"] for _r, _k, c, _t in tr.sent] == [GAP_NOT_SEEN]
+        await tr.client.close()
+    run(go())
+
+
+def test_the_sync_asks_for_a_longer_timeline(cfg, tmp_path):
+    async def go():
+        tr = _transport(cfg, tmp_path)
+        await _run_syncs(tr, [])
+        assert tr.sync_calls[0]["sync_filter"]["room"]["timeline"]["limit"] >= 100
+        await tr.client.close()
+    run(go())
+
+
+# 3. the bridge's own events
+
+
+def _event(kind, **source):
+    base = {"event_id": source.pop("event_id", "$e"), "sender": BOT, "origin_server_ts": 1}
+    return nio.Event.parse_event(dict(base, type=kind, **source))
+
+
+def test_a_reused_transaction_id_on_another_endpoint_is_not_the_bridges(cfg, tmp_path):
+    async def go():
+        tr = _transport(cfg, tmp_path)
+        rec = tr.bridge
+        room = SimpleNamespace(room_id=ROOM)
+        hold = asyncio.Event()
+
+        async def slow_send(room_id, kind, content, tx_id=None, ignore_unverified_devices=False):
+            tr.sent.append((room_id, kind, content, tx_id))
+            await hold.wait()
+            return SimpleNamespace(event_id="$reaction")
+
+        tr.client.room_send = slow_send
+        sending = asyncio.create_task(tr.react(ROOM, "$prompt", "👍"))  # the ready-made reaction on the question
+        await asyncio.sleep(0)
+        txn = tr.sent[0][3]
+        react = {"m.relates_to": {"rel_type": "m.annotation", "event_id": "$prompt", "key": "👍"}}
+        # the sync brings the reaction before the send returns: still ours
+        await tr._on_reaction(room, _event("m.reaction", event_id="$reaction", content=react,
+                                           unsigned={"transaction_id": txn}))
+        assert rec.calls == []
+        edit = {"body": "* ls", "msgtype": "m.notice", "m.new_content": {"body": "Allow Bash? ls", "msgtype": "m.notice"},
+                "m.relates_to": {"rel_type": "m.replace", "event_id": "$prompt"}}
+        # someone with the bot's token reuses that transaction ID for an edit, a deletion, or in another room
+        await tr._on_bot_message(room, _event("m.room.message", event_id="$evil", content=edit,
+                                              unsigned={"transaction_id": txn}))
+        await tr._on_redaction(room, _event("m.room.redaction", event_id="$evil2", redacts="$prompt", content={},
+                                            unsigned={"transaction_id": txn}))
+        await tr._on_bad_event(room, SimpleNamespace(source={
+            "type": "m.room.redaction", "event_id": "$evil3", "sender": BOT, "content": {"redacts": "$prompt"},
+            "unsigned": {"transaction_id": txn}}))
+        await tr._on_reaction(SimpleNamespace(room_id="!other:test"),
+                              _event("m.reaction", event_id="$evil4", content=react, unsigned={"transaction_id": txn}))
+        assert rec.calls == [("tampered", ROOM, "$prompt", "edit"), ("tampered", ROOM, "$prompt", "redaction"),
+                             ("tampered", ROOM, "$prompt", "redaction"), ("post", "!other:test", "reaction")]
+        hold.set()
+        await sending
+        # once the event ID is known, the transaction ID counts for nothing
+        rec.calls.clear()
+        await tr._on_reaction(room, _event("m.reaction", event_id="$evil5", content=react,
+                                           unsigned={"transaction_id": txn}))
+        await tr._on_reaction(room, _event("m.reaction", event_id="$reaction", content=react))
+        assert rec.calls == [("post", ROOM, "reaction")]
+        await tr.client.close()
+    run(go())
+
+
+# 4. the account check
+
+
+def test_a_failed_account_check_is_tried_again(make_bridge, tmp_path):
+    from wrong_number.accounts import AccountWatcher
+
+    async def go():
+        b, t, s = make_bridge()
+        creds = tmp_path / ".credentials.json"
+        creds.write_text("1")
+        w = AccountWatcher(b, ["claude"], credentials=creds)
+        statuses = [{"loggedIn": True, "email": "a@x"}, None, {"loggedIn": True, "email": "b@x"}]
+
+        async def fake():
+            return statuses.pop(0)
+
+        w.read_status = fake
+        seen = []
+
+        async def switched(who, signed_in=True):
+            seen.append(who)
+
+        b.on_account_switch = switched
+        await w.start()
+        creds.write_text("22")  # signed in to another account, but the check fails this time
+        assert not await w.check()
+        assert await w.check() and seen == ["b@x"]  # the next check still sees the change
+        assert not statuses
+        await b.shutdown()
+    run(go())
+
+
+def test_a_stuck_account_check_is_stopped(make_bridge, tmp_path, monkeypatch):
+    from wrong_number import accounts
+    from wrong_number.accounts import AccountWatcher
+
+    monkeypatch.setattr(accounts, "STATUS_TIMEOUT", 0.5)
+    procs = []
+    real_exec = asyncio.create_subprocess_exec
+
+    async def exec_(*args, **kw):
+        proc = await real_exec(*args, **kw)
+        procs.append(proc)
+        return proc
+
+    monkeypatch.setattr(accounts.asyncio, "create_subprocess_exec", exec_)
+
+    async def go():
+        b, t, s = make_bridge()
+        w = AccountWatcher(b, [sys.executable, "-c", "import time; time.sleep(60)"], credentials=tmp_path / "none")
+        assert await w.read_status() is None
+        assert len(procs) == 1 and procs[0].returncode is not None  # killed, not left running
+        await b.shutdown()
+    run(go())

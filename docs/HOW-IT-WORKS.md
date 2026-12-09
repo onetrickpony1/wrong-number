@@ -254,6 +254,16 @@ way, its subagents are marked stopped, background ones included.
 - A `claude` process that writes garbage, a line over 64 MB, or leaves a helper holding its output open is
   stopped and reported; it never freezes the chat.
 - The sync position is saved as soon as anything arrives, so nothing is handled twice after a crash.
+- If the Matrix server can't be reached (it restarts, the network drops), the bridge keeps trying every 2 to 60
+  seconds from the saved sync position. Chats and their Claude sessions keep running meanwhile; only messages to
+  you fail to go out. After an outage of more than a minute the lobby says it is back in touch.
+- The sync asks for up to 100 events per room. If a room had more since the last sync (the bridge was offline or
+  out of touch), the server cuts its timeline short. The bridge then fetches the skipped events (`/messages`,
+  backwards) back to the newest event it saw in that room before, which `state.json` keeps as `last_seen`, and
+  handles them oldest first, before the sync's own events in that room. Duplicates are dropped. It fetches at
+  most 500; when there were more, or the room has no earlier event to go back to, the chat gets a notice that
+  some earlier messages were not seen. The `to` token of `/messages` isn't used, since continuwuity ignores it.
+  The very first sync of a new setup brings old messages, which are ignored, so it isn't checked.
 - `/exit`, `/close` or `!close` closes a chat even while a question waits, and the question is answered no.
 - Closing a chat yourself: the bot leaves its room marked as closed (`archive_closed`). The bot can't change
   your chat list, and you stay in the room. With auto-join installed, the helper sees the mark and leaves the
@@ -286,7 +296,8 @@ way, its subagents are marked stopped, background ones included.
 wrong-number notes which Claude account the computer is signed in with (`claude auth status`). When the sign-in
 changes to another account, the lobby says so and each open chat restarts on the new account as soon as it is
 idle: at once if it is, after the current turn and its background subagents otherwise. The conversation carries
-on. Signing out is reported, and chats wait.
+on. Signing out is reported, and chats wait. If `claude auth status` fails or takes over 30 seconds (it is then
+stopped), the check runs again 10 seconds later, so a switch is never missed.
 
 ## Mirror chats
 
@@ -371,8 +382,10 @@ messages. It can't post as you, so it can't answer a question itself: only messa
 your own account count.
 
 What it could try is to make the waiting question look harmless (an edit), or take it away, so that your yes
-answers the real request. That is caught: the bridge keeps the IDs (and transaction IDs) of the messages and
-edits it sends itself, and when an edit or deletion it didn't make touches the waiting question, or a file posted
+answers the real request. That is caught: the bridge keeps the IDs of the messages and edits it sends itself (and,
+until the ID comes back, the transaction ID together with the room and event type, since the same token can
+reuse a transaction ID for another kind of event; a deletion never counts as the bridge's, as it deletes nothing),
+and when an edit or deletion it didn't make touches the waiting question, or a file posted
 with it, the request is answered no, the question is marked "■ Changed after it was asked, so I said no." and the
 chat gets the notice "Someone changed this question after it was asked, so I said no. Ask Claude again." A message
 from the bot's account that the bridge didn't send (a message, a reaction, a sticker or any other kind of event)

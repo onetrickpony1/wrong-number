@@ -14,7 +14,7 @@ import os
 import re
 import time
 import uuid
-from collections import deque
+from collections import OrderedDict, deque
 from datetime import datetime
 from pathlib import Path
 
@@ -49,6 +49,7 @@ from nio import (
     ReactionEvent,
     RedactionEvent,
     RoomMessage,
+    RoomMessagesResponse,
     RoomNameEvent,
     RoomPreset,
     SyncError,
@@ -62,6 +63,14 @@ log = logging.getLogger(__name__)
 
 DOWNLOAD_TIMEOUT = 600  # seconds
 MAX_EVENT_BYTES = 48_000  # Matrix allows 65,536 for the whole event, envelope included
+# Events per room a sync brings before it cuts the timeline short (servers default to 10 to 30)
+SYNC_FILTER = {"room": {"timeline": {"limit": 100}}}
+CATCH_UP_MAX = 500  # events fetched back per room when a sync skipped some
+CATCH_UP_PAGE = 100
+LAST_SEEN_KEEP = 2000  # rooms whose newest seen event is remembered in state.json
+OUTAGE_NOTE = 60  # seconds without the server before the lobby is told it is back
+GAP_NOT_SEEN = ("The server skipped some earlier messages in this chat while I was out of touch, and I couldn't "
+                "fetch them all, so I didn't see them. If you sent something that got no answer, send it again.")
 
 
 class SignedOut(RuntimeError):
@@ -92,7 +101,13 @@ class MatrixTransport:
         # What the bridge itself sent, to tell its own edits and posts from ones made with its token by
         # someone else (the token is in config.toml, which every program running as you can read).
         self._own_events: deque[str] = deque(maxlen=5000)
-        self._own_txns: deque[str] = deque(maxlen=5000)
+        # transaction ID -> (room, event type) of sends still waiting for their event ID
+        self._own_txns: OrderedDict[str, tuple[str, str]] = OrderedDict()
+        self._handlers: list[tuple] = []  # (handler, event types), as given to nio
+        self._gates: dict[str, asyncio.Task] = {}  # room -> its catch-up after a cut-short sync
+        self._handled: OrderedDict[str, None] = OrderedDict()  # event IDs already handed to handlers
+        self._stopping = False
+        self._down_since = 0.0  # when the server stopped answering (monotonic), 0 while it answers
 
     # Transport protocol
 
@@ -165,8 +180,12 @@ class MatrixTransport:
     async def _room_send(self, room_id: str, kind: str, content: dict) -> str:
         # Our own transaction ID comes back with the event in the sync (to this device only), so the
         # bridge knows its own events even when the sync brings them before the send has returned.
+        # The room and event type are kept with it: the same token can reuse a transaction ID on another
+        # endpoint (another type, a redaction), which makes a new event that echoes the same ID.
         tx_id = uuid.uuid4().hex
-        self._own_txns.append(tx_id)
+        self._own_txns[tx_id] = (room_id, kind)
+        while len(self._own_txns) > 5000:
+            self._own_txns.popitem(last=False)
         try:
             resp = await self.client.room_send(room_id, kind, content, tx_id=tx_id, ignore_unverified_devices=True)
         except Exception:
@@ -177,15 +196,21 @@ class MatrixTransport:
             log.warning("send to %s failed: %s", room_id, resp)
         else:
             self._own_events.append(event_id)
+            self._own_txns.pop(tx_id, None)  # known by its event ID from now on
         return event_id
 
-    def _ours(self, event) -> bool:
-        """Whether the bridge itself sent this event."""
+    def _ours(self, event, room_id: str) -> bool:
+        """Whether the bridge itself sent this event (in this room)."""
         if getattr(event, "event_id", "") in self._own_events:
             return True
-        unsigned = (getattr(event, "source", None) or {}).get("unsigned") or {}
-        tx_id = unsigned.get("transaction_id") or getattr(event, "transaction_id", None)
-        return bool(tx_id) and tx_id in self._own_txns
+        source = getattr(event, "source", None) or {}
+        kind = source.get("type")
+        if kind == "m.room.redaction":
+            return False  # the bridge never deletes anything, so only an event ID it got back could match
+        unsigned = source.get("unsigned") or {}
+        tx_id = unsigned.get("transaction_id") if isinstance(unsigned, dict) else None
+        tx_id = tx_id or getattr(event, "transaction_id", None)
+        return bool(tx_id) and isinstance(tx_id, str) and self._own_txns.get(tx_id) == (room_id, kind)
 
     async def send_file(self, room_id: str, path: str, caption: str = "", voice_seconds: float | None = None,
                         fileobj=None) -> str:
@@ -317,33 +342,71 @@ class MatrixTransport:
     # running
 
     async def run(self, bridge) -> None:
+        """Sync until stopped. A server that can't be reached (restarting, the network down) is retried, from
+        the saved position, for as long as it takes: chats and their Claude sessions carry on meanwhile. Only a
+        sign-out (SignedOut) or cancellation ends it."""
         self.bridge = bridge
         c = self.client
-        c.add_event_callback(self._event(self._on_message), RoomMessageText)
-        c.add_event_callback(self._event(self._on_bot_message), RoomMessage)
-        c.add_event_callback(self._event(self._on_redaction), RedactionEvent)
-        c.add_event_callback(self._event(self._on_bad_event), (BadEvent, UnknownBadEvent))
-        c.add_event_callback(self._event(self._on_media), (RoomMessageImage, RoomMessageAudio, RoomMessageVideo, RoomMessageFile))
-        c.add_event_callback(self._event(self._on_reaction), ReactionEvent)
-        c.add_event_callback(self._event(self._on_bot_other), Event)
-        c.add_event_callback(self._event(self._on_owner_other),
-                             (UnknownEvent, StickerEvent, RoomMessageUnknown, RoomMessageEmote, RoomMessageNotice,
-                              CallInviteEvent))
-        c.add_event_callback(self._event(self._on_invite, backlog=True), InviteMemberEvent)
-        c.add_event_callback(self._event(self._on_member), RoomMemberEvent)
-        c.add_event_callback(self._event(self._on_name), RoomNameEvent)
-        c.add_event_callback(self._event(self._on_encrypted), (MegolmEvent, RoomEncryptionEvent))
+        self._handlers = [
+            (self._on_message, RoomMessageText, False),
+            (self._on_bot_message, RoomMessage, False),
+            (self._on_redaction, RedactionEvent, False),
+            (self._on_bad_event, (BadEvent, UnknownBadEvent), False),
+            (self._on_media, (RoomMessageImage, RoomMessageAudio, RoomMessageVideo, RoomMessageFile), False),
+            (self._on_reaction, ReactionEvent, False),
+            (self._on_bot_other, Event, False),
+            (self._on_owner_other, (UnknownEvent, StickerEvent, RoomMessageUnknown, RoomMessageEmote,
+                                    RoomMessageNotice, CallInviteEvent), False),
+            (self._on_invite, InviteMemberEvent, True),
+            (self._on_member, RoomMemberEvent, False),
+            (self._on_name, RoomNameEvent, False),
+            (self._on_encrypted, (MegolmEvent, RoomEncryptionEvent), False),
+        ]
+        for handler, kinds, backlog in self._handlers:
+            c.add_event_callback(self._event(handler, backlog=backlog), kinds)
         c.add_response_callback(self._on_sync, SyncResponse)
         c.add_response_callback(self._on_sync_error, SyncError)
-        if self.state.since:
-            # nio passes `since` to the first request only. If that request fails, it
-            # falls back to client.next_batch, so set that too, or a failed first sync
-            # turns into a fresh one that replays old messages.
-            c.next_batch = self.state.since
-        await c.sync_forever(timeout=30000, since=self.state.since or None, full_state=not self.state.since)
+        # Look at each sync before nio hands its events out, so the events of a room whose timeline was cut
+        # short wait for the skipped ones to be fetched and handled first.
+        receive = c.receive_response
+
+        async def receive_response(resp):
+            if isinstance(resp, SyncResponse):
+                try:
+                    self._on_sync_arrived(resp)
+                except Exception:
+                    log.exception("checking a sync for skipped events failed")
+            return await receive(resp)
+
+        c.receive_response = receive_response
+        first = True
+        while not self._stopping:
+            since = self.state.since or None
+            if since:
+                # nio passes `since` to the first request only. If that request fails, it
+                # falls back to client.next_batch, so set that too, or a failed first sync
+                # turns into a fresh one that replays old messages.
+                c.next_batch = since
+            try:
+                await c.sync_forever(timeout=30000, since=since, full_state=(not since) if first else None,
+                                     sync_filter=SYNC_FILTER)
+                return  # stopped (stop_events)
+            except (SignedOut, asyncio.CancelledError):
+                raise
+            except Exception as exc:
+                if self._stopping:
+                    return
+                if not self._down_since:
+                    self._down_since = time.monotonic()
+                self._backoff = min(60.0, max(2.0, self._backoff * 2))
+                log.warning("the Matrix server can't be reached (%s: %s), trying again in %.0f s",
+                            type(exc).__name__, exc, self._backoff, exc_info=not _network_error(exc))
+                await asyncio.sleep(self._backoff)
+            first = first and not self._synced
 
     async def stop_events(self) -> None:
         """Stop handling events, and wait for the handlers that are running."""
+        self._stopping = True
         self.client.stop_sync_forever()
         tasks = list(self._tasks)
         if tasks:
@@ -362,8 +425,10 @@ class MatrixTransport:
         """Run each event's handler as its own task, so one failure or slow step
         never stops the sync loop. The bridge keeps each room's messages in order."""
 
-        async def safe(room, event):
+        async def safe(room, event, gate):
             try:
+                if gate is not None:
+                    await asyncio.wait([gate])  # the room's skipped events go first
                 await handler(room, event)
             except Exception:
                 log.exception("handling %s in %s failed", type(event).__name__, room.room_id)
@@ -372,11 +437,24 @@ class MatrixTransport:
             # Decided here, before the sync's own callback marks it done.
             if self._skip_backlog and not self._synced and not backlog:
                 return
-            task = asyncio.create_task(safe(room, event))
+            self._note_handled(getattr(event, "event_id", "") or "")
+            gate = self._gates.get(room.room_id)
+            task = asyncio.create_task(safe(room, event, gate if gate is not None and not gate.done() else None))
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
 
         return callback
+
+    def _note_handled(self, event_id: str) -> bool:
+        """Remember an event as handed to the handlers. False when it already was."""
+        if not event_id:
+            return True
+        if event_id in self._handled:
+            return False
+        self._handled[event_id] = None
+        while len(self._handled) > 5000:
+            self._handled.popitem(last=False)
+        return True
 
     def _save_since(self, force: bool = False) -> None:
         now = time.monotonic()
@@ -387,15 +465,117 @@ class MatrixTransport:
             except OSError:
                 log.warning("could not save state.json", exc_info=True)
 
+    def _last_seen(self) -> dict:
+        """Each room's newest event seen in a sync, as [event ID, server time in ms], and under "" the newest
+        server time seen in any room. Kept in state.json (older versions keep it as an unknown key)."""
+        seen = self.state._extra.get("last_seen")
+        if not isinstance(seen, dict):
+            seen = self.state._extra["last_seen"] = {}
+        return seen
+
+    def _on_sync_arrived(self, resp: SyncResponse) -> None:
+        """A sync came in, before its events are handled. A room whose timeline was cut short (the server
+        skipped events, as after the bridge was offline) gets a catch-up: the skipped events are fetched and
+        handled before the sync's own. The very first sync of a new setup brings old messages, which are
+        ignored anyway, so it is not checked."""
+        rooms = resp.rooms
+        seen = self._last_seen()
+        first_ever = self._skip_backlog and not self._synced
+        for room_id, room in rooms.join.items():
+            timeline = room.timeline
+            if getattr(timeline, "limited", False) and not first_ever:
+                prior = self._gates.get(room_id)
+                boundary = seen.get(room_id) or seen.get("")
+                task = asyncio.create_task(self._catch_up(room_id, getattr(timeline, "prev_batch", None) or "",
+                                                          boundary, prior))
+                self._gates[room_id] = task
+                self._tasks.add(task)
+                task.add_done_callback(self._tasks.discard)
+                task.add_done_callback(lambda t, r=room_id: self._gates.pop(r) if self._gates.get(r) is t else None)
+        newest = 0
+        for room_id, room in rooms.join.items():
+            for event in reversed(room.timeline.events):
+                event_id = getattr(event, "event_id", "") or ""
+                ts = getattr(event, "server_timestamp", 0)
+                if event_id and isinstance(ts, int) and ts > 0:
+                    seen.pop(room_id, None)
+                    seen[room_id] = [event_id, ts]  # moved to the end: the most recently active last
+                    newest = max(newest, ts)
+                    break
+        if newest:
+            old = seen.get("")
+            before = old[1] if isinstance(old, list) and len(old) == 2 and isinstance(old[1], int) else 0
+            seen[""] = ["", max(newest, before)]
+        for room_id in rooms.leave:
+            seen.pop(room_id, None)
+        while len(seen) > LAST_SEEN_KEEP:
+            del seen[next(k for k in seen if k != "")]
+
+    async def _catch_up(self, room_id: str, start: str, boundary, prior) -> None:
+        """Fetch and handle, oldest first, what a cut-short sync skipped in a room: back to the newest event
+        seen there before, or for a room not seen before, back to the newest event seen anywhere. When that
+        can't be done in full, say so in the room."""
+        if prior is not None:
+            await asyncio.wait([prior])
+        try:
+            await self.bridge.on_sync_gap(room_id)
+        except Exception:
+            log.exception("handling a sync gap failed")
+        try:
+            events, complete = await self._missed(room_id, start, boundary)
+        except Exception:
+            log.warning("fetching the events skipped in %s failed", room_id, exc_info=True)
+            events, complete = [], False
+        if events:
+            log.info("catching up on %d skipped events in %s", len(events), room_id)
+        if not complete:
+            await self.send(room_id, GAP_NOT_SEEN, notice=True)
+        room = self.client.rooms.get(room_id) or MatrixRoom(room_id, self.cfg.user_id)
+        for event in events:
+            if not self._note_handled(getattr(event, "event_id", "") or ""):
+                continue
+            for handler, kinds, _backlog in self._handlers:
+                if isinstance(event, kinds):
+                    try:
+                        await handler(room, event)
+                    except Exception:
+                        log.exception("handling %s in %s failed", type(event).__name__, room_id)
+
+    async def _missed(self, room_id: str, start: str, boundary) -> tuple[list, bool]:
+        """The events before `start` and after `boundary` ([event ID, server time]), oldest first, and
+        whether that is all of them. Pages back with /messages and stops at the boundary itself: the `to`
+        token isn't used, since some servers (continuwuity) ignore it."""
+        if not start or not (isinstance(boundary, list) and len(boundary) == 2 and isinstance(boundary[1], int)):
+            return [], False
+        stop_id, stop_ts = boundary
+        found: list = []
+        token = start
+        while len(found) < CATCH_UP_MAX:
+            resp = await self.client.room_messages(room_id, start=token, limit=CATCH_UP_PAGE)
+            if not isinstance(resp, RoomMessagesResponse):
+                return found[::-1], False
+            for event in resp.chunk:
+                ts = getattr(event, "server_timestamp", None)  # None in events nio couldn't read at all
+                if (stop_id and getattr(event, "event_id", "") == stop_id) or (isinstance(ts, int) and ts < stop_ts):
+                    return found[::-1], True
+                found.append(event)
+            if not resp.chunk or not resp.end or resp.end == token:
+                return found[::-1], True  # the start of the room
+            token = resp.end
+        return found[:CATCH_UP_MAX][::-1], False
+
     async def _on_sync(self, resp: SyncResponse) -> None:
         self._backoff = 0
+        if self._down_since:
+            down = time.monotonic() - self._down_since
+            self._down_since = 0.0
+            if down > OUTAGE_NOTE and self.bridge is not None:
+                minutes = max(1, round(down / 60))
+                self._spawn(self.bridge.announce(
+                    f"Back in touch: the Matrix server couldn't be reached for {minutes} minute"
+                    f"{'s' if minutes != 1 else ''}. Chats kept running."))
         self.state.since = resp.next_batch
         rooms = resp.rooms
-        if self._synced:
-            # A cut-short timeline means the server skipped events, perhaps an edit of a waiting question
-            for room_id, room in rooms.join.items():
-                if getattr(room.timeline, "limited", False):
-                    self._spawn(self.bridge.on_sync_gap(room_id))
         events = any(r.timeline.events for r in rooms.join.values()) or bool(rooms.invite) or bool(rooms.leave)
         # Saved straight away when anything arrived, so a crash never handles it twice
         self._save_since(force=not self._synced or events)
@@ -406,7 +586,7 @@ class MatrixTransport:
             try:
                 await coro
             except Exception:
-                log.exception("handling a sync gap failed")
+                log.exception("a sync task failed")
 
         task = asyncio.create_task(safe())
         self._tasks.add(task)
@@ -415,6 +595,8 @@ class MatrixTransport:
     async def _on_sync_error(self, resp: SyncError) -> None:
         if resp.status_code in ("M_UNKNOWN_TOKEN", "M_MISSING_TOKEN"):
             raise SignedOut("the server signed the bot out. Run: wrong-number setup")
+        if not self._down_since:
+            self._down_since = time.monotonic()
         self._backoff = min(60.0, max(2.0, self._backoff * 2))
         log.warning("sync failed (%s), retrying in %.0f s", resp.message, self._backoff)
         await asyncio.sleep(self._backoff)
@@ -434,7 +616,7 @@ class MatrixTransport:
 
     async def _on_bot_message(self, room: MatrixRoom, event) -> None:
         """A message or edit from the bot's own account that the bridge didn't send: someone used its token."""
-        if event.sender != self.cfg.user_id or self._ours(event):
+        if event.sender != self.cfg.user_id or self._ours(event, room.room_id):
             return
         content = event.source.get("content") or {}
         relates = content.get("m.relates_to") or {}
@@ -445,7 +627,7 @@ class MatrixTransport:
 
     async def _on_redaction(self, room: MatrixRoom, event: RedactionEvent) -> None:
         """A message deleted. The bridge never deletes its own, so deleting the waiting question is tampering."""
-        if self._ours(event):
+        if self._ours(event, room.room_id):
             return
         await self.bridge.on_tampered(room.room_id, event.redacts or "", "redaction")
 
@@ -454,7 +636,7 @@ class MatrixTransport:
         odd-looking edit, still count when they touch the waiting question."""
         source = getattr(event, "source", None) or {}
         content = source.get("content") or {}
-        if not isinstance(content, dict) or self._ours(event):
+        if not isinstance(content, dict) or self._ours(event, room.room_id):
             return
         if source.get("type") == "m.room.redaction":
             target = source.get("redacts") or content.get("redacts") or ""
@@ -473,7 +655,7 @@ class MatrixTransport:
         type nobody knows): it could pass for a question, so it counts like an impostor post. Messages,
         deletions and reactions have their own handlers, and state events (names, pictures) aren't posts."""
         source = getattr(event, "source", None) or {}
-        if (getattr(event, "sender", "") != self.cfg.user_id or "state_key" in source or self._ours(event)
+        if (getattr(event, "sender", "") != self.cfg.user_id or "state_key" in source or self._ours(event, room.room_id)
                 or source.get("type") in ("m.room.message", "m.room.redaction", "m.reaction")
                 or isinstance(event, (BadEvent, UnknownBadEvent))):
             return
@@ -536,7 +718,7 @@ class MatrixTransport:
     async def _on_reaction(self, room: MatrixRoom, event: ReactionEvent) -> None:
         if event.sender != self.cfg.user_id:
             await self.bridge.on_reaction(room.room_id, event.sender, event.reacts_to, event.key)
-        elif not self._ours(event):
+        elif not self._ours(event, room.room_id):
             await self.bridge.on_impostor_post(room.room_id, "reaction")  # someone else used the bot's token
 
     async def _on_media(self, room: MatrixRoom, event) -> None:
@@ -679,6 +861,13 @@ class MatrixTransport:
 
     async def _on_encrypted(self, room: MatrixRoom, event) -> None:
         await self.bridge.on_encrypted(room.room_id, event.sender)
+
+
+def _network_error(exc: BaseException) -> bool:
+    """A failure that only means the server couldn't be reached or answered badly."""
+    import aiohttp
+
+    return isinstance(exc, (aiohttp.ClientError, OSError, TimeoutError, asyncio.TimeoutError, ValueError))
 
 
 def _message(text: str, notice: bool) -> dict:

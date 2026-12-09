@@ -54,6 +54,18 @@
 - Progress lines show each step's input as code on one line, with hidden and direction-changing characters made
   visible, so a command can no longer show as a harmless step followed by a made-up one. Subagent descriptions
   and types are shown on one line too.
+- A short outage of the Matrix server (a restart, a network drop) no longer stops wrong-number and every Claude
+  session with it. The bridge keeps trying every 2 to 60 seconds and carries on where it left off; chats keep
+  running meanwhile. After an outage of more than a minute the lobby says it is back in touch.
+- Messages sent while wrong-number was offline are no longer lost when there were many. A chat with more than the
+  sync brings (now 100) has the rest fetched and handled in order, up to 500; if there were even more, the chat
+  says that some earlier messages were not seen. The first sync after a restart is now checked for skipped events
+  too, so a waiting question changed in that window is answered no.
+- Someone using the bot's token can no longer hide an edit or deletion of a waiting question by reusing one of
+  the bridge's transaction IDs: the bridge matches its own events by room and event type too, and never counts a
+  deletion as its own.
+- A failed or slow `claude auth status` no longer hides a switch of the Claude account: the check is tried again,
+  and a check that hangs is stopped after 30 seconds instead of being left running.
 - A mirror chat closed a day after its session stopped now leaves your chat list too. Before, the bot left it
   without the closed mark, so the auto-join helper never took you out and the dead chat stayed listed.
 - The auto-join helper no longer runs in a busy loop. On continuwuity, once you had left a closed chat, every

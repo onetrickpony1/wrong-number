@@ -207,13 +207,22 @@ def test_a_cut_short_sync_is_reported_for_each_room(cfg, tmp_path):
                                 invite={}, leave={})
         return SimpleNamespace(next_batch="s1", rooms=rooms)
 
+    async def deliver(tr, resp):
+        tr._on_sync_arrived(resp)
+        await tr._on_sync(resp)
+
     async def go():
         tr = _transport(cfg, tmp_path)
-        await tr._on_sync(sync(True))  # the first sync after a start: nothing is waiting yet
-        await tr._on_sync(sync(False))
+
+        async def room_send(room_id, kind, content, tx_id=None, ignore_unverified_devices=False):
+            return SimpleNamespace(event_id="$n")
+
+        tr.client.room_send = room_send
+        await deliver(tr, sync(True))  # the very first sync of a new setup: old messages, ignored anyway
+        await deliver(tr, sync(False))
         await asyncio.sleep(0)
         assert tr.bridge.calls == []
-        await tr._on_sync(sync(True))
+        await deliver(tr, sync(True))
         await asyncio.gather(*tr._tasks)
         assert tr.bridge.calls == [("gap", "!a:test")]
         await tr.client.close()

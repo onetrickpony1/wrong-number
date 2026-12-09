@@ -255,19 +255,22 @@ def test_matrix_transport_tells_its_own_edits_from_others(cfg, tmp_path):
         tr.bridge = rec = _Recorder()
         sent = []
 
+        edit = {"body": "* x", "msgtype": "m.notice", "m.new_content": {"body": "x", "msgtype": "m.notice"},
+                "m.relates_to": {"rel_type": "m.replace", "event_id": "$prompt"}}
+        room = SimpleNamespace(room_id="!r:test")
+
         async def room_send(room_id, kind, content, tx_id=None, ignore_unverified_devices=False):
             sent.append(tx_id)
+            if len(sent) == 2:  # the sync brings the event before the send has returned
+                await tr._on_bot_message(room, _event("m.room.message", event_id="$early", content=edit,
+                                                      unsigned={"transaction_id": tx_id}))
             return SimpleNamespace(event_id=f"$mine{len(sent)}")
 
         tr.client.room_send = room_send
-        room = SimpleNamespace(room_id="!r:test")
         assert await tr.edit("!r:test", "$prompt", "marked")
-        edit = {"body": "* x", "msgtype": "m.notice", "m.new_content": {"body": "x", "msgtype": "m.notice"},
-                "m.relates_to": {"rel_type": "m.replace", "event_id": "$prompt"}}
         # our own edit, known by its event ID or by our transaction ID (when the sync is quicker than the send)
         await tr._on_bot_message(room, _event("m.room.message", event_id="$mine1", content=edit))
-        await tr._on_bot_message(room, _event("m.room.message", event_id="$early", content=edit,
-                                              unsigned={"transaction_id": sent[0]}))
+        assert await tr.edit("!r:test", "$prompt", "marked again")
         assert rec.calls == []
         # someone else's edit with the bot's token
         await tr._on_bot_message(room, _event("m.room.message", event_id="$evil", content=edit,

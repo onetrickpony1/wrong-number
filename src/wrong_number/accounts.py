@@ -26,6 +26,7 @@ if TYPE_CHECKING:  # pragma: no cover
 log = logging.getLogger(__name__)
 
 POLL_WITHOUT_FILE = 300  # seconds between checks when there is no credentials file to watch
+STATUS_TIMEOUT = 30  # seconds `claude auth status` may take
 
 
 def identity(status: dict[str, Any]) -> tuple:
@@ -54,16 +55,24 @@ class AccountWatcher:
         self._checked = 0.0
 
     async def read_status(self) -> dict[str, Any] | None:
+        proc = None
         try:
             proc = await asyncio.create_subprocess_exec(
                 *self.command, "auth", "status", "--json",
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
             )
-            out, _ = await asyncio.wait_for(proc.communicate(), 30)
+            out, _ = await asyncio.wait_for(proc.communicate(), STATUS_TIMEOUT)
             data = json.loads(out or b"{}")
             return data if isinstance(data, dict) else None
         except (OSError, ValueError, asyncio.TimeoutError):
             log.debug("claude auth status failed", exc_info=True)
+            if proc is not None and proc.returncode is None:
+                # Timed out: don't leave it running
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+                await proc.wait()
             return None
 
     def _file_stamp(self) -> tuple | None:
@@ -88,11 +97,11 @@ class AccountWatcher:
         due = stamp != self._stamp or (stamp is None and time.monotonic() - self._checked > POLL_WITHOUT_FILE)
         if not due:
             return False
-        self._stamp = stamp
         self._checked = time.monotonic()
         status = await self.read_status()
         if status is None:
-            return False
+            return False  # tried again next time, as the file still looks changed
+        self._stamp = stamp
         new = identity(status)
         old, self.current, self.status = self.current, new, status
         if old is None or new == old:
