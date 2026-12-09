@@ -163,9 +163,11 @@ you mean" (or "isn't a command here") and a pointer to `help`, instead of the wh
 
 The bridge doesn't read edits as new messages. When you edit a message of yours, the edited text counts as a fresh
 message only in a normal chat and only if it is a chat command (or a mistyped one, which gets the "did you
-mean"); an edited `/btw` is not asked again. In the lobby an edit reruns only commands that show things or set the
+mean"); an edited `/btw` is not asked again, and `!fork`, `!new` and `!screen` get a note instead of opening
+another chat or taking another screenshot. In the lobby an edit reruns only commands that show things or set the
 same thing again (`help`, `list`, `status`, `usage`, `find`, `quiet`) and typos; `new`, `resume`, `close`,
-`clear` and `screen` get a note instead, so fixing a typo in `new` never opens a second chat. The same rules apply
+`clear` and `screen` get a note instead, so fixing a typo in `new` never opens a second chat. The edit is read
+exactly as the lobby reads a message (`new: MESSAGE`, curly quotes), so no spelling slips past. The same rules apply
 as for a fresh message, and only your account counts. In mirror and subagent chats, and for any other edit, the
 bot posts the quiet note "Edits don't reach Claude. Send the fixed text as a new message.", at most once per
 chat every 10 minutes. An edit never answers a waiting question.
@@ -502,7 +504,9 @@ The lobby's `recent` lists the 10 newest session files in `~/.claude/projects` (
 chains left out; at most 60 files are opened, each only at its start and its last 4 MB for the title), numbered,
 with whether a chat is open on each and whether Claude Code's `~/.claude/sessions` lists it as running. `resume N`
 opens number N from the last list shown, by the same rules as `resume ID`. `!fork NAME` in a chat opens a new chat
-that resumes this chat's session with `--fork-session`; `!new NAME` opens a fresh chat in the same folder. Both
+that resumes this chat's session with `--fork-session`, with this chat's model, effort, mode, buzz, mute and
+voice settings; `!new NAME` opens a fresh chat in the same folder. Until the fork's first message it holds the
+original's session ID, but it doesn't count as that session's open chat for `resume` and `recent`. Both
 change the chat list, so lines typed in `wrong-number open` can't run them.
 
 `!close` (or `/exit`) in a mirror chat, or leaving its room, closes it for good: that session doesn't get a new
@@ -641,7 +645,9 @@ name and a short code from the room ID, such as `files/Site fix 3f9a01c2/`, chos
 renamed, so two chats never share one. Chats from older versions keep their `files/<chat name>/` folder, except
 when two open chats used the same one (say "a/b" and "a_b"): the first keeps it and the others get their own new
 folder when wrong-number starts. The stored folder name is cleaned like a chat name before use. Each chat's
-Claude may read its own folder without asking (`--add-dir`), but not other chats' folders or `outgoing`.
+Claude may read its own folder without asking (`--add-dir`), but not other chats' folders or `outgoing`. A chat
+opened with `!fork` or `resume` also may read the folders of the earlier chats of that conversation (the chat it
+was forked from, or closed chats on that session ID), kept in `read_folders` in `state.json`.
 Then:
 
 - **Photos** (JPEG, PNG, GIF, WebP up to 3.5 MB) go to Claude as images, with the saved path and your caption.

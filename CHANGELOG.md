@@ -181,6 +181,13 @@
   crash: no "Claude stopped (exit code N)" note, and its progress message and subagent chats stayed "working".
 - The note "That reply is to another message" was posted twice.
 - `!agent ²` (or another digit that isn't 0 to 9) gave no answer at all. It now says how to use `!agent N`.
+- Editing a lobby `new: MESSAGE` or a `new`, `close` or `resume` in curly quotes no longer opens or closes a chat.
+- Editing `!fork`, `!new` or `!screen` in a chat no longer opens another chat or takes another screenshot.
+- `!retry` now works after the first message of `new NAME: MESSAGE` failed to reach Claude. A failed poll or
+  `notify --wake` no longer offers `!retry`, which would have sent an older message.
+- `resume ID` is no longer refused while a `!fork` copy of that session waits for its first message.
+- `!fork` keeps the chat's model, effort, mode, buzz, mute and voice settings.
+- A forked or resumed chat's Claude may read the files sent earlier in that conversation without asking.
 
 ## 0.3.0 - 2026-11-28
 

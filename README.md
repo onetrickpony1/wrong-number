@@ -189,9 +189,10 @@ In a chat:
 
 Everything else goes to Claude. A mistyped command such as `!stpo` gets "Did you mean `!stop`?" and is not sent
 to Claude; start a message with `!!` and a letter to send it to Claude as `!word`. A typo in the lobby gets a
-short "did you mean" line too. In a normal chat (not a mirror or subagent chat), editing a command you sent runs
-the edited command (`/btw` aside); other edits don't reach Claude, so send the fixed text as a new message. In the
-lobby an edit only reruns commands that show things (`list`, `status`, `find`, ...), never `new` or `resume`.
+short "did you mean" line too. In a normal chat (not a mirror or subagent chat), editing a command you sent runs the
+edited command (not `/btw`, `!fork`, `!new` or `!screen`); other edits don't reach Claude, so send the fixed text as a
+new message. In the lobby an edit only reruns commands that show things (`list`, `status`, `find`, ...), never `new` or
+`resume`.
 
 From scripts:
 

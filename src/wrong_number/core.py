@@ -22,7 +22,7 @@ from typing import Any, Callable, Protocol
 
 from . import context, places, polls, quotes, registry, render, screenshot, search, titles
 from .activity import Activity, Subagent
-from .config import Chat, Config, State, chat_files_folder, private_dir, write_new
+from .config import Chat, Config, State, chat_files_folder, private_dir, safe_name, write_new
 from .mirror import project_folder
 from .notifying import LOBBY_NOTIFY_COMMANDS, NOTIFY_COMMANDS, NotifyControls
 from .session import ClaudeSession, Decision, Handlers
@@ -73,7 +73,7 @@ CHAT_HELP = """**Chat commands.**
 - `!screen` sends a screenshot of this computer's screen. `!screen window` sends the active window.
 - `!close` or `/exit` ends this chat. With auto-join it leaves your chat list a moment later; otherwise leave it in your app.
 Anything else goes to Claude. A mistyped command (`!stpo`) gets a "did you mean" and doesn't go to Claude; start a message with `!!` and a letter to send it to Claude as `!word`.
-Editing a command you sent runs the edited command (`/btw` aside). Other edits don't reach Claude: send the fixed text again."""
+Editing a command you sent runs the edited command (not `/btw`, `!fork`, `!new` or `!screen`). Other edits don't reach Claude: send the fixed text again."""
 
 EXIT_WORDS = render.EXIT_WORDS  # Claude Code's own /exit works too
 is_exit = render.is_exit
@@ -90,7 +90,28 @@ EDIT_NOTE = "Edits don't reach Claude. Send the fixed text as a new message."
 LOBBY_EDIT_COMMANDS = {"help", "recent", "list", "ls", "chats", "status", "usage", "find", "quiet"}
 LOBBY_EDIT_NOTE = ("Edits don't run lobby commands that open or close chats (`new`, `resume`, `close`, `clear`) or "
                    "take screenshots. Send it as a new message.")
+# Chat commands an edit doesn't run again, as in the lobby: they open chats or take screenshots.
+CHAT_NO_EDIT_COMMANDS = {"fork", "new", "screen"}
+CHAT_EDIT_NOTE = ("Edits don't run chat commands that open chats or take screenshots (`!fork`, `!new`, `!screen`). "
+                  "Send it as a new message.")
 ESCAPED = re.compile(r"!![^\W\d_]")  # `!!word`: sent to Claude as `!word`, past the "did you mean"
+
+
+def lobby_words(text: str) -> tuple[str, list[str], str]:
+    """A lobby message split as the lobby reads it: (the text with straight quotes, its words, the first
+    message of `new ...: MESSAGE`). One reading for running a command and for deciding whether an edit may."""
+    first = ""
+    if re.match(r"[/!]?new(\s|:|$)", text, re.IGNORECASE):
+        text, first = places.split_first_message(text)  # the message keeps its quotes as typed
+    elif not re.match(r"[/!]?find(\s|$)", text, re.IGNORECASE):  # find searches for the text as typed
+        text = places.straight_quotes(text)
+    try:
+        # Windows paths use backslashes, which POSIX splitting would read as escapes.
+        words = shlex.split(text, posix=os.name != "nt")
+    except ValueError:
+        words = text.split()
+    words = [w[1:-1] if len(w) > 1 and w[0] == w[-1] and w[0] in "\"'" else w for w in words]
+    return text, words, first
 
 
 def near_commands(word: str, words: set[str] | frozenset[str]) -> list[str]:
@@ -1043,7 +1064,8 @@ class Bridge(NotifyControls):
         if not text:
             return
         if room_id == self.state.lobby:
-            cmd = text.split()[0].strip("\"'").casefold().lstrip("/!")
+            words = lobby_words(text)[1]  # read as the lobby reads it (`new: MESSAGE`, curly quotes)
+            cmd = words[0].casefold().lstrip("/!") if words else ""
             if cmd in LOBBY_COMMANDS and cmd not in LOBBY_EDIT_COMMANDS:
                 await self.t.send(room_id, LOBBY_EDIT_NOTE, notice=True, quiet=True)
             else:
@@ -1054,6 +1076,9 @@ class Bridge(NotifyControls):
             parts = text[1:].split() if text.startswith("!") and not ESCAPED.match(text) else []
             word = "close" if is_exit(text) else parts[0].casefold() if parts else ""
             # `!btw` is not replayed: a side question reaches Claude
+            if word in CHAT_NO_EDIT_COMMANDS:
+                await self.t.send(room_id, CHAT_EDIT_NOTE, notice=True, quiet=True)
+                return
             if word and (word in CHAT_COMMANDS or near_commands(word, chat_words())):
                 await self.on_message(room_id, sender, text)
                 return
@@ -1503,17 +1528,7 @@ class Bridge(NotifyControls):
     # lobby
 
     async def _lobby(self, text: str) -> None:
-        first = ""
-        if re.match(r"[/!]?new(\s|:|$)", text, re.IGNORECASE):
-            text, first = places.split_first_message(text)  # the message keeps its quotes as typed
-        elif not re.match(r"[/!]?find(\s|$)", text, re.IGNORECASE):  # find searches for the text as typed
-            text = places.straight_quotes(text)
-        try:
-            # Windows paths use backslashes, which POSIX splitting would read as escapes.
-            words = shlex.split(text, posix=os.name != "nt")
-        except ValueError:
-            words = text.split()
-        words = [w[1:-1] if len(w) > 1 and w[0] == w[-1] and w[0] in "\"'" else w for w in words]
+        text, words, first = lobby_words(text)
         if not words:
             return
         cmd, args = words[0].casefold().lstrip("/!"), words[1:]
@@ -1634,7 +1649,9 @@ class Bridge(NotifyControls):
             async def start() -> None:
                 async with self._inbox.setdefault(room, asyncio.Lock()):
                     if not chat.closed:
-                        await self._to_claude(self._live(chat), first, arrived=time.monotonic())
+                        live = self._live(chat)
+                        live.last_message = (first, False)  # for !retry, as a message sent in the chat
+                        await self._to_claude(live, first, arrived=time.monotonic())
 
             self._spawn(start())
 
@@ -1648,16 +1665,40 @@ class Bridge(NotifyControls):
         name = await self._lobby_name(name)
         if name is None:
             return
-        open_chat = next((c for c in self.state.open_chats() if c.session_id == sid), None)
+        running = self.mirrors is not None and await self.mirrors.is_running(sid, cwd)
+        # An unstarted copy (!fork) holds the ID only until its first message, so it doesn't stand for the
+        # session itself. While the session runs on the computer, a second chat would only be another copy.
+        open_chat = next((c for c in self.state.open_chats()
+                          if c.session_id == sid and (running or not self._fork_pending(c))), None)
         if open_chat is not None:
             await self.t.send(self.state.lobby, f"Session `{sid}` is already open in **{open_chat.name}**. "
                               "Use that chat.", notice=True)
             return
-        running = self.mirrors is not None and await self.mirrors.is_running(sid, cwd)
         if running:
             await self.t.send(self.state.lobby, f"Session `{sid}` is still running on the computer, so the "
                               "new chat carries on as a copy (the two continue separately).", notice=True)
-        await self._new_chat(name or default_name or f"Resumed {sid[:8]}", cwd, session_id=sid, fork=running)
+        # The closed chats of this conversation: its Claude may read the files sent in them, as before
+        earlier = [c for c in self.state.chats.values() if c.session_id == sid]
+        await self._new_chat(name or default_name or f"Resumed {sid[:8]}", cwd, session_id=sid, fork=running,
+                             read_folders=self._conversation_folders(earlier))
+
+    @staticmethod
+    def _conversation_folders(chats: list[Chat]) -> list[str]:
+        """The files folders of these chats and of the chats they carried on from: a fork or resume of a
+        conversation may read the files sent earlier in it. Never another conversation's."""
+        names: list[str] = []
+        for chat in chats:
+            own = [chat_files_folder(chat)] if isinstance(chat.files_folder, str) and chat.files_folder else []
+            for name in own + (chat.read_folders if isinstance(chat.read_folders, list) else []):
+                if name not in names:
+                    names.append(name)
+        return names[:20]
+
+    def _fork_pending(self, chat: Chat) -> bool:
+        """A !fork copy (or a resume of a running session) not started yet: its session ID is still the one it
+        copies from, until its first message gives it its own."""
+        live = self.live.get(chat.room_id)
+        return chat.fork and not (live and live.session)
 
     async def _recent_text(self) -> str:
         """The `recent` list, numbered for `resume N`."""
@@ -1672,7 +1713,7 @@ class Bridge(NotifyControls):
         for chat in sorted(self.state.chats.values(), key=lambda c: not c.closed):  # an open chat wins
             live = self.live.get(chat.room_id)
             sid = (live.session.session_id if live and live.session else "") or chat.session_id
-            if sid and not (chat.fork and not (live and live.session)):
+            if sid and not self._fork_pending(chat):
                 chats[sid] = chat
         lines = ["**Recent Claude sessions**"]
         now = time.time()
@@ -1694,7 +1735,7 @@ class Bridge(NotifyControls):
 
     async def _new_chat(self, name: str, cwd: str | None, session_id: str = "", *, raise_errors: bool = False,
                         where: str = "", fork: bool = False, then: str = "",
-                        auto_name: bool = False) -> str:
+                        auto_name: bool = False, read_folders: list[str] | None = None) -> str:
         """Open a chat. Returns its room ID ("" when it couldn't be opened)."""
         folder = os.path.expanduser(cwd) if cwd else self.cfg.cwd
 
@@ -1714,7 +1755,8 @@ class Bridge(NotifyControls):
             log.exception("creating a room failed")
             return await fail(f"I couldn't open the chat: {exc}")
         self.state.chats[room] = Chat(room_id=room, name=name, cwd=folder, session_id=session_id,
-                                         fork=fork, last_used=time.time(), name_auto=auto_name)
+                                         fork=fork, last_used=time.time(), name_auto=auto_name,
+                                         read_folders=list(read_folders or []))
         self._save()
         await self.dress(room, name, self.state.chats[room])
         await self._greet(room)
@@ -2187,11 +2229,19 @@ class Bridge(NotifyControls):
         auto = not name.strip() and cmd == "new"  # a bare `!new` opens "Chat N", which gets a title
         name = self._unique_name(name.strip() or default, "")
         try:
-            await self._new_chat(name, chat.cwd, session_id=sid, fork=bool(sid), raise_errors=True,
-                                 where=f" from **{chat.name}**", auto_name=auto)
+            new_room = await self._new_chat(name, chat.cwd, session_id=sid, fork=bool(sid), raise_errors=True,
+                                            where=f" from **{chat.name}**", auto_name=auto,
+                                            read_folders=self._conversation_folders([chat]) if sid else None)
         except LookupError as exc:
             await self.t.send(room, str(exc), notice=True)
             return
+        if sid:
+            # A copy keeps this chat's settings: model, effort (one still waiting for the turn to end too, as it
+            # is already the chat's), permission mode, buzz, mute and voice
+            copy = self.state.chats[new_room]
+            copy.model, copy.effort, copy.mode = chat.model, chat.effort, chat.mode
+            copy.buzz, copy.mute, copy.voice = chat.buzz, chat.mute, chat.voice
+            self._save()
         if sid:
             await self.t.send(room, f"Opened **{name}**: a copy of this conversation that carries on separately. "
                               "Look for it in your chat list.", notice=True)
@@ -2282,7 +2332,11 @@ class Bridge(NotifyControls):
                 if live.session is None:
                     await self._set_typing(live, False)
                 live.voice_turn = False
-                await self.t.send(live.chat.room_id, f"Couldn't reach Claude: {exc}. Send `!retry` to send your message again.", notice=True)
+                # !retry sends live.last_message: offered only when that is this very text (not a poll or a
+                # notification, which never become last_message)
+                again = (" Send `!retry` to send your message again." if live.last_message is not None
+                         and live.last_message[0] is text else "")
+                await self.t.send(live.chat.room_id, f"Couldn't reach Claude: {exc}.{again}", notice=True)
 
     async def side_question(self, live: Live, question: str, event_id: str = "", room: str = "",
                             about: Any = None) -> None:
@@ -2518,6 +2572,12 @@ class Bridge(NotifyControls):
             private_dir(own_files)
         except OSError:
             log.warning("could not create %s", own_files)
+        # A fork or resume may also read the files sent earlier in its conversation, in those chats' folders
+        earlier: list[str] = []
+        for name in live.chat.read_folders if isinstance(live.chat.read_folders, list) else []:
+            if (isinstance(name, str) and name and safe_name(name) == name and name.casefold() != "outgoing"
+                    and name != own_files.name and (self._files_folder() / name).is_dir()):
+                earlier += ["--add-dir", str(self._files_folder() / name)]
         handlers = Handlers(text=text, tool=tool, permission=permission, busy=busy,
                             session_id=session_id, ended=ended, error=error, raw=raw)
         session = self.session_factory(
@@ -2529,7 +2589,7 @@ class Bridge(NotifyControls):
             permission_mode=live.chat.mode or self.cfg.permission_mode,
             model=live.chat.model or self.cfg.model,
             effort=live.chat.effort,
-            extra_args=["--add-dir", str(own_files)] + (["--fork-session"] if live.chat.fork else [])
+            extra_args=["--add-dir", str(own_files)] + earlier + (["--fork-session"] if live.chat.fork else [])
             + list(self.cfg.extra_args),
             env={"WRONG_NUMBER_CHAT": room, "WRONGNUMBER_CHAT": room},  # and the name before 0.1.1
         )
