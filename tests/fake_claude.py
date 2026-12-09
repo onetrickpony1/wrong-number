@@ -11,6 +11,15 @@ Each user message is answered according to its text:
 - "numbered": after a second, a numbered list (which must not count as a vote in a poll sent meanwhile)
 - "sleepcrash": exits with code 3 after a second
 - "bgagent": a subagent in the background, finished by task_updated and then task_notification
+- "bgbash": a background command (task "tb1") and "bgsub": a background subagent (task "ts1") that run until a
+  stop_task request names them: then task_updated (killed) and task_notification (stopped), as the real CLI
+  does (2.1.341). stop_task answers success for any ID, known or not, like the real CLI. A task ID starting
+  with "deaf" is taken but never ends (a stop that doesn't happen).
+- mcp_status lists FAKE_CLAUDE_MCP's servers (env, "name=status,..."; with config holding secrets, which must
+  never be shown); mcp_reconnect marks one connected, or errors "Server not found: NAME" (one named
+  "unreachable" errors with the address it dialled, as the real CLI does). With FAKE_CLAUDE_MCP
+  set, init's mcp_servers lists them too.
+- "effort?": replies with the --effort the process was started with
 - side_question control requests are answered at any time: "fail ..." gives an error, "busy" the CLI's
   side_question_busy, "silent" no answer at all, "null" a null response; otherwise "side:" + the question
   and how many earlier pairs came with it
@@ -26,6 +35,13 @@ argv = sys.argv[1:]
 sid = argv[argv.index("--session-id") + 1] if "--session-id" in argv else argv[argv.index("--resume") + 1]
 resumed = "--resume" in argv
 replay = "--replay-user-messages" in argv
+effort = argv[argv.index("--effort") + 1] if "--effort" in argv else ""
+running_tasks = {}  # task ID -> tool use ID, of background tasks that run until stopped
+mcp = [dict(zip(("name", "status"), item.split("=", 1))) for item in
+       filter(None, __import__("os").environ.get("FAKE_CLAUDE_MCP", "").split(","))]
+for server in mcp:
+    server.update(transport="stdio", config={"command": "server", "args": ["--token", "SECRET-ARG"],
+                                             "env": {"API_KEY": "SECRET-ENV"}, "url": "https://secret.example/x"})
 
 
 def out(obj):
@@ -76,7 +92,8 @@ def tool_result(parent, tid, content):
     out({"type": "user", "parent_tool_use_id": parent, "message": {"content": [{"type": "tool_result", "tool_use_id": tid, "content": content}]}})
 
 
-out({"type": "system", "subtype": "init", "session_id": sid})
+out({"type": "system", "subtype": "init", "session_id": sid,
+     "mcp_servers": [{"name": m["name"], "status": m["status"]} for m in mcp]})
 for line in sys.stdin:
     msg = json.loads(line)
     if msg.get("type") == "control_request":
@@ -91,6 +108,29 @@ for line in sys.stdin:
                 out({"type": "control_response", "response": {"subtype": "success", "request_id": msg["request_id"], "response": {"model": "claude-" + model}}})
         elif sub == "side_question":
             side(msg)
+        elif sub == "stop_task":
+            tid = msg["request"].get("task_id")
+            out({"type": "control_response", "response": {"subtype": "success", "request_id": msg["request_id"], "response": {}}})
+            if tid in running_tasks and not tid.startswith("deaf"):
+                use = running_tasks.pop(tid)
+                out({"type": "system", "subtype": "task_updated", "task_id": tid, "patch": {"status": "killed"}})
+                out({"type": "system", "subtype": "task_notification", "task_id": tid, "tool_use_id": use,
+                     "status": "stopped", "output_file": f"/tmp/{tid}.output", "summary": "stopped"})
+        elif sub == "mcp_status":
+            out({"type": "control_response", "response": {"subtype": "success", "request_id": msg["request_id"],
+                                                          "response": {"mcpServers": mcp}}})
+        elif sub == "mcp_reconnect":
+            name = msg["request"].get("serverName")
+            found = next((m for m in mcp if m["name"] == name), None)
+            if found is None:
+                out({"type": "control_response", "response": {"subtype": "error", "request_id": msg["request_id"],
+                                                              "error": f"Server not found: {name}"}})
+            elif name == "unreachable":  # the real CLI names the address it dialled
+                out({"type": "control_response", "response": {"subtype": "error", "request_id": msg["request_id"],
+                                                              "error": "TypeError dialing http://10.1.2.3:9999/ (ECONNREFUSED)"}})
+            else:
+                found["status"] = "connected"
+                out({"type": "control_response", "response": {"subtype": "success", "request_id": msg["request_id"]}})
         elif sub == "set_permission_mode":
             out({"type": "control_response", "response": {"subtype": "success", "request_id": msg["request_id"], "response": {"mode": msg["request"]["mode"]}}})
         continue
@@ -203,6 +243,23 @@ for line in sys.stdin:
         out({"type": "system", "subtype": "task_started", "task_id": "ts1", "tool_use_id": g, "description": "Watch forever"})
         tool_result(None, g, "Async agent launched successfully.")
         text("started bg")
+    elif body in ("bgbash", "deafbash"):
+        tid = "tb1" if body == "bgbash" else "deaf1"
+        tool_use(None, "toolu_bash", "Bash", {"command": "sleep 120", "run_in_background": True})
+        out({"type": "system", "subtype": "task_started", "task_id": tid, "tool_use_id": "toolu_bash",
+             "description": "Sleep for 120 seconds", "is_backgrounded": True, "task_type": "local_bash"})
+        tool_result(None, "toolu_bash", f"Command running in background with ID: {tid}.")
+        running_tasks[tid] = "toolu_bash"
+        text("started")
+    elif body == "bgsub":
+        g = "toolu_s"
+        tool_use(None, g, "Agent", {"description": "Watch the logs", "subagent_type": "general-purpose", "prompt": "Watch.", "run_in_background": True})
+        out({"type": "system", "subtype": "task_started", "task_id": "ts1", "tool_use_id": g, "description": "Watch the logs"})
+        tool_result(None, g, "Async agent launched successfully.")
+        running_tasks["ts1"] = g
+        text("started it")
+    elif body == "effort?":
+        text("effort:" + (effort or "none"))
     elif body == "numbered":
         import time
         time.sleep(1.0)  # still working: a poll sent now waits in stdin

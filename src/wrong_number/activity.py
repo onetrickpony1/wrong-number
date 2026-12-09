@@ -53,10 +53,24 @@ class Subagent:
         return f"🤖 {plain(self.kind, 60)}: {plain(self.description, 120)} {mark} ({detail})"
 
 
+class BackgroundTask(Subagent):
+    """A background task that isn't a subagent (a background Bash command). Numbered with the subagents, so
+    `!agent N stop` stops either, but kept apart from them: it gets no chat of its own and doesn't keep the
+    chat from counting as idle."""
+
+    def line(self) -> str:
+        mark = {"running": "⏳", "completed": "✓", "failed": "✗", "stopped": "■"}.get(self.status, "·")
+        return f"⚙ {self.kind}: {self.description} {mark} ({self.elapsed()})"
+
+
+END_STATUS = {"completed": "completed", "failed": "failed", "stopped": "stopped", "killed": "stopped"}
+
+
 class Activity:
     def __init__(self) -> None:
         self.agents: dict[str, Subagent] = {}
         self.order: list[str] = []
+        self.tasks: dict[str, BackgroundTask] = {}  # background tasks that aren't subagents, by task ID
         self.finished_in_background: list[Subagent] = []  # for the bridge to announce
         self.count = 0  # subagents numbered so far in this chat (kept across restarts by the bridge)
         self.reset_turn()
@@ -130,6 +144,9 @@ class Activity:
             tid, task = event.get("tool_use_id"), event.get("task_id")
             agent = (self.agents.get(tid) if isinstance(tid, str) else None) or self._by_task(
                 task if isinstance(task, str) else "")
+            if agent is None:
+                self._feed_task(event)
+                return False  # not shown in the progress message
             if sub == "task_started" and agent:
                 agent.description = one_line(event.get("description") or agent.description, 120)
                 agent.task_id = event.get("task_id") or agent.task_id
@@ -140,7 +157,7 @@ class Activity:
                 if agent.background and agent not in self.finished_in_background and not agent.announced:
                     self.finished_in_background.append(agent)
                 status = event.get("status")
-                agent.status = status if status in ("completed", "failed", "stopped") else "completed"
+                agent.status = END_STATUS.get(status, "completed") if isinstance(status, str) else "completed"
                 agent.ended = time.monotonic()
                 agent.output_file = event.get("output_file") or agent.output_file
                 summary = event.get("summary") or event.get("result") or ""
@@ -149,14 +166,58 @@ class Activity:
                 return True
             if sub == "task_updated" and agent and agent.running:
                 patch = event.get("patch")
-                status = patch.get("status") if isinstance(patch, dict) else None
-                if status in ("completed", "failed", "stopped"):
+                status = END_STATUS.get(patch.get("status")) if isinstance(patch, dict) and isinstance(
+                    patch.get("status"), str) else None
+                if status:
                     agent.status, agent.ended = status, time.monotonic()
                     if agent.background and not agent.announced and agent not in self.finished_in_background:
                         self.finished_in_background.append(agent)
                     return True
             return False
         return False
+
+    def _feed_task(self, event: dict[str, Any]) -> None:
+        """A task event for something that isn't a subagent: a background command started or ended."""
+        sub, task_id = event.get("subtype"), event.get("task_id")
+        if not task_id or not isinstance(task_id, str):
+            return
+        task = self.tasks.get(task_id)
+        if sub == "task_started" and task is None:
+            kind = str(event.get("task_type") or "")
+            if "agent" in kind:
+                return  # a subagent whose start wasn't seen
+            self.count += 1
+            task = BackgroundTask(
+                tool_use_id=str(event.get("tool_use_id") or ""),
+                kind="background command" if kind in ("", "local_bash") else one_line(kind.replace("_", " "), 60),
+                description=one_line(event.get("description") or "background task", 120),
+                background=True, task_id=task_id, number=self.count,
+            )
+            self.tasks[task_id] = task
+            while len(self.tasks) > MAX_AGENTS:  # keep the list bounded
+                # Drop the oldest finished one. One still running stays, so it can be listed and stopped.
+                old = next((t for t, x in self.tasks.items() if not x.running), None)
+                if old is None:
+                    break
+                del self.tasks[old]
+            return
+        if task is None or not task.running:
+            return
+        if sub == "task_updated":
+            patch = event.get("patch")
+            status = END_STATUS.get(str(patch.get("status"))) if isinstance(patch, dict) else None
+        elif sub == "task_notification":
+            status = END_STATUS.get(str(event.get("status")), "completed")
+            task.output_file = str(event.get("output_file") or task.output_file)
+        else:
+            return
+        if status:
+            task.status, task.ended = status, time.monotonic()
+
+    def find(self, number: int) -> Subagent | None:
+        """Subagent or background task ``number``, as `!agents` numbers them."""
+        a = next((self.agents[t] for t in self.order if self.agents[t].number == number), None)
+        return a or next((t for t in self.tasks.values() if t.number == number), None)
 
     def _by_task(self, task_id: str) -> Subagent | None:
         if not task_id:
@@ -192,9 +253,10 @@ class Activity:
                 self.segment_agents.remove(old)
 
     def stop_running(self) -> None:
-        """The chat's Claude stopped (any way): its subagents, background ones too, stopped with it."""
+        """The chat's Claude stopped (any way): its subagents, background ones too, and its background
+        commands stopped with it."""
         now = time.monotonic()
-        for agent in self.agents.values():
+        for agent in list(self.agents.values()) + list(self.tasks.values()):  # background commands too
             if agent.running:
                 agent.status, agent.ended = "stopped", now
 
@@ -232,20 +294,23 @@ class Activity:
         return agent.number if agent.tool_use_id in self.agents else 0
 
     def agent_list(self) -> str:
-        if not self.order:
+        if not self.order and not self.tasks:
             return "No subagents in this chat yet."
         lines = ["**Subagents**"]
-        for tid in self.order:
-            lines.append(f"{self.agents[tid].number}. {self.agents[tid].line()}")
-        lines.append("\n`!agent N` shows what one of them reported.")
+        for a in sorted([self.agents[t] for t in self.order] + list(self.tasks.values()), key=lambda a: a.number):
+            lines.append(f"{a.number}. {a.line()}")
+        lines.append("\n`!agent N` shows what one of them reported. `!agent N stop` stops one that is running.")
         return "\n".join(lines)
 
     def agent_detail(self, number: int) -> tuple[str, str] | None:
         """(heading, full report) for subagent ``number``, as `!agents` numbers them."""
-        a = next((self.agents[t] for t in self.order if self.agents[t].number == number), None)
+        a = self.find(number)
         if a is None:
             return None
-        head = f"**{number}. {plain(a.kind, 60)}: {plain(a.description, 120)}**, {a.status}, {a.tools} tools, {a.elapsed()}"
+        if isinstance(a, BackgroundTask):
+            head = f"**{number}. {plain(a.kind, 60)}: {plain(a.description, 120)}**, {a.status}, {a.elapsed()}"
+        else:
+            head = f"**{number}. {plain(a.kind, 60)}: {plain(a.description, 120)}**, {a.status}, {a.tools} tools, {a.elapsed()}"
         if a.output_file:
             head += f"\nFull log: `{a.output_file}`"
         if a.result:

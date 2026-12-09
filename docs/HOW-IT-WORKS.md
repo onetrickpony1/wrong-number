@@ -63,6 +63,15 @@ time and current step, and a tick when it finishes. The CLI reports subagent ste
 and their start and end as `task_started` and `task_notification` events. `!agents` lists the chat's subagents,
 and `!agent N` shows the report one sent back, with the path of its full log. Long reports come as a file.
 
+Background commands (a Bash command Claude runs with `run_in_background`) also send `task_started`, with a
+`task_type` such as `local_bash`. They are listed in `!agents` with a ⚙, numbered with the subagents, but get no
+chat of their own and don't keep a chat from counting as idle.
+
+`!agent N stop` (and `!stop` in a subagent's own chat) sends a `stop_task` control request with the task's ID.
+The CLI answers it with success even for an ID it doesn't know (checked with 2.1.341), so the answer proves
+nothing: the bridge waits up to 10 seconds for the task's own end (`task_updated` with status `killed`, then
+`task_notification` with `stopped`) and says "Not stopped" if it doesn't come. The chat's turn carries on.
+
 ### Subagent chats
 
 With `subagent_chats` on (the default), each subagent also gets a room of its own, made the way chat rooms are:
@@ -134,6 +143,21 @@ so `/btw` there gets a short note saying so.
 `!model` and `!mode` send `set_model` and `set_permission_mode` control requests, so a running session switches
 without a restart. Both are saved per chat and used when the chat starts again. `!usage` shows the latest
 `rate_limit_event` the CLI sent (the 5-hour and weekly limits).
+
+`!effort LEVEL` is saved per chat (`effort` in the chat's entry in `state.json`) and passed as `--effort` when
+Claude starts. The CLI has no tested way to change it in a running session, so the chat's Claude is stopped and
+started again with `--resume`: at once when it is idle, otherwise when its turn, background subagents and
+background commands have finished (as an account switch does). `!effort default` goes back to Claude Code's own.
+
+## MCP servers
+
+`!mcp` sends an `mcp_status` control request (no model call) and shows each server's name, status (`connected`,
+`pending`, `failed`, `needs-auth`, `disabled`) and transport. The answer also holds each server's config, with URLs and,
+for stdio servers, commands, arguments and environment that can hold tokens: none of that is shown. `!mcp reconnect
+NAME` sends `mcp_reconnect`, then shows the server's new status. Of its errors only "Server not found" is passed on;
+others can name the server's address or command, so they get a fixed note. When Claude starts, the `init` event's
+`mcp_servers` list is checked, and servers that failed or need signing in are named in one notice (again only when that
+list changes). A server that needs signing in can only be signed in from Claude Code on the computer (`/mcp`).
 
 ## Permissions
 
@@ -367,9 +391,10 @@ the terminal don't carry your authority:
   one of Claude's questions. A line sent while a question waits goes to Claude as a message, with a note in the
   chat and the terminal saying it wasn't taken as the answer. Answer from your phone.
 - Only harmless commands run: `!stop` (which only ever says no), `!status`, `!help`, `!agents`, `!agent N`,
-  `!usage`, `!model` and `!mode` without a name (showing them), `!trust off`, and `/btw` side questions.
-  `!agents close` is refused. Everything else that changes
-  permissions, settings or the chat (`!trust`, `!mode NAME`, `!model NAME`, `!mute`, `!unmute`, `!restart`,
+  `!agent N stop` (it only stops things), `!usage`, `!model`, `!mode`, `!effort` and `!mcp` without a name
+  (showing them), `!trust off`, and `/btw` side questions. `!agents close` is refused. Everything else that changes
+  permissions, settings or the chat (`!trust`, `!mode NAME`, `!model NAME`, `!effort LEVEL`, `!mcp reconnect`,
+  `!mute`, `!unmute`, `!restart`,
   `!screen`, `!close`, `/exit` and the other exit words) is refused with a note.
 - Plain messages still go to Claude: that is what the terminal is for.
 

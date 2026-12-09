@@ -101,6 +101,7 @@ def build_argv(
     name: str = "",
     permission_mode: str = "default",
     model: str = "",
+    effort: str = "",
     extra_args: list[str] | None = None,
 ) -> list[str]:
     prefix = resolve_command(command)
@@ -125,6 +126,8 @@ def build_argv(
         argv += ["--permission-mode", permission_mode]
     if model:
         argv += ["--model", model]
+    if effort:
+        argv += ["--effort", effort]
     argv += list(extra_args or [])
     return argv
 
@@ -145,6 +148,7 @@ class ClaudeSession:
         name: str = "",
         permission_mode: str = "default",
         model: str = "",
+        effort: str = "",
         extra_args: list[str] | None = None,
         env: dict[str, str] | None = None,
     ):
@@ -156,6 +160,7 @@ class ClaudeSession:
         self.name = name
         self.permission_mode = permission_mode
         self.model = model
+        self.effort = effort
         self.extra_args = extra_args or []
         self.env = env or {}
         self.proc: asyncio.subprocess.Process | None = None
@@ -187,6 +192,7 @@ class ClaudeSession:
             name=self.name,
             permission_mode=self.permission_mode,
             model=self.model,
+            effort=self.effort,
             extra_args=self.extra_args,
         )
         env = dict(os.environ)
@@ -231,6 +237,29 @@ class ClaudeSession:
         answer = await self._control({"subtype": "set_permission_mode", "mode": mode}) if self.running else {}
         self.permission_mode = mode
         return answer
+
+    async def stop_task(self, task_id: str) -> None:
+        """Stop one subagent or background task. The CLI answers success even for an unknown ID (checked
+        with 2.1.341), so the caller confirms by the task's own end event (task_updated, task_notification)."""
+        if not self.running:
+            raise BrokenPipeError("the Claude process has stopped")
+        await self._control({"subtype": "stop_task", "task_id": task_id})
+
+    async def mcp_status(self) -> tuple[list[dict[str, Any]], bool]:
+        """(MCP servers, whether claude.ai connectors are still loading), without a model call. Each server
+        entry also holds its config (URLs, commands, env), so callers show only the name, status and transport."""
+        if not self.running:
+            raise BrokenPipeError("the Claude process has stopped")
+        answer = await self._control({"subtype": "mcp_status"})
+        servers = answer.get("mcpServers") if isinstance(answer, dict) else None
+        servers = [s for s in servers if isinstance(s, dict)] if isinstance(servers, list) else []
+        return servers, bool(isinstance(answer, dict) and answer.get("connectorsPending"))
+
+    async def mcp_reconnect(self, name: str, timeout: float = 60) -> None:
+        """Retry connecting one MCP server. Raises ValueError when the CLI refuses ("Server not found: ...")."""
+        if not self.running:
+            raise BrokenPipeError("the Claude process has stopped")
+        await self._control({"subtype": "mcp_reconnect", "serverName": name}, timeout)
 
     async def side_question(self, question: str, history: list[dict[str, str]] | None = None,
                             timeout: float = 90) -> str | None:

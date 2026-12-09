@@ -43,7 +43,8 @@ restart wrong-number.
 | `buzz_after_seconds` | `0` | `0`: every reply from Claude buzzes your phone. Above `0`: replies arrive quietly, and a turn that took at least this many seconds ends with one short message that buzzes. Time spent waiting for your answer to a question doesn't count. Questions always buzz (unless muted or in quiet hours) |
 | `terminal_answers` | `false` | let lines typed in `wrong-number open` answer questions and run every chat command, as in 0.1.1. **Turning it on lets any Claude session on the computer answer its own questions** (and turn on `!trust` or `bypassPermissions`) through `wrong-number open`, because they run as you and can reach the same control port. Off, terminal lines still go to Claude as messages, and `!stop`, `!status`, `!help`, `!agents`, `!agent` and `!usage` still work |
 
-`!model` and `!mode` settings are kept per chat in `state.json`, and win over `model` and `permission_mode`.
+`!model`, `!mode` and `!effort` settings are kept per chat in `state.json`; `!model` and `!mode` win over `model`
+and `permission_mode`.
 So are `!mute` and `!mute all`, and the lobby's quiet hours (`quiet 23-08`).
 
 Your normal Claude Code settings still apply on top: permission rules in `~/.claude/settings.json` decide what is

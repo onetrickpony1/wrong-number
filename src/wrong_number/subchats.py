@@ -415,7 +415,7 @@ class SubagentChats:
         parent = f"**{render.plain(chat.name, 80)}**" if chat else "its chat"
         return (f"This chat only shows subagent {rec.number} of {parent}: messages here don't reach it. "
                 f"Write in {parent} instead. `/btw QUESTION` here asks that chat's Claude about this subagent, "
-                "and `!close` closes this view.")
+                "`!stop` stops it, and `!close` closes this view.")
 
     async def on_message(self, room_id: str, text: str, event_id: str = "") -> bool:
         """Your message in a subagent chat. Returns False when the room isn't one."""
@@ -431,6 +431,15 @@ class SubagentChats:
                 await self.b.side_question(self.b._live(chat), question, event_id, room=room_id, about=rec)
         elif render.is_exit(text) or text.strip().casefold() == "!close":
             self.close_room(room_id, "Closed.")
+        elif text.strip().casefold() == "!stop":
+            # Only the owner gets here (Bridge.on_message checks the sender, and never passes the terminal's lines)
+            live = self.b.live.get(rec.chat_room) if chat is not None and not chat.closed else None
+            agent = live.activity.agents.get(rec.tool_use_id) if live is not None else None
+            if agent is None:
+                await self.b.t.send(room_id, "Nothing to stop: this subagent isn't running in its chat any more.",
+                                    notice=True)
+            else:
+                await self.b.stop_agent(live, agent, room_id)
         else:
             await self.b.t.send(room_id, self.view_only_note(rec), notice=True)
         return True

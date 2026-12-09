@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Callable, Protocol
 
 from . import polls, render, screenshot, search
-from .activity import Activity
+from .activity import Activity, Subagent
 from .config import Chat, Config, State, chat_files_folder, private_dir, write_new
 from .mirror import project_folder
 from .notifying import NOTIFY_COMMANDS, NotifyControls
@@ -49,10 +49,12 @@ You can also invite me to a new unencrypted room from your app: it becomes a new
 
 CHAT_HELP = """**Chat commands.**
 - `!stop` interrupts what Claude is doing, and answers no to a waiting question.
-- `!agents` lists the subagents Claude started. `!agent N` shows what one reported. Each subagent also gets its own chat to watch it in; `!agents close` closes the ones that finished.
+- `!agents` lists the subagents and background tasks Claude started. `!agent N` shows what one reported, `!agent N stop` stops just that one. Each subagent also gets its own chat to watch it in (`!stop` there stops it); `!agents close` closes the ones that finished.
 - `/btw QUESTION` asks Claude a quick side question, also while it works. The answer doesn't go into the conversation, and Claude uses no tools for it.
 - `!model NAME` switches model for this chat (`opus`, `sonnet`, `haiku` or a full name). `!model` shows it.
 - `!mode NAME` switches permission mode: `default`, `acceptEdits`, `plan`, `auto`. `!mode` shows it.
+- `!effort LEVEL` sets how hard Claude thinks in this chat: `low`, `medium`, `high`, `xhigh`, `max` or `default`. Claude restarts with it once idle; the conversation carries on. `!effort` shows it.
+- `!mcp` shows each MCP server (connector) and whether it is connected. `!mcp reconnect NAME` retries one.
 - `!usage` shows how much of your Claude limits is used.
 - `!mute` stops Claude's replies here buzzing your phone (questions still do). `!mute all` silences everything, `!unmute` undoes it.
 - `!restart` restarts Claude in this chat. The conversation carries on.
@@ -67,7 +69,7 @@ is_exit = render.is_exit
 
 
 CHAT_COMMANDS = {"stop", "restart", "status", "close", "help", "agents", "agent", "model", "mode", "usage",
-                 "trust", "screen"}
+                 "trust", "screen", "effort", "mcp"}
 CHAT_COMMANDS |= NOTIFY_COMMANDS
 # What a line typed in `wrong-number open` may run (unless terminal_answers is on). Any Claude session on the
 # computer can type there as you, so nothing that answers a question or changes permissions, settings or the
@@ -86,7 +88,7 @@ def terminal_may(word: str, args: list[str]) -> bool:
         return False  # !agents close closes chats
     if word in TERMINAL_COMMANDS:
         return True
-    if word in ("model", "mode") and not args:
+    if word in ("model", "mode", "effort", "mcp") and not args:
         return True
     if word == "trust" and args:
         from .trust import parse_minutes
@@ -94,6 +96,9 @@ def terminal_may(word: str, args: list[str]) -> bool:
         return parse_minutes(args) == 0
     return False
 MODES = ("default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions")
+EFFORTS = ("low", "medium", "high", "xhigh", "max")  # claude --effort (2.1.341)
+STOP_CONFIRM = 10  # seconds to wait for a stopped task's end event before saying it may still run
+MCP_BAD = ("failed", "needs-auth")  # MCP server states noted when a chat starts
 
 
 class Stopped(Exception):
@@ -232,6 +237,8 @@ class Live:
     progress_writing: bool = False  # a progress send or edit is in flight
     progress_dirty: bool = False  # changed while an update was pending
     account_pending: bool = False  # the Claude account changed: restart once idle
+    effort_pending: bool = False  # !effort changed while Claude worked: restart once idle
+    mcp_noted: frozenset = frozenset()  # MCP servers last noted as not working, so a restart doesn't repeat it
     prompt_event: str = ""  # the question waiting for an answer
     prompt_keys: tuple[str, ...] = ()  # the reactions that answer it
     prompt_at: float = 0.0  # when it appeared; only messages that arrive after it can answer it
@@ -1096,20 +1103,32 @@ class Bridge(NotifyControls):
         await self.apply_account_switch()
 
     async def apply_account_switch(self) -> None:
-        """Restart chats waiting to move to a new Claude account, once each is idle."""
+        """Restart chats waiting to move to a new Claude account or to a new effort level (!effort), once
+        each is idle."""
         for live in list(self.live.values()):
-            if not live.account_pending:
+            if not (live.account_pending or live.effort_pending):
                 continue
             s = live.session
             if s is None or not s.running:
-                live.account_pending = False
+                live.account_pending = live.effort_pending = False
                 continue
+            if live.effort_pending and s.effort == live.chat.effort:
+                live.effort_pending = False  # already started with it (a !restart meanwhile)
+                if not live.account_pending:
+                    continue
             if s.busy or live.waiting or live.activity.background_running():
                 continue  # when this turn (and its background subagents) end
-            live.account_pending = False
+            if live.effort_pending and not live.account_pending and _tasks_running(live):
+                continue  # a background command would be stopped with it
+            account = live.account_pending
+            live.account_pending = live.effort_pending = False
             await self._stop_session(live)
-            await self.t.send(live.chat.room_id, "Moved to the new Claude account. Your next message carries on this "
-                              "conversation there.", notice=True)
+            if account:
+                await self.t.send(live.chat.room_id, "Moved to the new Claude account. Your next message carries on "
+                                  "this conversation there.", notice=True)
+            else:
+                await self.t.send(live.chat.room_id, f"Claude restarted with effort `{_effort_name(live.chat)}`. Your "
+                                  "next message carries on the conversation.", notice=True)
 
     async def reap_idle(self) -> None:
         """Stop sessions that have been quiet for longer than idle_minutes."""
@@ -1440,6 +1459,12 @@ class Bridge(NotifyControls):
             await self.t.send(room, msg, notice=True)
         elif cmd == "agents":
             await self.t.send(room, live.activity.agent_list(), notice=True)
+        elif cmd == "agent" and len(args) == 2 and args[0].isdigit() and args[1].casefold() == "stop":
+            agent = live.activity.find(int(args[0]))
+            if agent is None:
+                await self.t.send(room, "Use `!agent N stop` with a number from `!agents`.", notice=True)
+            else:
+                await self.stop_agent(live, agent, room)
         elif cmd == "agent":
             # isdigit() alone takes "²", which int() refuses
             detail = (live.activity.agent_detail(int(args[0]))
@@ -1482,6 +1507,10 @@ class Bridge(NotifyControls):
             live.chat.mode = mode
             self._save()
             await self.t.send(room, f"Permission mode is now `{mode}` for this chat.", notice=True)
+        elif cmd == "effort":
+            await self._effort_command(live, args)
+        elif cmd == "mcp":
+            await self._mcp_command(live, args)
         elif cmd == "usage":
             await self.t.send(room, self.usage_text(), notice=True)
         elif cmd == "trust":
@@ -1492,6 +1521,112 @@ class Bridge(NotifyControls):
             trusted = self.trust.status(room)
             await self.t.send(room, CHAT_HELP + "\n\n" + self.notify_line(live.chat)
                               + (f"\n{trusted}" if trusted else ""), notice=True)
+
+    async def stop_agent(self, live: Live, agent: Subagent, room: str) -> None:
+        """Stop one subagent or background task (`!agent N stop`, or `!stop` in its own chat), posting the outcome
+        in room. The CLI answers a stop_task request with success even for an ID it doesn't know, so it counts as
+        stopped only when the task's own end event comes."""
+        n, s = agent.number, live.session
+        if not agent.running:
+            await self.t.send(room, f"{n} isn't running any more ({agent.status}).", notice=True)
+            return
+        if not agent.task_id:
+            await self.t.send(room, f"Claude gave no task ID for {n}, so it can't be stopped on its own. `!stop` in "
+                              "its chat interrupts everything.", notice=True)
+            return
+        if s is None or not s.running:
+            await self.t.send(room, "Claude isn't running in this chat, so nothing is.", notice=True)
+            return
+        try:
+            await s.stop_task(agent.task_id)
+        except (ValueError, asyncio.TimeoutError, OSError) as exc:
+            await self.t.send(room, f"Claude didn't stop {n}: {render.plain(str(exc), 200) or 'no answer'}.", notice=True)
+            return
+        self._spawn(self._confirm_stopped(live, agent, room, s))
+
+    async def _confirm_stopped(self, live: Live, agent: Subagent, room: str, s: ClaudeSession) -> None:
+        end = time.monotonic() + STOP_CONFIRM
+        while agent.running and time.monotonic() < end and live.session is s:
+            await asyncio.sleep(0.2)
+        what = f"{agent.number}. {render.plain(agent.kind, 40)}: {render.plain(agent.description, 100)}"
+        if not agent.running:
+            ended = "." if agent.status == "stopped" else f" (it had ended: {agent.status})."
+            await self.t.send(room, f"■ Stopped {what}{ended}", notice=True)
+        elif live.session is not s:
+            await self.t.send(room, f"Claude stopped in this chat, and {agent.number} with it.", notice=True)
+        else:
+            await self.t.send(room, f"Not stopped: Claude took the stop for {what}, but it hasn't ended after "
+                              f"{STOP_CONFIRM} s, so it may still be running. `!stop` in its chat interrupts "
+                              "everything.", notice=True)
+
+    async def _effort_command(self, live: Live, args: list[str]) -> None:
+        room = live.chat.room_id
+        if not args:
+            await self.t.send(room, f"Effort: `{_effort_name(live.chat)}`.", notice=True)
+            return
+        level = args[0].casefold()
+        if level in ("default", "off"):
+            level = ""
+        elif level not in EFFORTS:
+            await self.t.send(room, "Effort levels: " + ", ".join(f"`{e}`" for e in EFFORTS)
+                              + ", or `default` for Claude Code's own.", notice=True)
+            return
+        live.chat.effort = level
+        self._save()
+        shown = _effort_name(live.chat)
+        s = live.session
+        if s is None or not s.running or s.effort == level:
+            live.effort_pending = False
+            await self.t.send(room, f"Effort is now `{shown}` for this chat.", notice=True)
+        elif s.busy or live.waiting or live.activity.background_running() or _tasks_running(live):
+            # Claude Code takes the effort only when it starts: restart once it has finished what it is doing
+            live.effort_pending = True
+            await self.t.send(room, f"Effort is now `{shown}` for this chat. Claude restarts with it when it has "
+                              "finished what it's doing; the conversation carries on.", notice=True)
+        else:
+            live.effort_pending = False
+            await self._stop_session(live)
+            await self.t.send(room, f"Effort is now `{shown}` for this chat. Your next message carries on the "
+                              "conversation with it.", notice=True)
+
+    async def _mcp_command(self, live: Live, args: list[str]) -> None:
+        """!mcp: each MCP server's name, status and transport, never its config (URLs, commands, env, tokens)."""
+        room = live.chat.room_id
+        s = live.session
+        if s is None or not s.running:
+            await self.t.send(room, "Claude isn't running in this chat right now. Send a message, then `!mcp` again.",
+                              notice=True)
+            return
+        name = ""
+        if args:
+            if args[0].casefold() != "reconnect" or len(args) < 2:
+                await self.t.send(room, "Use `!mcp` to list the MCP servers, or `!mcp reconnect NAME` with a name "
+                                  "from that list.", notice=True)
+                return
+            name = " ".join(args[1:])
+            try:
+                await s.mcp_reconnect(name)
+            except ValueError as exc:
+                # Only "Server not found" is passed on: other errors can name the server's address or command
+                why = str(exc)
+                why = render.plain(why, 200) if why.startswith("Server not found") else "`!mcp` shows its status."
+                await self.t.send(room, f"Claude couldn't reconnect {render.plain(name, 80)}. {why}", notice=True)
+                return
+            except (asyncio.TimeoutError, OSError):
+                await self.t.send(room, f"Claude gave no answer about reconnecting {render.plain(name, 80)}.",
+                                  notice=True)
+                return
+        try:
+            servers, pending = await s.mcp_status()
+        except (ValueError, asyncio.TimeoutError, OSError) as exc:
+            await self.t.send(room, f"Claude didn't say: {render.plain(str(exc), 200) or 'no answer'}.", notice=True)
+            return
+        if name:
+            found = next((x for x in servers if x.get("name") == name), None)
+            status = render.plain(str(found.get("status") or "unknown"), 30) if found else "not listed any more"
+            await self.t.send(room, f"Reconnected {render.plain(name, 80)}: now {status}.", notice=True)
+            return
+        await self.t.send(room, _mcp_text(servers, pending), notice=True)
 
     async def _send_long(self, live: Live, head: str, body: str, filename: str) -> None:
         """Send a heading and text. Long text goes as a file, with the start shown."""
@@ -1713,6 +1848,8 @@ class Bridge(NotifyControls):
                     self._save()
             if not current():
                 return
+            if event.get("type") == "system" and event.get("subtype") == "init":
+                await self._note_mcp(live, event.get("mcp_servers"))
             if event.get("type") == "user" and event.get("isReplay") and live.polls:
                 # The CLI took one of our messages: if it is a poll, Claude's next text is its vote
                 body = (event.get("message") or {}).get("content")
@@ -1732,6 +1869,9 @@ class Bridge(NotifyControls):
                 agent.announced = True
                 n = live.activity.number_of(agent)
                 await self.t.send(room, f"{agent.line()}\nFinished in the background. `!agent {n}` shows its report.", notice=True)
+            if live.effort_pending and event.get("type") == "system" and event.get("subtype") in (
+                    "task_updated", "task_notification"):
+                self._spawn(self.apply_account_switch())  # a background task ended: restart with the new effort
             # Between turns (a background subagent finishing) there is no message to update.
             if changed and self.cfg.show_tools and current() and live.session and live.session.busy:
                 self._schedule_progress(live)
@@ -1762,7 +1902,7 @@ class Bridge(NotifyControls):
                 await self._set_typing(live, on)
             if ending:
                 await self._end_turn(live, end)
-                if live.account_pending:
+                if live.account_pending or live.effort_pending:
                     self._spawn(self.apply_account_switch())
 
         async def session_id(sid: str) -> None:
@@ -1806,12 +1946,28 @@ class Bridge(NotifyControls):
             name=live.chat.name,
             permission_mode=live.chat.mode or self.cfg.permission_mode,
             model=live.chat.model or self.cfg.model,
+            effort=live.chat.effort,
             extra_args=["--add-dir", str(own_files)] + (["--fork-session"] if live.chat.fork else [])
             + list(self.cfg.extra_args),
             env={"WRONG_NUMBER_CHAT": room, "WRONGNUMBER_CHAT": room},  # and the name before 0.1.1
         )
         me.append(session)
         return session
+
+    async def _note_mcp(self, live: Live, servers: Any) -> None:
+        """When Claude starts: one notice naming the MCP servers that failed or need signing in, so a missing
+        connector isn't a mystery. Said again only when that list changes."""
+        bad = frozenset()
+        if isinstance(servers, list):
+            bad = frozenset((str(x.get("name") or "?"), str(x.get("status")))
+                            for x in servers if isinstance(x, dict) and x.get("status") in MCP_BAD)
+        if bad == live.mcp_noted:
+            return
+        live.mcp_noted = bad
+        if bad:
+            names = ", ".join(f"{render.plain(n, 80)} ({st})" for n, st in sorted(bad))
+            await self.t.send(live.chat.room_id, f"⚠ Not working in this chat: {names}. Claude can't use their "
+                              "tools. `!mcp` shows every MCP server.", notice=True, quiet=True)
 
     async def _ask(self, live: Live, prompt: str, reactions: tuple[str, ...] = ("👍", "👎"), kind: str = "permission",
                    poll: tuple[str, list[str]] | None = None) -> str:
@@ -2293,6 +2449,32 @@ class Bridge(NotifyControls):
         task = asyncio.create_task(coro)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+
+
+def _effort_name(chat: Chat) -> str:
+    return chat.effort or "Claude Code's default"
+
+
+def _tasks_running(live: Live) -> bool:
+    """A background command (not a subagent) is still running: a restart would stop it."""
+    return any(t.running for t in live.activity.tasks.values())
+
+
+def _mcp_text(servers: list[dict[str, Any]], pending: bool) -> str:
+    """MCP servers as name, status and transport only: their config can hold URLs, commands and tokens."""
+    lines = ["**MCP servers**"] if servers else ["No MCP servers in this chat."]
+    for x in servers:
+        line = f"- {render.plain(str(x.get('name') or '?'), 80)}: {render.plain(str(x.get('status') or 'unknown'), 30)}"
+        transport = x.get("transport")
+        if isinstance(transport, str) and transport:
+            line += f" ({render.plain(transport, 30)})"
+        lines.append(line)
+    if pending:
+        lines.append("Your claude.ai connectors are still loading: `!mcp` again in a moment.")
+    if any(x.get("status") in MCP_BAD for x in servers):
+        lines.append("`!mcp reconnect NAME` retries one. One that needs signing in needs `/mcp` in Claude Code on "
+                     "the computer.")
+    return "\n".join(lines)
 
 
 def _sniff_image(path: str) -> str | None:

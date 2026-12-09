@@ -12,6 +12,14 @@
   (`close_done_subagents_minutes`). The report stays in the main chat.
 - **`close idle` in the lobby** closes, at once, every chat unused for an hour, every finished subagent chat and
   every mirror chat whose session stopped.
+- **`!agent N stop`** stops one subagent or background command while Claude's turn carries on; `!stop` in a
+  subagent's own chat does the same. It says "Not stopped" if Claude doesn't confirm within 10 seconds. Background
+  commands now show in `!agents` too.
+- **`!mcp`** shows each MCP server (connector) by name with whether it is connected, pending, failed or needs
+  signing in, and `!mcp reconnect NAME` retries one. When Claude starts, a chat names the servers that failed or
+  need signing in. Server settings, which can hold tokens, are never shown.
+- **`!effort low|medium|high|xhigh|max`** sets how hard Claude thinks in one chat, saved like `!model`. Claude
+  restarts with it once it is idle and the conversation carries on. `!effort` shows it, `!effort default` resets it.
 
 ### Fixes
 - `!take` on a session that still runs on the computer no longer opens a second mirror chat for the original once

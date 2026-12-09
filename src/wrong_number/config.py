@@ -231,6 +231,7 @@ class Chat:
     closed: bool = False
     model: str = ""  # empty: the configured default
     mode: str = ""
+    effort: str = ""  # thinking effort (--effort); empty: Claude Code's default
     fork: bool = False  # the next start copies session_id into a new conversation (--fork-session)
     picture: int = 0  # which of the chat pictures this chat has (0: none yet)
     mute: str = ""  # "": replies and questions buzz, "replies": only questions do, "all": nothing does
