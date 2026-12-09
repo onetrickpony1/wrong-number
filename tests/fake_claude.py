@@ -180,7 +180,7 @@ for line in sys.stdin:
             out({"type": "system", "subtype": "status", "status": None, "permissionMode": "acceptEdits"})
         text(f"{r['behavior']}:perms={json.dumps(perms)}")
     elif body == "question":
-        q ={"question": "Which colour?", "options": [{"label": "Red"}, {"label": "Blue"}]}
+        q = {"question": "Which colour?", "options": [{"label": "Red"}, {"label": "Blue"}]}
         r = control({"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": {"questions": [q]}})
         text("answer:" + r["updatedInput"]["answers"]["Which colour?"])
     elif body == "cancelme":

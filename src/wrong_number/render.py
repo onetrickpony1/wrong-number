@@ -256,22 +256,78 @@ def _other_fields(name: str, tool_input: dict[str, Any]) -> str:
 
 
 NEVER_REMEMBERED = {"ExitPlanMode", "AskUserQuestion"}  # always asked: no "don't ask again" for these
-WHOLE_SHELL = {"Bash", "PowerShell"}  # a rule for every command of these is too wide to offer
+SHELLS = {"Bash", "PowerShell"}
 MAX_RULE = 300  # characters; a longer rule couldn't be shown in full, so it isn't offered
+# A "PREFIX:*" rule starting with one of these runs anything, so it is never offered
+LAUNCHERS = {"sh", "bash", "zsh", "fish", "dash", "ksh", "csh", "tcsh", "env", "sudo", "doas", "su", "node",
+             "perl", "ruby", "xargs", "eval", "exec", "nohup", "timeout", "powershell", "pwsh", "cmd", "iex",
+             "invoke-expression", "command", "builtin", "nice", "setsid", "time", "watch", "source", "."}
+GLOB = re.compile(r"[*?\[{]")
 
 
-def safe_suggestions(tool: str, suggestions: Any) -> list[dict[str, Any]]:
+def _launcher(word: str) -> bool:
+    word = word.rsplit("/", 1)[-1].rsplit("\\", 1)[-1].casefold().removesuffix(".exe")
+    return word in LAUNCHERS or word.startswith("python")
+
+
+def _shell_rule_ok(content: str, command: str) -> bool:
+    """A Bash/PowerShell rule the CLI suggested is offered only when it is the command asked about (or one
+    of its parts), or "PREFIX:*" / "PREFIX *" where the command (or a part) starts with PREFIX and PREFIX is a
+    plain command, not a launcher that runs anything. Labels like "mv files and folders in ..." and wildcard
+    rules are dropped."""
+    content, command = content.strip(), command.strip()
+    if not content or not command:
+        return False
+    parts = [command] + [p.strip() for p in re.split(r"&&|\|\||[;|\n]", command) if p.strip()]
+    if content in parts:
+        return True
+    for tail in (":*", " *"):
+        if content.endswith(tail):
+            prefix = content[: -len(tail)].strip()
+            break
+    else:
+        return False
+    if not prefix or GLOB.search(prefix) or _launcher(prefix.split()[0]):
+        return False
+    return any(p == prefix or p.startswith(prefix + " ") for p in parts)
+
+
+def _too_wide(path: str) -> bool:
+    """A folder (or the fixed part of a path rule) that is /, your home, above it, or has .. in it."""
+    import os
+    from pathlib import Path
+
+    if ".." in path.replace("\\", "/").split("/"):
+        return True
+    base = GLOB.split(path, 1)[0]
+    if base.startswith("//"):
+        base = base[1:]  # Claude Code's rule syntax for an absolute path
+    base = os.path.expanduser(base) if base.startswith("~") else base
+    if not os.path.isabs(base):
+        return not base.strip("/.")  # "**", "./**": the whole project and more; other relative rules are fine
+    homes = {Path.home(), Path(os.path.realpath(Path.home()))}
+    for p in {Path(os.path.normpath(base)), Path(os.path.realpath(base))}:
+        if any(p == h or p in h.parents for h in homes) or p == Path(p.anchor):
+            return True
+    return False
+
+
+def safe_suggestions(tool: str, suggestions: Any, tool_input: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     """The CLI's own "don't ask again" suggestions for a prompt, cut down to what the phone may give.
 
     Kept, and rebuilt from their known fields only: allow rules, acceptEdits, and extra working
     folders. Each is sent back with destination "session", so it lasts only while this chat's claude
     runs and nothing is written to a settings file (the CLI suggests most Bash rules for
     localSettings; for the session is the same rule, for less time). Dropped: any other mode
-    (bypassPermissions, plan, ...), deny/ask rules, rule replacement or removal, a rule for a whole
-    shell or for plans and questions, anything too long to show, and every type this doesn't know."""
+    (bypassPermissions, plan, ...), deny/ask rules, rule replacement or removal, a rule without
+    content (every use of a tool), a shell rule that isn't the command asked about or a plain
+    "PREFIX:*" of it, a folder or path rule for /, your home or above (and acceptEdits with such a
+    folder), rules for plans and questions, anything too long to show, and every type this doesn't know."""
     if tool in NEVER_REMEMBERED or not isinstance(suggestions, list):
         return []
+    command = str((tool_input or {}).get("command", "")) if tool in SHELLS else ""
     kept: list[dict[str, Any]] = []
+    wide_folder = False
     for s in suggestions:
         if not isinstance(s, dict):
             continue
@@ -283,21 +339,26 @@ def safe_suggestions(tool: str, suggestions: Any) -> list[dict[str, Any]]:
                 content = r.get("ruleContent") if isinstance(r, dict) else None
                 if not isinstance(name, str) or not name or name in NEVER_REMEMBERED:
                     continue
-                if content is not None and not isinstance(content, str):
+                if not isinstance(content, str) or not content.strip() or len(name) + len(content) > MAX_RULE:
+                    continue  # no content: every use of the tool
+                if name in SHELLS:
+                    if name != tool or not _shell_rule_ok(content, command):
+                        continue
+                elif (content.lstrip().startswith(("/", "~", ".", "*")) or "/" in content) and _too_wide(content.strip()):
                     continue
-                if name in WHOLE_SHELL and (content or "").strip() in ("", "*", ":*"):
-                    continue
-                if len(name) + len(content or "") > MAX_RULE:
-                    continue
-                rules.append({"toolName": name, "ruleContent": content} if content is not None else {"toolName": name})
+                rules.append({"toolName": name, "ruleContent": content})
             if rules and len(rules) == len(s["rules"]):  # all or nothing, so no rule changes meaning
                 kept.append({"type": "addRules", "rules": rules, "behavior": "allow", "destination": "session"})
         elif kind == "setMode" and s.get("mode") == "acceptEdits":
             kept.append({"type": "setMode", "mode": "acceptEdits", "destination": "session"})
         elif kind == "addDirectories" and isinstance(s.get("directories"), list):
             dirs = [d for d in s["directories"] if isinstance(d, str) and d and len(d) <= MAX_RULE]
-            if dirs and len(dirs) == len(s["directories"]):
+            if any(_too_wide(d) for d in dirs):
+                wide_folder = True
+            elif dirs and len(dirs) == len(s["directories"]):
                 kept.append({"type": "addDirectories", "directories": dirs, "destination": "session"})
+    if wide_folder:  # acceptEdits is meant for that folder: without it, don't switch either
+        kept = [s for s in kept if s["type"] != "setMode"]
     return kept
 
 
@@ -306,12 +367,11 @@ def describe_suggestions(kept: list[dict[str, Any]]) -> list[str]:
     lines = []
     for s in kept:
         if s["type"] == "addRules":
-            rules = ", ".join(inline_code(f"{r['toolName']}({r['ruleContent']})" if "ruleContent" in r else r["toolName"])
-                              for r in s["rules"])
+            rules = ", ".join(inline_code(f"{r['toolName']}({r['ruleContent']})") for r in s["rules"])
             lines.append(f"no more asking for {rules} until the chat restarts or sleeps")
         elif s["type"] == "setMode":
-            lines.append("switch this chat to `acceptEdits`: file edits in its folders go ahead without asking, "
-                         "until you change it with `!mode default`")
+            lines.append("switch this chat to `acceptEdits`: file edits, and file commands such as rm, mv, mkdir "
+                         "and touch, in its folders go ahead without asking, also after restarts, until `!mode default`")
         elif s["type"] == "addDirectories":
             dirs = ", ".join(inline_code(d) for d in s["directories"])
             lines.append(f"add {dirs} to Claude's working folders until the chat restarts or sleeps")

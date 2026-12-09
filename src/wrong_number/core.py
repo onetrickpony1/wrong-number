@@ -2114,7 +2114,7 @@ class Bridge(NotifyControls):
             await self._attach(live, "plan.md" if name == "ExitPlanMode" else f"{render.plain(name, 40)} input.json".replace("\\", ""),
                                full, "The full plan" if name == "ExitPlanMode" else "The whole request")
         kind = "plan" if name == "ExitPlanMode" else "permission"
-        remember = render.safe_suggestions(name, suggestions)  # the CLI's "don't ask again", made safe
+        remember = render.safe_suggestions(name, suggestions, tool_input)  # the CLI's "don't ask again", made safe
         prompt = render.permission_prompt(name, tool_input, diff, render.describe_suggestions(remember))
         reply = await self._ask(live, prompt, ("👍", "👎", "🔁") if remember else ("👍", "👎"), kind=kind)
         verdict, reason = render.parse_permission_reply(reply, this=bool(remember))

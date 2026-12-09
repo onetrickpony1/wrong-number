@@ -4,9 +4,11 @@
 
 ### Features
 - **"Yes, and don't ask again for this" on permission prompts.** When Claude Code would offer it in a terminal,
-  the prompt gets a 🔁 reaction (or reply `this`) and lists exactly what it allows, such as `Bash(git status:*)`
-  or switching the chat to `acceptEdits`. Rules last until the chat restarts or sleeps and are never written to
-  your settings files. Other modes, deny rules, rules for every command, plans and questions are never offered.
+  the prompt gets a 🔁 reaction (or reply `this`) and lists exactly what it allows, such as `Bash(git status:*)`.
+  Rules last until the chat restarts or sleeps and are never written to your settings files. It may also offer to
+  switch the chat to `acceptEdits` (file edits and file commands such as rm and mv in its folders without asking),
+  which stays on after restarts until `!mode default`. Other modes, deny rules, rules for every use of a tool,
+  launchers such as `sudo` or `bash`, your whole home folder or above, plans and questions are never offered.
 - **Unused chats close by themselves.** A chat nobody wrote in, and Claude didn't work in, for 3 days closes and
   leaves your chat list like one you closed (`close_idle_days`, `0` turns it off). Its session stays on disk, so
   `resume SESSION-ID` in the lobby opens it again (the closing note and the lobby list give the ID). A chat that

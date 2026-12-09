@@ -204,9 +204,9 @@ Claude Code sends each `can_use_tool` request with its own `permission_suggestio
 reaction and a list of exactly what they allow, for example:
 
 - no more asking for `Bash(git status:*)` until the chat restarts or sleeps
-- switch this chat to `acceptEdits`: file edits in its folders go ahead without asking, until you change it with
-  `!mode default`
-- add `/home/me/other` to Claude's working folders until the chat restarts or sleeps
+- switch this chat to `acceptEdits`: file edits, and file commands such as rm, mv, mkdir and touch, in its
+  folders go ahead without asking, also after restarts, until `!mode default`
+- add `/home/me/Apps/other` to Claude's working folders until the chat restarts or sleeps
 
 Tapping 🔁 or replying `this` answers yes and sends those rules back as `updatedPermissions`, so Claude Code
 itself stops asking. Only these are offered (`render.safe_suggestions`), rebuilt from their known fields:
@@ -214,17 +214,27 @@ itself stops asking. Only these are offered (`render.safe_suggestions`), rebuilt
 - allow rules (`addRules` with `behavior: allow`). Claude Code suggests Bash rules for `localSettings` (your
   `.claude/settings.local.json`); wrong-number sends the same rule for the `session` instead, so it lasts only
   while this chat's claude runs and no settings file is ever written from the phone. A suggestion naming
-  `userSettings` or `projectSettings` is narrowed the same way.
-- `setMode` to `acceptEdits`, and nothing else: never `bypassPermissions`, `plan`, or any other mode. The CLI
-  then reports the new mode, which the chat keeps across restarts as if you had typed `!mode acceptEdits`.
-- extra working folders (`addDirectories`), for the session.
+  `userSettings` or `projectSettings` is narrowed the same way. A Bash or PowerShell rule must be the command
+  asked about (or one part of it, between `&&`, `;` or `|`), or `PREFIX:*` / `PREFIX *` where the command starts
+  with PREFIX and PREFIX is a plain command: not a shell or launcher that runs anything else (`sh`, `bash`,
+  `env`, `sudo`, `python...`, `node`, `xargs`, `eval`, `timeout`, `pwsh` and the like), and with no other
+  wildcard. A rule that names a path (such as `Read(//etc/**)`) is dropped when it covers `/`, your home folder
+  or anything above it, or has `..` in it.
+- `setMode` to `acceptEdits`, and nothing else: never `bypassPermissions`, `plan`, or any other mode. In Claude
+  Code this also lets file commands (rm, mv, mkdir, touch and the like) in the chat's folders run without asking.
+  The CLI then reports the new mode, which the chat keeps across restarts and sleeps as if you had typed
+  `!mode acceptEdits`, until `!mode default`.
+- extra working folders (`addDirectories`), for the session, except `/`, your home folder, anything above it, or
+  a path with `..`. When such a folder is dropped, an `acceptEdits` suggested with it is dropped too.
 
-Everything else is dropped: deny or ask rules, replacing or removing rules or folders, a rule for every Bash or
-PowerShell command, rules for plans or questions, anything over 300 characters (it couldn't be shown in full) and
-types wrong-number doesn't know. A suggestion with one bad rule is dropped whole, so no rule changes meaning. Plans
-(ExitPlanMode) and Claude's questions never get the offer. Without the offer, `this` is an ordinary reason for no.
-A voice message can't say it, lines typed in `wrong-number open` can't answer with it, and reactions only count
-from your account. If the chat stops or closes while the prompt waits, it is answered no, with no rules.
+Everything else is dropped: deny or ask rules, replacing or removing rules or folders, a rule with no content
+(every use of a tool, such as all of `Write`), labels the CLI sometimes sends in place of a rule (like
+`mv files and folders in Accept edits this session`), rules for plans or questions, anything over 300 characters
+(it couldn't be shown in full) and types wrong-number doesn't know. A suggestion with one bad rule is dropped
+whole, so no rule changes meaning. Plans (ExitPlanMode) and Claude's questions never get the offer. Without the
+offer, `this` is an ordinary reason for no. A voice message can't say it, lines typed in `wrong-number open` can't
+answer with it, and reactions only count from your account. If the chat stops or closes while the prompt waits,
+it is answered no, with no rules.
 
 How it relates to `always` and `!trust`: `always` and `!trust` are wrong-number's own and say yes to everything
 (for the chat, or for a while, with exceptions). `this` is narrower: one rule that Claude Code proposed, kept by

@@ -2,6 +2,7 @@
 permission_suggestions."""
 import asyncio
 import json
+from pathlib import Path
 
 from wrong_number import render
 
@@ -139,23 +140,92 @@ def test_closing_mid_choice_still_answers_no(make_bridge):
     run(go())
 
 
-def test_filter_rules():
+def rule(tool, content, dest="localSettings"):
+    return {"type": "addRules", "rules": [{"toolName": tool, "ruleContent": content}], "behavior": "allow",
+            "destination": dest}
+
+
+def kept_rules(tool, tool_input, *suggestions):
+    return [r["ruleContent"] for s in render.safe_suggestions(tool, list(suggestions), tool_input)
+            if s["type"] == "addRules" for r in s["rules"]]
+
+
+def test_filter_kinds_modes_and_destinations():
     ok = render.safe_suggestions("Bash", [
-        {"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "npm test"}], "behavior": "allow",
-         "destination": "userSettings"},
-        {"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "*"}], "behavior": "allow",
-         "destination": "session"},
-        {"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "ls"}, {"toolName": "ExitPlanMode"}],
+        rule("Bash", "npm test", "userSettings"),
+        {"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "npm test"}, {"toolName": "ExitPlanMode"}],
          "behavior": "allow", "destination": "session"},
-        {"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "x" * 400}], "behavior": "allow",
-         "destination": "session"},
+        rule("Bash", "x" * 400),
         {"type": "setMode", "mode": "acceptEdits", "destination": "projectSettings", "extra": "dropped"},
         {"type": "setMode", "mode": "dontAsk", "destination": "session"},
-        {"type": "addDirectories", "directories": ["/a", 3], "destination": "session"},
+        {"type": "setMode", "mode": "bypassPermissions", "destination": "session"},
+        {"type": "setMode", "mode": "plan", "destination": "session"},
+        {"type": "addDirectories", "directories": ["/srv/a", 3], "destination": "session"},
         "junk", None,
-    ])
-    assert ok == [{"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "npm test"}],
-                   "behavior": "allow", "destination": "session"},
+    ], {"command": "npm test"})
+    assert ok == [rule("Bash", "npm test", "session"),
                   {"type": "setMode", "mode": "acceptEdits", "destination": "session"}]
     assert render.safe_suggestions("AskUserQuestion", [{"type": "setMode", "mode": "acceptEdits"}]) == []
     assert render.safe_suggestions("Bash", None) == []
+
+
+def test_bare_tool_names_are_never_offered():
+    for tool in ("Bash", "Write", "Edit", "WebFetch", "mcp__server__tool"):
+        bare = {"type": "addRules", "rules": [{"toolName": tool}], "behavior": "allow", "destination": "session"}
+        assert render.safe_suggestions(tool, [bare], {"command": "ls"}) == []
+
+
+def test_shell_rules_only_the_command_or_a_plain_prefix():
+    cmd = {"command": "git init -q repo && git -C repo log --oneline -1"}
+    # real shapes (critic probe H.txt and the first probe): exact commands and command prefixes are kept
+    assert kept_rules("Bash", {"command": "python3 -c 'print(1)'"}, rule("Bash", "python3 -c 'print(1)'")) == \
+        ["python3 -c 'print(1)'"]
+    assert kept_rules("Bash", {"command": "rm b.txt"}, rule("Bash", "rm b.txt")) == ["rm b.txt"]
+    both = {"type": "addRules", "behavior": "allow", "destination": "localSettings",
+            "rules": [{"toolName": "Bash", "ruleContent": "git init *"},
+                      {"toolName": "Bash", "ruleContent": "git -C repo log --oneline -1"}]}
+    assert kept_rules("Bash", cmd, both) == ["git init *", "git -C repo log --oneline -1"]
+    assert kept_rules("Bash", {"command": "git status"}, rule("Bash", "git status:*")) == ["git status:*"]
+    # a label (critic G.txt/I.txt), a rule for another command, wildcards, launchers: dropped
+    mv = {"command": "mv a.txt c.txt"}
+    assert kept_rules("Bash", mv, rule("Bash", "mv files and folders in Accept edits this session", "session")) == []
+    assert kept_rules("Bash", mv, rule("Bash", "rm:*")) == []
+    for wild in ("**", "*:*", "* *", "*", ":*", "mv *.txt:*", "m? *"):
+        assert kept_rules("Bash", mv, rule("Bash", wild)) == [], wild
+    for launcher in ("sh", "bash -c", "zsh", "fish", "env", "sudo", "doas", "su", "python3", "/usr/bin/python",
+                     "node", "perl", "ruby", "xargs", "eval", "exec", "nohup", "timeout 5", "powershell",
+                     "pwsh", "cmd"):
+        command = {"command": f"{launcher} something"}
+        assert kept_rules("Bash", command, rule("Bash", f"{launcher}:*")) == [], launcher
+        assert kept_rules("Bash", command, rule("Bash", f"{launcher} *")) == [], launcher
+    # a Bash rule on a prompt for another tool has no command to compare with
+    assert kept_rules("Write", {"file_path": "/srv/x"}, rule("Bash", "ls")) == []
+
+
+def test_home_wide_and_root_paths_are_dropped():
+    home = str(Path.home())
+    # real shapes (critic J.txt): Read of ~/.bashrc, and Write of ~/x.txt with acceptEdits and the whole home
+    assert render.safe_suggestions("Read", [rule("Read", f"/{home}/**", "session")], {}) == []
+    write_home = [{"type": "setMode", "mode": "acceptEdits", "destination": "session"},
+                  {"type": "addDirectories", "directories": [home], "destination": "session"}]
+    assert render.safe_suggestions("Write", write_home, {}) == []
+    for wide in ("//**", "/**", "~/**", "~", "**", "./**", f"/{home}/../x/**", f"/{Path(home).parent}/**",
+                 f"/{Path(home).parent}/*/x", "src/../../**"):
+        assert kept_rules("Read", {}, rule("Read", wide)) == [], wide
+    for folder in ("/", home, home + "/", str(Path(home).parent), "~", f"{home}/a/../..", "/tmp/../"):
+        got = render.safe_suggestions("Write", [{"type": "addDirectories", "directories": [folder],
+                                                 "destination": "session"}], {})
+        assert got == [], folder
+    # narrower ones stay: a folder under home, /etc (critic F.txt), a relative project rule, a domain
+    assert kept_rules("Read", {}, rule("Read", f"/{home}/Apps/site/**")) == [f"/{home}/Apps/site/**"]
+    assert kept_rules("Read", {}, rule("Read", "//etc/**")) == ["//etc/**"]
+    assert kept_rules("Edit", {}, rule("Edit", "src/**")) == ["src/**"]
+    assert kept_rules("WebFetch", {}, rule("WebFetch", "domain:example.com")) == ["domain:example.com"]
+    sub = [{"type": "addDirectories", "directories": [f"{home}/Apps/x"], "destination": "session"},
+           {"type": "setMode", "mode": "acceptEdits", "destination": "session"}]
+    assert len(render.safe_suggestions("Write", sub, {})) == 2
+
+
+def test_accept_edits_text_says_what_it_grants():
+    line = render.describe_suggestions([{"type": "setMode", "mode": "acceptEdits", "destination": "session"}])[0]
+    assert "rm, mv, mkdir" in line and "after restarts" in line and "`!mode default`" in line
