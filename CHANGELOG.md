@@ -34,7 +34,9 @@
   or only close names: you get the choices and no chat opens, instead of a chat that quietly works in your home
   folder. A typed path with the wrong letter case (`~/apps/site`) is found too, and iPhone curly quotes around a
   name work like straight ones.
-- **`new NAME in FOLDER: MESSAGE`** opens the chat and starts Claude on the message in one step.
+- **`new NAME in FOLDER: MESSAGE`** opens the chat and starts Claude on the message in one step. Without a folder,
+  quote the name (`new "form bug": MESSAGE`) or leave it out (`new: MESSAGE`). A colon in a plain name, as in
+  `new Bug: login page`, stays part of the name.
 - **`recent` in the lobby** lists your last 10 Claude sessions with their title, folder and age, and whether a
   chat is open on one or it still runs on the computer. `resume N` opens one by its number, as a copy when it
   still runs.

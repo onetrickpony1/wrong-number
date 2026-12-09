@@ -134,7 +134,7 @@ In the lobby:
 | Command | What it does |
 |---|---|
 | `new NAME` | opens a new chat; add `in FOLDER` to start in that folder. A bare folder name works (`new fix in site`): it is looked up in your `folders` shortcuts and in `~/Apps`, `~/Projects`, `~/src`, `~/code` and your default folder, and the lobby says which folder it picked |
-| `new NAME in FOLDER: MESSAGE` | opens the chat and starts Claude on the message at once |
+| `new NAME in FOLDER: MESSAGE` | opens the chat and starts Claude on the message at once. Without a folder, put the name in quotes (`new "form bug": MESSAGE`) or leave it out (`new: MESSAGE`); a colon in a plain name (`new Bug: login page`) stays part of the name |
 | `recent`, `resume N` | lists the last 10 Claude sessions on this computer (title, folder, age, open or running), opens number N |
 | `resume SESSION-ID [NAME]` | opens a chat on an existing session |
 | `list` | shows your chats and what each is doing |

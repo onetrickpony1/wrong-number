@@ -34,7 +34,7 @@ log = logging.getLogger(__name__)
 LOBBY_HELP = """**wrong-number lobby.** Each chat with me is its own Claude session on this computer.
 
 - `new NAME` opens a new chat. Add `in FOLDER` to start in that folder, like `new site fixes in ~/Apps/site`. A bare folder name works too (`new fix in site`): I look in your `folders` shortcuts and in ~/Apps, ~/Projects, ~/src, ~/code and your default folder.
-- `new NAME in FOLDER: MESSAGE` opens the chat and starts Claude on the message at once.
+- `new NAME in FOLDER: MESSAGE` opens the chat and starts Claude on the message at once. Without a folder, quote the name (`new "form bug": MESSAGE`) or leave it out (`new: MESSAGE`).
 - `recent` lists the last 10 Claude sessions on this computer. `resume N` opens number N from that list.
 - `resume SESSION-ID [NAME]` opens a chat on a session you started in a terminal.
 - `list` shows your chats and what each is doing.
@@ -1493,11 +1493,11 @@ class Bridge(NotifyControls):
     # lobby
 
     async def _lobby(self, text: str) -> None:
-        if not re.match(r"[/!]?find(\s|$)", text, re.IGNORECASE):  # find searches for the text as typed
-            text = places.straight_quotes(text)
         first = ""
         if re.match(r"[/!]?new(\s|:|$)", text, re.IGNORECASE):
-            text, first = places.split_first_message(text)
+            text, first = places.split_first_message(text)  # the message keeps its quotes as typed
+        elif not re.match(r"[/!]?find(\s|$)", text, re.IGNORECASE):  # find searches for the text as typed
+            text = places.straight_quotes(text)
         try:
             # Windows paths use backslashes, which POSIX splitting would read as escapes.
             words = shlex.split(text, posix=os.name != "nt")
@@ -1677,7 +1677,7 @@ class Bridge(NotifyControls):
             else:
                 note = ""
             title = render.plain(r.title, 80) or "(no title yet)"
-            lines.append(f"{i}. {title} · `{places.short(r.cwd)}` · {places.ago(r.modified, now)}"
+            lines.append(f"{i}. {title} · `{_code(places.short(r.cwd), 200)}` · {places.ago(r.modified, now)}"
                          + (f" ({note})" if note else ""))
         lines.append("Send `resume N` to open one. A session still running on the computer opens as a copy.")
         return "\n".join(lines)
@@ -2146,7 +2146,7 @@ class Bridge(NotifyControls):
             await self.t.send(room, f"Opened **{name}**: a copy of this conversation that carries on separately. "
                               "Look for it in your chat list.", notice=True)
         else:
-            await self.t.send(room, f"Opened **{name}** in `{chat.cwd}`. Look for it in your chat list.", notice=True)
+            await self.t.send(room, f"Opened **{name}** in `{places.short(chat.cwd)}`. Look for it in your chat list.", notice=True)
 
     async def _send_long(self, live: Live, head: str, body: str, filename: str) -> None:
         """Send a heading and text. Long text goes as a file, with the start shown."""

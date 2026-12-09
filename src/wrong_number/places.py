@@ -36,19 +36,38 @@ def straight_quotes(text: str) -> str:
     return CURLY_SINGLE_PAIR.sub(lambda m: '"' + m.group(1) + '"', text.translate(CURLY_DOUBLE))
 
 
+def _may_split(head: str, quoted_end: int) -> bool:
+    """Whether a colon after this command part starts the first message: right after `new`, after a quoted
+    name, or after an `in FOLDER` part. Not after a lone drive letter (`in C:`)."""
+    if re.search(r"(^|\s)[A-Za-z]$", head):
+        return False
+    words = head.split()
+    if len(words) <= 1:
+        return True  # new: MESSAGE
+    if quoted_end >= 0 and not head[quoted_end + 1:].strip():
+        return True  # new "NAME": MESSAGE
+    lowered = [w.casefold() for w in words]
+    return "in" in lowered[1:-1]  # new NAME in FOLDER: MESSAGE
+
+
 def split_first_message(text: str) -> tuple[str, str]:
-    """Split `new NAME in FOLDER: first message` at the first colon followed by a space (or the end) outside
-    quotes. Returns (the command part, the message), the message "" when there is none."""
-    quote = ""
-    for i, ch in enumerate(text):
+    """Split `new NAME in FOLDER: first message`, `new "NAME": first message` or `new: first message` at the
+    colon (followed by a space) that ends that part, outside quotes. A colon in a plain name (`new Bug: login
+    page`) stays part of the name. Returns (the command part with straight quotes, the message as typed), the
+    message "" when there is none."""
+    straight = straight_quotes(text)  # same length: each curly quote becomes one straight one
+    quote, quoted_end = "", -1
+    for i, ch in enumerate(straight):
         if quote:
             if ch == quote:
-                quote = ""
-        elif ch in "\"'" and (i == 0 or text[i - 1].isspace()):
+                quote, quoted_end = "", i
+        elif ch in "\"'" and (i == 0 or straight[i - 1].isspace()):
             quote = ch
-        elif ch == ":" and (i + 1 == len(text) or text[i + 1].isspace()):
-            return text[:i], text[i + 1:].strip()
-    return text, ""
+        elif ch == ":" and (i + 1 == len(straight) or straight[i + 1].isspace()):
+            head, message = straight[:i], text[i + 1:].strip()
+            if message and _may_split(head, quoted_end):
+                return head, message
+    return straight, ""
 
 
 def short(path: str) -> str:
@@ -107,11 +126,13 @@ def roots(cfg: Any) -> list[str]:
     """The folders whose subfolders a bare name is looked up in: folder_roots, then the default folder."""
     listed = getattr(cfg, "folder_roots", None)
     out: list[str] = []
+    seen: set[str] = set()
     for r in (listed if isinstance(listed, list) else []) + [cfg.cwd]:
         if not isinstance(r, str) or not r.strip():
             continue
-        full = os.path.realpath(os.path.expanduser(r))
-        if full not in out and os.path.isdir(full):
+        full = os.path.abspath(os.path.expanduser(r))  # not resolved, so ~/Apps stays ~/Apps when it is a link
+        if os.path.realpath(full) not in seen and os.path.isdir(full):
+            seen.add(os.path.realpath(full))
             out.append(full)
     return out
 

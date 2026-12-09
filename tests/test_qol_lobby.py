@@ -276,3 +276,48 @@ def test_fork_and_new_inside_a_chat(make_bridge, tmp_path):
         await b.from_terminal(chat.room_id, "!new from terminal")
         assert t.rooms == rooms
     run(go())
+
+
+# critic follow-ups
+
+
+def test_first_message_split_only_after_folder_quoted_name_or_new():
+    split = places.split_first_message
+    assert split("new Bug: login page") == ("new Bug: login page", "")
+    assert split("new Bug: login in site") == ("new Bug: login in site", "")
+    assert split('new "Bug": go') == ('new "Bug"', "go")
+    assert split('new "Bug" : go') == ('new "Bug" ', "go")
+    assert split("new: go now") == ("new", "go now")
+    assert split("new fix in site: go") == ("new fix in site", "go")
+    assert split("new fix in C:") == ("new fix in C:", "")
+    assert split("new fix in C: go") == ("new fix in C: go", "")
+    assert split("new fix in C:\\x: go") == ("new fix in C:\\x", "go")
+    head, msg = split("new \u201cbug\u201d in site: write \u201chi\u201d")
+    assert head == 'new "bug" in site' and msg == "write \u201chi\u201d"
+
+
+def test_colon_in_a_plain_name_opens_without_a_message(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        await b.on_message(s.lobby, OWNER, "new Bug: login page")
+        chat = chat_named(s, "Bug: login page")
+        assert chat is not None
+        live = b.live.get(chat.room_id)
+        assert live is None or live.session is None
+        assert "working on your message" not in lobby_text(t, s)
+    run(go())
+
+
+def test_linked_root_keeps_its_home_form(make_bridge, tmp_path):
+    real = tmp_path / "data" / "Apps" / "proj"
+    real.mkdir(parents=True)
+    (Path.home() / "Apps").symlink_to(tmp_path / "data" / "Apps")
+
+    async def go():
+        b, t, s = make_bridge()
+        await b.on_message(s.lobby, OWNER, "new fix in proj")
+        assert "in `~/Apps/proj`" in lobby_text(t, s)
+        chat = chat_named(s, "fix")
+        await b.on_message(chat.room_id, OWNER, "!new more")
+        assert "in `~/Apps/proj`" in t.texts(chat.room_id)[-1]
+    run(go())
