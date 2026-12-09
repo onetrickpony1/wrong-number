@@ -28,9 +28,13 @@ Each user message is answered according to its text:
   (one result for both), like the real CLI does with a message sent during a tool call
 - "fill NN": the context is NN% full from now on (get_context_usage), then echoes
 - "compactauto": compacts by itself (a compact_boundary event, trigger auto), the context drops to 20%
+- "ctxsilent": echoes, and the next get_context_usage gets no answer
 - get_context_usage control requests are answered at any time (like the real CLI 2.1.341, no model call), unless
-  FAKE_CLAUDE_NO_CONTEXT is set (an older CLI: an error). Results carry total_cost_usd 0.0123, and init carries
-  apiKeySource from FAKE_CLAUDE_API_KEY_SOURCE ("none", a subscription, by default)
+  FAKE_CLAUDE_NO_CONTEXT is set (an older CLI: an error). FAKE_CLAUDE_CONTEXT_PCT sets how full the context starts
+  (12), FAKE_CLAUDE_CONTEXT_EMPTY makes the answer an empty object
+- each turn costs 0.0123, and total_cost_usd counts up for the whole process like the real CLI's; a resumed
+  process starts from 0.5, the session's earlier total. init carries apiKeySource from FAKE_CLAUDE_API_KEY_SOURCE
+  ("none", a subscription, by default)
 - anything else: echoes it back
 """
 import json
@@ -60,11 +64,16 @@ def text(t):
     out({"type": "assistant", "parent_tool_use_id": None, "message": {"content": [{"type": "text", "text": t}]}})
 
 
+cost = {"total": 0.5 if resumed else 0.0}
+
+
 def result():
-    out({"type": "result", "subtype": "success", "is_error": False, "session_id": sid, "total_cost_usd": 0.0123})
+    cost["total"] += 0.0123
+    out({"type": "result", "subtype": "success", "is_error": False, "session_id": sid,
+         "total_cost_usd": round(cost["total"], 6)})
 
 
-context = {"pct": 12}
+context = {"pct": int(os.environ.get("FAKE_CLAUDE_CONTEXT_PCT", "12")), "silent": False}
 
 
 def context_usage(msg):
@@ -72,6 +81,12 @@ def context_usage(msg):
     rid = msg["request_id"]
     if os.environ.get("FAKE_CLAUDE_NO_CONTEXT"):
         out({"type": "control_response", "response": {"subtype": "error", "request_id": rid, "error": "unsupported"}})
+        return
+    if context["silent"]:
+        context["silent"] = False
+        return
+    if os.environ.get("FAKE_CLAUDE_CONTEXT_EMPTY"):
+        out({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {}}})
         return
     total = context["pct"] * 10000
     out({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {
@@ -332,6 +347,9 @@ for line in sys.stdin:
         sys.exit(3)
     elif body.startswith("fill "):
         context["pct"] = int(body.split()[1])
+        text("echo:" + body)
+    elif body == "ctxsilent":
+        context["silent"] = True
         text("echo:" + body)
     elif body == "compactauto":
         out({"type": "system", "subtype": "status", "status": "compacting", "session_id": sid})

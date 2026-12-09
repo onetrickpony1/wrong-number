@@ -180,10 +180,15 @@ class ClaudeSession:
         # into the running turn, so there is no result per message (checked with a real
         # run): a result ends the turn only when nothing sent is still waiting.
         self._unread = 0
-        # Context use, asked of the CLI (get_context_usage, no model call) at the end of each turn when on
+        # Context use, asked of the CLI (get_context_usage, no model call) after each turn when on
         self.fetch_context = False
-        self.context: dict[str, Any] = {}  # its last answer
-        self.turn_cost: float | None = None  # total_cost_usd of the last result
+        self.context_refused = False  # the CLI said it can't: don't ask again
+        self.context: dict[str, Any] = {}  # its last answer ({} after a failed one: never a stale figure)
+        self.turn_cost: float | None = None  # what the last turn cost (None: not known)
+        # total_cost_usd counts up for the whole process (checked with 2.1.341), so a turn's cost is the difference
+        # from the total when the turn before ended. None: not known yet (a resumed process may start from the
+        # session's earlier total, so its first turn shows no cost)
+        self._cost_seen: float | None = 0.0
         self.api_key_source = ""  # from init: "none" on a subscription
 
     @property
@@ -217,6 +222,7 @@ class ClaudeSession:
             limit=64 * 1024 * 1024,
             **extra,
         )
+        self._cost_seen = None if self.resume else 0.0
         # Later starts of this process continue the same conversation.
         self.resume = True
         self._reader = asyncio.create_task(self._read_stdout())
@@ -287,22 +293,16 @@ class ClaudeSession:
     async def context_usage(self, timeout: float = 10) -> dict[str, Any]:
         """How full the context is (totalTokens, maxTokens, percentage, autoCompactThreshold, categories).
         The CLI counts it without a model call. Raises like set_model."""
+        self.context = {}  # until the new answer: an old one must not pass for current
         if not self.running:
             raise BrokenPipeError("the Claude process has stopped")
-        answer = await self._control({"subtype": "get_context_usage"}, timeout)
-        if isinstance(answer, dict) and answer:
-            self.context = answer
-        return self.context
-
-    async def _end_turn_after_context(self) -> None:
-        """Ask for the context use before the turn ends, so the Done line can show it. Runs beside the reader,
-        which has to read the answer."""
         try:
-            await self.context_usage(timeout=3)
-        except (ValueError, asyncio.TimeoutError, OSError):
-            self.fetch_context = False  # a CLI without it: don't hold up every turn
-        if self._unread == 0:  # a message sent meanwhile carries the turn on
-            await self._set_busy(False)
+            answer = await self._control({"subtype": "get_context_usage"}, timeout)
+        except ValueError:
+            self.context_refused = True  # an older CLI: an explicit no, so stop asking after turns
+            raise
+        self.context = answer if isinstance(answer, dict) else {}
+        return self.context
 
     async def _control(self, request: dict[str, Any], timeout: float = 15) -> dict[str, Any]:
         rid = str(uuid.uuid4())
@@ -526,16 +526,20 @@ class ClaudeSession:
                 task.cancel()
         elif kind == "result":
             self.last_active = time.monotonic()
-            cost = event.get("total_cost_usd")
-            self.turn_cost = float(cost) if isinstance(cost, (int, float)) else None
             if event.get("is_error") and self.h.error:
                 detail = event.get("result") or event.get("subtype") or "error"
                 await self.h.error(str(detail))
             if self._unread == 0:
-                if self.fetch_context and self.busy and self.running:
-                    self._spawn(self._end_turn_after_context())
-                else:
-                    await self._set_busy(False)
+                self._turn_cost(event.get("total_cost_usd"))
+                await self._set_busy(False)
+
+    def _turn_cost(self, total: Any) -> None:
+        """The turn ended: its cost is the process total now less the total when the last turn ended."""
+        if not isinstance(total, (int, float)) or isinstance(total, bool):
+            self.turn_cost = None
+            return
+        seen, self._cost_seen = self._cost_seen, float(total)
+        self.turn_cost = total - seen if seen is not None and total >= seen else None
 
     async def _answer_permission(self, request_id: str, request: dict[str, Any]) -> None:
         tool = request.get("tool_name", "?")

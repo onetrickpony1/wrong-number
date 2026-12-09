@@ -243,6 +243,7 @@ class Chat:
     subagents: int = 0  # subagents numbered so far, so numbers (and subagent chat names) go on after a restart
     last_used: float = 0.0  # when you last wrote in it or Claude last worked in it (wall clock; 0: not known yet)
     files_folder: str = ""  # its own folder in the files folder, named once and kept (see chat_files_folder)
+    context_warned: bool = False  # the "context nearly full" note was posted; cleared when it drops below again
 
 
 @dataclass

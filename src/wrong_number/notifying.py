@@ -23,7 +23,7 @@ import time
 from datetime import datetime
 from typing import Any
 
-from . import render
+from . import context, render
 from .activity import _duration
 
 MUTE_WORDS = {"": "", "replies": "replies", "all": "all", "everything": "all"}
@@ -92,8 +92,9 @@ class NotifyControls:
         only (then the end of a long turn buzzes instead)."""
         return self.cfg.buzz_after_seconds > 0 or not self.buzzes(live.chat, "reply")
 
-    async def finish_note(self, live: Any, end: dict[str, Any]) -> None:
-        """The end of a turn: "✓ Done." for a turn without text, and the buzz for a long one."""
+    async def finish_note(self, live: Any, end: dict[str, Any]) -> tuple[str, str, bool] | None:
+        """The end of a turn: "✓ Done." for a turn without text, and the buzz for a long one. Returns (event ID,
+        text with context.MARK where the context figure goes, notice) when it posted a Done line that shows it."""
         room = live.chat.room_id
         after = self.cfg.buzz_after_seconds
         took = time.monotonic() - end.get("started", time.monotonic())
@@ -105,11 +106,17 @@ class NotifyControls:
         if end["turn_text"]:
             if after > 0 and long_enough and self.buzzes(live.chat, "reply"):
                 preview = render.plain(end["turn_text"][-1], 150)
-                await self.t.send(room, f"✓ Done after {_duration(took)}{extra}: {preview}")
+                line, notice = f"✓ Done after {_duration(took)}{extra}: {preview}", False
+            else:
+                return None
         elif end["tools"]:
             buzz = long_enough and self.buzzes(live.chat, "reply")
-            await self.t.send(room, f"✓ Done{extra}." if after <= 0 else f"✓ Done after {_duration(took)}{extra}.",
-                              notice=not buzz)
+            line = f"✓ Done{extra}." if after <= 0 else f"✓ Done after {_duration(took)}{extra}."
+            notice = not buzz
+        else:
+            return None
+        event_id = await self.t.send(room, line.replace(context.MARK, "", 1), notice=notice)
+        return (event_id, line, notice) if extra else None
 
     def notify_line(self, holder: Any) -> str:
         """How notifications stand in a chat, for its help and !status."""

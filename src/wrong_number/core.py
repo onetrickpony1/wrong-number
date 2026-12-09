@@ -257,7 +257,6 @@ class Live:
     asking_side: int = 0  # side questions in flight: the chat isn't put to sleep under them
     polls: list[Any] = field(default_factory=list)  # your polls handed to Claude, waiting for its vote
     prompt_poll: str = ""  # the poll posted with the waiting question, if any (a vote in it answers)
-    context_warned: bool = False  # the "context nearly full" note was posted; cleared when it drops again
 
     @property
     def waiting(self) -> bool:
@@ -1641,13 +1640,16 @@ class Bridge(NotifyControls):
             await self.t.send(room, f"Claude didn't say how full its context is: {str(exc) or 'no answer'}.",
                               notice=True)
             return
-        if not usage:
+        if not (s and s.running):
             await self.t.send(room, "Claude isn't running in this chat. Send a message first.", notice=True)
             return
-        cost = ""
-        if s.turn_cost and context.cost_shown(self.cfg.show_cost, s.api_key_source):
-            cost = f"Last turn cost {context.money(s.turn_cost)}."
-        await self.t.send(room, context.breakdown(usage, cost), notice=True)
+        if context.percent(usage) is None:
+            await self.t.send(room, "Claude answered, but without the figures: this version of Claude Code may not "
+                              "report its context.", notice=True)
+            return
+        cost = context.cost_part(self.cfg, s)
+        await self.t.send(room, context.breakdown(usage, f"The last turn cost {cost[3:]}." if cost else ""),
+                          notice=True)
 
     async def _send_long(self, live: Live, head: str, body: str, filename: str) -> None:
         """Send a heading and text. Long text goes as a file, with the start shown."""
@@ -1872,7 +1874,9 @@ class Bridge(NotifyControls):
             if event.get("type") == "system" and event.get("subtype") == "init":
                 await self._note_mcp(live, event.get("mcp_servers"))
             if event.get("type") == "system" and event.get("subtype") == "compact_boundary":
-                live.context_warned = False
+                if live.chat.context_warned:
+                    live.chat.context_warned = False
+                    self._save()
                 if self.cfg.compact_note:
                     await self.t.send(room, context.compact_note(event), notice=True)
             if event.get("type") == "user" and event.get("isReplay") and live.polls:
@@ -2235,7 +2239,8 @@ class Bridge(NotifyControls):
     def _turn_snapshot(self, live: Live) -> dict[str, Any]:
         """Everything the end of a turn needs, taken at once, before a new turn can begin."""
         has = live.activity.has_progress() and (bool(live.progress_event) or bool(live.activity.lines))
-        suffix = context.done_suffix(self.cfg, live.session)
+        # The cost is known now; the context figure (context.MARK) is added by an edit once Claude Code says it
+        suffix = context.MARK + context.cost_part(self.cfg, live.session)
         return {
             "gen": live.turn_gen,
             "segment": live.segment,
@@ -2243,6 +2248,7 @@ class Bridge(NotifyControls):
             # No new message just to repeat agent lines already shown above Claude's text
             "text": live.activity.render(done=True, extra=suffix) if has else "",
             "context": suffix,
+            "session": live.session,
             "tools": live.activity.turn_tools,
             "turn_text": list(live.turn_text),
             "voice": live.voice_turn,
@@ -2253,19 +2259,23 @@ class Bridge(NotifyControls):
 
     async def _end_turn(self, live: Live, end: dict[str, Any]) -> None:
         """Claude finished: close the progress message, tell the phone, answer a voice message by voice."""
+        done_line: tuple[str, str, bool] | None = None
         if self.cfg.show_tools and end["text"]:
             created = await self._settle_progress(live, end["task"])
             async with live.progress_lock:
                 event_id = end["event"]
                 if not event_id and live.segment == end["segment"]:
                     event_id = created  # the first send of this segment landed after the snapshot
-                await self._write_progress(live, event_id, end["text"])
+                done = await self._write_progress(live, event_id, end["text"].replace(context.MARK, "", 1))
                 if live.progress_event == event_id:
                     live.progress_event = ""
-        await self.finish_note(live, end)  # "✓ Done.", and the buzz for a long turn (notifying.py)
-        note, live.context_warned = context.warning(self.cfg, live.session, live.context_warned)
-        if note:
-            await self.t.send(live.chat.room_id, note, notice=True)
+            done_line = (done, end["text"], True)
+        note = await self.finish_note(live, end)  # "✓ Done.", and the buzz for a long turn (notifying.py)
+        if not (self.cfg.show_tools and end["text"]):
+            done_line = note
+        session = end["session"]
+        if session is not None and session.fetch_context and not session.context_refused:
+            self._spawn(self._context_after_turn(live, session, done_line))
         if end["voice"] and end["turn_text"] and self.speaker and self.cfg.voice_replies:
             self._spawn(self._speak(live, "\n\n".join(end["turn_text"])))
 
@@ -2280,6 +2290,31 @@ class Bridge(NotifyControls):
         self.subchats.parent_stopped(live.chat.room_id)
         live.activity.stop_running()
         await self._abandon_progress(live, "■ Claude stopped")
+
+    async def _context_after_turn(self, live: Live, session: ClaudeSession,
+                                  done_line: tuple[str, str, bool] | None) -> None:
+        """After a turn: ask Claude Code how full the context is (no model call), add it to the Done line by an
+        edit, and post the warning near auto-compact. The turn has already ended; without an answer within a few
+        seconds, or once the chat's Claude has changed, nothing more happens."""
+        try:
+            try:
+                usage = await session.context_usage(timeout=5)
+            except (ValueError, asyncio.TimeoutError, OSError):
+                return
+            if live.session is not session or live.chat.closed:
+                return
+            part = context.context_part(self.cfg, usage)
+            if done_line and done_line[0] and part:
+                event_id, line, notice = done_line
+                await self.t.edit(live.chat.room_id, event_id, line.replace(context.MARK, part, 1), notice=notice)
+            note, warned = context.warning(self.cfg, usage, live.chat.context_warned)
+            if warned != live.chat.context_warned:
+                live.chat.context_warned = warned
+                self._save()
+            if note:
+                await self.t.send(live.chat.room_id, note, notice=True)
+        except Exception:
+            log.exception("context use after the turn failed in %s", live.chat.name)
 
     async def _abandon_progress(self, live: Live, mark: str) -> None:
         """A turn ended without finishing (stopped, restarted, crashed): close its progress message."""

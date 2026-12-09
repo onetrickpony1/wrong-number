@@ -6,7 +6,8 @@ from __future__ import annotations
 
 from typing import Any
 
-COST_WORDS = {"auto", "always", "never"}
+# Where the context figure goes in a Done line: it comes a moment after the line is posted, by an edit
+MARK = "\ue000"
 
 
 def percent(usage: dict[str, Any]) -> int | None:
@@ -57,31 +58,31 @@ def tokens(n: Any) -> str:
     return str(int(n))
 
 
-def done_suffix(cfg: Any, session: Any) -> str:
-    """" · 42% context · $0.03" for the Done line: the parts that are on and known."""
-    if session is None:
+def context_part(cfg: Any, usage: dict[str, Any]) -> str:
+    """" · 42% context" for the Done line, or "" when it is off or unknown."""
+    pct = percent(usage) if cfg.show_context and usage else None
+    return f" · {pct}% context" if pct is not None else ""
+
+
+def cost_part(cfg: Any, session: Any) -> str:
+    """" · $0.03" for the Done line: what the turn cost, when it is known and shown."""
+    if session is None or not session.turn_cost or not cost_shown(cfg.show_cost, session.api_key_source):
         return ""
-    parts = []
-    pct = percent(session.context) if cfg.show_context and session.context else None
-    if pct is not None:
-        parts.append(f"{pct}% context")
-    if session.turn_cost and cost_shown(cfg.show_cost, session.api_key_source):
-        parts.append(money(session.turn_cost))
-    return "".join(f" · {p}" for p in parts)
+    return f" · {money(session.turn_cost)}"
 
 
-def warning(cfg: Any, session: Any, warned: bool) -> tuple[str, bool]:
+def warning(cfg: Any, usage: dict[str, Any], warned: bool) -> tuple[str, bool]:
     """(the note to post, or "", and whether the chat is now past the line). Posted once per crossing: the
     flag stays set until the context drops back below the line (a compaction)."""
     line = cfg.context_warn_percent
-    pct = percent(session.context) if session is not None and session.context else None
+    pct = percent(usage) if usage else None
     if not line or line <= 0 or pct is None:
         return "", warned
     if pct < line:
         return "", False
     if warned:
         return "", True
-    at = compact_at(session.context)
+    at = compact_at(usage)
     if at is None:
         return f"Context {pct}% full. Send `/compact` to make room before it runs out.", True
     if pct >= at:

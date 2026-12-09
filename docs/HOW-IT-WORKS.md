@@ -161,15 +161,23 @@ list changes). A server that needs signing in can only be signed in from Claude 
 
 ## Context and cost
 
-When a `result` event ends a turn, `session.py` sends a `get_context_usage` control request before it reports the
-turn as finished (from a task beside the reader, which has to read the answer). The CLI answers without a model
-call: `totalTokens`, `maxTokens`, `percentage`, `autoCompactThreshold`, `isAutoCompactEnabled` and `categories`.
-A CLI that refuses or doesn't answer within 3 seconds isn't asked again in that session. `context.py` turns the
-answer and the result's `total_cost_usd` into the end of the `✓ Done` line, and decides on the one warning per
-crossing of `context_warn_percent`. The cost shows only when the init event's `apiKeySource` is not `none`
-(`show_cost = "auto"`): on a subscription the CLI still reports list prices. A `compact_boundary` system event
-(`compact_metadata` with `trigger` `manual` or `auto`, `pre_tokens`, `post_tokens`) posts a note and clears the
-warning. `!context` sends the same request at once and lists the categories that use room.
+A turn ends exactly as without this. The Done line goes out with the cost and a place held for the context figure
+(`context.MARK`). Then `core.py` sends a `get_context_usage` control request from a background task. The CLI
+answers without a model call: `totalTokens`, `maxTokens`, `percentage`, `autoCompactThreshold`,
+`isAutoCompactEnabled` and `categories`. The answer edits the figure into the Done line and may post the warning.
+No answer within 5 seconds, or a chat whose Claude stopped or restarted meanwhile, and nothing more happens. A
+failed request clears the session's last answer, so an old figure is never shown as current; only an explicit
+refusal (an older CLI) stops the asking for that process.
+
+`total_cost_usd` in `result` counts up for the whole process (checked with 2.1.341), and a resumed process starts
+from the session's earlier total. So a turn's cost is the total less the total when the turn before ended, and
+the first turn of a resumed process shows none. The cost shows only when the init event's `apiKeySource` is not
+`none` (`show_cost = "auto"`): on a subscription the CLI still reports list prices.
+
+The warning comes once per crossing of `context_warn_percent`: `context_warned` is kept per chat in `state.json`,
+so a restart of wrong-number doesn't repeat it. A `compact_boundary` system event (`compact_metadata` with
+`trigger` `manual` or `auto`, `pre_tokens`, `post_tokens`) posts a note and clears the flag. `!context` sends the
+same request at once and lists the categories that use room.
 
 ## Permissions
 

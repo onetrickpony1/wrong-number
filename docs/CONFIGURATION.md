@@ -22,9 +22,9 @@ restart wrong-number.
 | `idle_minutes` | `30` | quiet chats are stopped after this long. `0` keeps them running |
 | `max_running` | `4` | sessions running at once before the quietest idle one is put to sleep. Busy chats are never stopped, so more can run while all are busy |
 | `show_tools` | `true` | show Claude's steps and subagents in a progress message |
-| `show_context` | `true` | end the `✓ Done` line with how full Claude's context is, like `· 42% context`. wrong-number asks Claude Code after each turn; this costs no tokens |
+| `show_context` | `true` | end the `✓ Done` line with how full Claude's context is, like `· 42% context`. wrong-number asks Claude Code after each turn, which costs no tokens, and adds the figure a moment after the line appears |
 | `show_cost` | `auto` | end the `✓ Done` line with what the turn cost, like `· $0.03`. `auto`: only when Claude Code uses an API key (API billing). On a subscription Claude Code still reports a list-price figure that isn't what you pay, so it is hidden. `always` or `never` decide for you |
-| `context_warn_percent` | `80` | when the context gets this full, one quiet note says how full it is and where auto-compact starts, so you can `/compact` at a moment you choose. It comes again only after the context drops back below this (a compaction). `0`: never |
+| `context_warn_percent` | `80` | when the context gets this full, one quiet note says how full it is and where auto-compact starts, so you can `/compact` at a moment you choose. It comes again only after the context drops back below this (a compaction), also across restarts. `0`: never |
 | `compact_note` | `true` | post a quiet note when the conversation is compacted, by `/compact` or by itself, since Claude then works from a summary |
 | `question_polls` | `true` | Claude's single-choice questions (AskUserQuestion) also come as a poll; voting answers as tapping a number does. `false`: number reactions and typing only |
 | `close_idle_days` | `3` | a chat unused this long (no message from you, no work by Claude) is closed and leaves your chat list like one you closed. Working chats and chats waiting for your answer are never closed. Can be a fraction (`0.5` is 12 hours). `0`: never |
