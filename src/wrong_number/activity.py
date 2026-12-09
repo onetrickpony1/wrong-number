@@ -60,7 +60,7 @@ class BackgroundTask(Subagent):
 
     def line(self) -> str:
         mark = {"running": "⏳", "completed": "✓", "failed": "✗", "stopped": "■"}.get(self.status, "·")
-        return f"⚙ {self.kind}: {self.description} {mark} ({self.elapsed()})"
+        return f"⚙ {plain(self.kind, 60)}: {plain(self.description, 120)} {mark} ({self.elapsed()})"
 
 
 END_STATUS = {"completed": "completed", "failed": "failed", "stopped": "stopped", "killed": "stopped"}
