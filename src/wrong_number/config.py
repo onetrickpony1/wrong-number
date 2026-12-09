@@ -85,6 +85,7 @@ class Config:
     show_cost: str = "auto"  # the Done line shows the turn's cost: auto (only on API billing), always or never
     context_warn_percent: int = 80  # one quiet note when the context gets this full (0: never)
     compact_note: bool = True  # a note when the conversation is compacted
+    auto_title: str = "model"  # a chat called "Chat N" gets a title from its first message: model, first-words or off
     close_leave_delay_hours: float = 72  # a closed chat is marked replaced at once; the bot leaves it this long after
     # `new NAME in FOLDER` looks a bare folder name up here: shortcuts first, then the folders inside these
     folders: dict[str, str] = field(default_factory=dict)
@@ -253,6 +254,8 @@ class Chat:
     subagents: int = 0  # subagents numbered so far, so numbers (and subagent chat names) go on after a restart
     last_used: float = 0.0  # when you last wrote in it or Claude last worked in it (wall clock; 0: not known yet)
     files_folder: str = ""  # its own folder in the files folder, named once and kept (see chat_files_folder)
+    voice: bool = False  # !voice on: every reply in this chat is also spoken (not only answers to voice messages)
+    name_auto: bool = False  # still called by the automatic "Chat N": takes Claude's session title once it has one
     context_warned: bool = False  # the "context nearly full" note was posted; cleared when it drops below again
 
 

@@ -3,6 +3,15 @@
 ## Unreleased
 
 ### Features
+- **`!voice on`** speaks every reply in a chat as a voice message, typed questions included, until `!voice off`.
+  `!voice` shows which. It is saved per chat, needs the voice extra and `voice_replies`, and from
+  `wrong-number open` it only shows. A voice message can't be sent quietly, so a reply spoken only because of
+  `!voice on` is skipped in quiet hours and under `!mute`; `buzz_after_seconds` doesn't hold it back.
+- **A chat called `Chat N` gets a title** after its first reply, made from your first message, with a quiet note, so
+  you can find it later in your chat list and in `find`. By default (`auto_title = "model"`) that costs one tiny
+  request to Claude's small Haiku model per new chat, with no tools and no saved session; if it fails or takes
+  over 30 seconds the first words of your message are used. `auto_title = "first-words"` sends nothing anywhere,
+  `"off"` keeps `Chat N`. It happens once, and never to a chat you named or renamed.
 - **`!diff`** shows what changed in the chat's folder: the git status and a per-file summary in the chat, and the
   full diff attached as a file. A folder that isn't under git gets a note.
 - **`!retry`** sends your last message to Claude again, so a crash, an error or a mistaken `!stop` doesn't mean

@@ -657,7 +657,19 @@ Then:
 - **Spoken replies.** When a turn was started by a voice message, its reply is also read out with Kokoro or
   Piper (`tts_voice`) and sent back as a voice message. `speakable()` makes each line, list item and heading a
   sentence, says symbols, units, times and paths in words, and leaves code blocks, links and big tables to the
-  chat. The voice pauses after each sentence and longer after each paragraph.
+  chat. The voice pauses after each sentence and longer after each paragraph. `!voice on` saves `voice` in the
+  chat's entry in `state.json`, and then every turn's reply is spoken, not only those started by a voice message.
+  It needs the voice extra and `voice_replies`; `!voice off` ends it. Mirror and subagent chats don't take it, and
+  lines typed in `wrong-number open` can only show it.
+- **A title for a chat.** A chat opened by plain `new` (or an invite with no room name) is called `Chat N` and has
+  `name_auto` set; its Claude is started without `--name`, because `claude -p` writes that name as the session's title
+  and never makes a title of its own. After the first turn ends, `titles.py` makes one from the first message
+  (`auto_title`): by default one `claude -p --model haiku --tools "" --no-session-persistence` request in one fixed empty
+  folder (`title-workdir` in the config folder, so only one project folder ever appears under
+  `~/.claude/projects`), 30 seconds at most, so no tool or permission prompt is possible, falling back to the first words. The
+  chat is renamed once (cleaned, made unique, room renamed) unless `name_auto` was cleared meanwhile by a rename by
+  hand. The files folder keeps its name. A reply spoken only because of `!voice on` is skipped in quiet hours and under
+  `!mute` (`_may_speak`), since a voice message can't be sent quietly; `buzz_after_seconds` doesn't hold it back.
 
 A download starts as soon as the file arrives and gives up after 10 minutes. Claude gets it in the chat's
 turn, so a photo and the text you type after it reach Claude in that order. `!stop` and answers to a waiting
@@ -752,6 +764,7 @@ and `502` when the chat server didn't take the message.
 - `context.py`: context use and cost on the Done line, the warning near auto-compact, the compaction note, `!context`
 - `subchats.py`: each subagent's own view-only chat, and the paced queue that writes to them
 - `polls.py`: reading polls and votes, and Claude's vote from its reply
+- `titles.py`: a short title for a chat opened without a name
 - `voice.py`: speech to text for voice messages
 - `speech.py`: spoken replies
 - `control.py`: the local control port and the run lock

@@ -38,6 +38,7 @@ restart wrong-number.
 | `files_dir` | `files` in the config folder | where files you send are saved, in one folder per chat |
 | `max_file_mb` | `100` | largest file you can send in, or `wrong-number send` out |
 | `files_keep_days` | `30` | files wrong-number saved or made (names starting with a date and time) older than this are deleted, in the chat folders and `outgoing` only. Other files are never touched, and nothing is pruned if `files_dir` holds the settings. `0` turns it off |
+| `auto_title` | `model` | a chat opened without a name (`Chat 3`) is renamed once after its first reply. `model`: one tiny request to Claude's Haiku model per new chat (no tools, no saved session, 30 second limit) makes a 2-5 word title from the first message, with the first words of the message as the fallback. `first-words`: only the first words, nothing is sent. `off`: stays `Chat N`. A chat you name or rename yourself is never touched |
 | `voice_replies` | `true` | answer voice messages with a voice message as well as text |
 | `tts_voice` | `bf_alice` | voice for spoken replies. A [Kokoro voice](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/tree/main/voices) name like `bf_alice`, `bm_george` or `af_heart` sounds the most natural. A [Piper voice](https://huggingface.co/rhasspy/piper-voices) name like `en_GB-jenny_dioco-medium` is lighter on memory and quicker |
 | `announce_online` | `true` | say in the lobby when wrong-number starts, and when the computer wakes from sleep |

@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
-from . import context, places, polls, quotes, registry, render, screenshot, search
+from . import context, places, polls, quotes, registry, render, screenshot, search, titles
 from .activity import Activity, Subagent
 from .config import Chat, Config, State, chat_files_folder, private_dir, write_new
 from .mirror import project_folder
@@ -63,6 +63,7 @@ CHAT_HELP = """**Chat commands.**
 - `!diff` shows what changed in this chat's folder (a summary here, the full diff as a file).
 - `!retry` sends your last message to Claude again, after a crash, an error or a `!stop`.
 - `!get PATH` sends you a file from this computer: a path in this chat's folder or a full one. Secret files (keys, `.env`, wrong-number's settings) need `!get --force PATH`.
+- `!voice on` also speaks every reply here as a voice message (not only answers to voice messages), `!voice off` stops. `!voice` shows which.
 - `!mute` stops Claude's replies here buzzing your phone (questions still do). `!mute all` silences everything, `!unmute` undoes it.
 - `!fork NAME` opens a new chat that carries on a copy of this conversation; the two then go their own ways. `!new NAME` opens a fresh chat in this chat's folder.
 - `!buzz done` buzzes only when a turn ends (and for questions waiting for you). `!buzz all` buzzes for every reply, `!buzz default` follows the config. `!buzz` shows it.
@@ -79,7 +80,7 @@ is_exit = render.is_exit
 
 
 CHAT_COMMANDS = {"stop", "restart", "status", "close", "help", "agents", "agent", "model", "mode", "usage",
-                 "trust", "screen", "effort", "mcp", "context", "diff", "retry", "get", "fork", "new"}
+                 "trust", "screen", "effort", "mcp", "context", "diff", "retry", "get", "fork", "new", "voice"}
 CHAT_COMMANDS |= NOTIFY_COMMANDS
 LOBBY_COMMANDS = {"new", "resume", "recent", "usage", "list", "ls", "chats", "find", "screen", "clear", "close", "help"}
 LOBBY_COMMANDS |= LOBBY_NOTIFY_COMMANDS
@@ -257,7 +258,7 @@ def terminal_may(word: str, args: list[str]) -> bool:
         return False  # !agents close closes chats
     if word in TERMINAL_COMMANDS:
         return True
-    if word in ("model", "mode", "effort", "mcp") and not args:
+    if word in ("model", "mode", "effort", "mcp", "voice") and not args:
         return True
     if word == "trust" and args:
         from .trust import parse_minutes
@@ -423,6 +424,8 @@ class Live:
     turn_text: list[str] = field(default_factory=list)
     last_prompt: tuple[str, str] = ("", "")  # (event ID, text) of the question answered last
     voice_turn: bool = False  # the turn was started by a voice message
+    first_text: str = ""  # the first message of a chat still called by its automatic name (for its title)
+    title_started: bool = False
     waited: float = 0.0  # seconds this turn spent waiting for your answers (not counted as a long turn)
     btw: list[dict[str, str]] = field(default_factory=list)  # earlier side questions and answers (/btw)
     asking_side: int = 0  # side questions in flight: the chat isn't put to sleep under them
@@ -1132,7 +1135,7 @@ class Bridge(NotifyControls):
             return True
         name = self._unique_name(room_name or self._next_name(), room_id)
         self.state.chats[room_id] = Chat(room_id=room_id, name=name, cwd=self.cfg.cwd, invited=True,
-                                          last_used=time.time())
+                                          last_used=time.time(), name_auto=not room_name)
         self._save()
         return True
 
@@ -1222,6 +1225,8 @@ class Bridge(NotifyControls):
         if chat and name and not chat.closed:
             old = chat.name
             chat.name = self._unique_name(name, room_id)
+            if chat.name != old:
+                chat.name_auto = False  # named by hand: Claude's title never replaces it
             self._save()
             if chat.name != old:
                 await self.dress(room_id, chat.name, chat)
@@ -1892,6 +1897,8 @@ class Bridge(NotifyControls):
             live.chat.mode = mode
             self._save()
             await self.t.send(room, f"Permission mode is now `{mode}` for this chat.", notice=True)
+        elif cmd == "voice":
+            await self._voice_command(live, args)
         elif cmd == "effort":
             await self._effort_command(live, args)
         elif cmd == "mcp":
@@ -1916,6 +1923,42 @@ class Bridge(NotifyControls):
             trusted = self.trust.status(room)
             await self.t.send(room, CHAT_HELP + "\n\n" + self.notify_line(live.chat)
                               + (f"\n{trusted}" if trusted else ""), notice=True)
+
+    async def _voice_command(self, live: Live, args: list[str]) -> None:
+        """`!voice` shows, `!voice on` / `!voice off` sets whether every reply in this chat is also spoken."""
+        room, chat = live.chat.room_id, live.chat
+        word = args[0].casefold() if args else ""
+        if args and (word not in ("on", "off") or len(args) > 1):
+            await self.t.send(room, "Use `!voice on` or `!voice off`.", notice=True)
+            return
+        if not args:
+            if chat.voice and not self.cfg.voice_replies:
+                now = "On, but replies can't be spoken: `voice_replies = false` in `config.toml`."
+            elif chat.voice and self.speaker is None:
+                now = ("On, but replies can't be spoken: the voice extra isn't installed. Reinstall with it: "
+                       f"`{render.voice_install_command()}`")
+            elif chat.voice:
+                now = "Replies here are also spoken until `!voice off`."
+            else:
+                now = "Replies are spoken only after a voice message. `!voice on` speaks every reply."
+            await self.t.send(room, now, notice=True)
+            return
+        if word == "off":
+            chat.voice = False
+            self._save()
+            await self.t.send(room, "Replies are spoken only after a voice message again.", notice=True)
+            return
+        if not self.cfg.voice_replies:
+            await self.t.send(room, "Spoken replies are turned off on this computer (`voice_replies = false` in "
+                              "`config.toml`), so `!voice on` would do nothing.", notice=True)
+            return
+        if self.speaker is None:
+            await self.t.send(room, "Spoken replies aren't set up on this computer. Reinstall with the voice extra: "
+                              f"`{render.voice_install_command()}`", notice=True)
+            return
+        chat.voice = True
+        self._save()
+        await self.t.send(room, "Replies here are also spoken until `!voice off`.", notice=True)
 
     async def stop_agent(self, live: Live, agent: Subagent, room: str) -> None:
         """Stop one subagent or background task (`!agent N stop`, or `!stop` in its own chat), posting the outcome
@@ -2202,6 +2245,9 @@ class Bridge(NotifyControls):
             return
         # A spoken reply only when the latest message was a voice message.
         live.voice_turn = voice
+        if live.chat.name_auto and not live.first_text:
+            live.first_text = text if isinstance(text, str) else " ".join(
+                b.get("text", "") for b in text if isinstance(b, dict) and b.get("type") == "text")
         async with live.life_lock:
             if live.chat.closed or self.live.get(live.chat.room_id) is not live:
                 return
@@ -2473,7 +2519,7 @@ class Bridge(NotifyControls):
             cwd=live.chat.cwd,
             command=self.cfg.claude_command,
             session_id=live.chat.session_id,
-            name=live.chat.name,
+            name="" if live.chat.name_auto else live.chat.name,  # "Chat N" would be written as the session's title
             permission_mode=live.chat.mode or self.cfg.permission_mode,
             model=live.chat.model or self.cfg.model,
             effort=live.chat.effort,
@@ -2754,7 +2800,8 @@ class Bridge(NotifyControls):
             "session": live.session,
             "tools": live.activity.turn_tools,
             "turn_text": list(live.turn_text),
-            "voice": live.voice_turn,
+            "voice": live.voice_turn or live.chat.voice,
+            "voice_chosen": live.chat.voice and not live.voice_turn,  # spoken only because of !voice on
             "task": live.progress_task,
             "started": live.activity.turn_started,
             "waited": live.waited,
@@ -2779,8 +2826,46 @@ class Bridge(NotifyControls):
         session = end["session"]
         if session is not None and session.fetch_context and not session.context_refused:
             self._spawn(self._context_after_turn(live, session, done_line))
-        if end["voice"] and end["turn_text"] and self.speaker and self.cfg.voice_replies:
+        if end["voice"] and end["turn_text"] and self.speaker and self.cfg.voice_replies and self._may_speak(live, end):
             self._spawn(self._speak(live, "\n\n".join(end["turn_text"])))
+        if live.chat.name_auto and live.first_text and not live.title_started and not live.chat.closed:
+            live.title_started = True
+            self._spawn(self._take_title(live))
+
+    def _may_speak(self, live: Live, end: dict[str, Any]) -> bool:
+        """A voice message can't be sent quietly, so one spoken only because of `!voice on` follows the text reply's
+        buzz rules for quiet hours and !mute. buzz_after_seconds doesn't hold it back: `!voice on` is for walking, so
+        every reply is spoken. An answer to your own voice message is always spoken."""
+        return not end.get("voice_chosen") or self.buzzes(live.chat, "reply")
+
+    async def _take_title(self, live: Live) -> None:
+        """A chat still called by its automatic name gets a title made from its first message (titles.py), once the
+        first turn has finished. Renamed through the same steps as a rename by hand: cleaned, kept unique, then the
+        room renamed. A name you give it meanwhile always wins."""
+        chat = live.chat
+        try:
+            title = await titles.make_title(self.cfg, live.first_text)
+        except Exception:
+            log.exception("making a chat title failed")
+            title = ""
+        if not title or not chat.name_auto or chat.closed:  # checked again: it may have been renamed meanwhile
+            return
+        old = chat.name
+        new = self._unique_name(title, chat.room_id)
+        chat.name_auto = False  # once, whatever happens next
+        if new == old:
+            self._save()
+            return
+        chat.name = new
+        self._save()
+        rename = getattr(self.t, "rename_room", None)
+        try:
+            if rename is not None:
+                await rename(chat.room_id, new)
+        except Exception:
+            log.exception("renaming the chat to its title failed")
+        await self.dress(chat.room_id, new, chat)
+        await self.t.send(chat.room_id, f"Renamed this chat to **{render.plain(new, 100)}**.", notice=True, quiet=True)
 
     async def _session_died(self, live: Live) -> None:
         """The chat's Claude stopped by itself (a crash): tidy up after it. The report comes from its ended()."""

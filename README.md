@@ -60,7 +60,8 @@ Claude:             Fixed: the handler was attached twice. Tests pass. Want me t
 - **Side questions.** `/btw what was that file called?` asks Claude a quick question while it keeps working, as
   in Claude Code. The answer comes as a reply to your question and doesn't go into the conversation.
 - **Spoken replies.** Send a voice message and the answer comes back as a voice message too, made on your
-  computer, as well as in text.
+  computer, as well as in text. `!voice on` in a chat speaks every reply there, typed questions too, until
+  `!voice off`.
 - **Per-chat model, mode and effort.** `!model opus` or `!mode plan` changes one chat without a restart.
   `!effort low` or `!effort max` sets how hard Claude thinks in that chat. `!usage` shows how much of your Claude
   limits is used.
@@ -135,7 +136,7 @@ In the lobby:
 
 | Command | What it does |
 |---|---|
-| `new NAME` | opens a new chat; add `in FOLDER` to start in that folder. A bare folder name works (`new fix in site`): it is looked up in your `folders` shortcuts and in `~/Apps`, `~/Projects`, `~/src`, `~/code` and your default folder, and the lobby says which folder it picked |
+| `new NAME` | opens a new chat; add `in FOLDER` to start in that folder. A bare folder name works (`new fix in site`): it is looked up in your `folders` shortcuts and in `~/Apps`, `~/Projects`, `~/src`, `~/code` and your default folder, and the lobby says which folder it picked. Plain `new` opens `Chat N`, which gets a short title made from your first message after its first reply (never a name you gave or changed; see `auto_title`) |
 | `new NAME in FOLDER: MESSAGE` | opens the chat and starts Claude on the message at once. Without a folder, put the name in quotes (`new "form bug": MESSAGE`) or leave it out (`new: MESSAGE`); a colon in a plain name (`new Bug: login page`) stays part of the name |
 | `recent`, `resume N` | lists the last 10 Claude sessions on this computer (title, folder, age, open or running), opens number N |
 | `resume SESSION-ID [NAME]` | opens a chat on an existing session |
@@ -173,6 +174,7 @@ In a chat:
 | `!mcp`, `!mcp reconnect NAME` | shows each MCP server and whether it is connected, retries one |
 | `!usage` | shows how much of your Claude limits is used |
 | `!context` | shows how full Claude's context is and what fills it (`/compact` compacts it now) |
+| `!voice on`, `!voice off`, `!voice` | speaks every reply in this chat as a voice message, stops, or shows which |
 | `!mute`, `!mute all`, `!unmute` | replies stop buzzing (questions still do), nothing buzzes, back to normal |
 | `!fork NAME` | opens a new chat on a copy of this conversation; the two carry on separately |
 | `!new NAME` | opens a fresh chat in this chat's folder |
