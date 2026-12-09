@@ -45,6 +45,13 @@
   mention badge from the server's default rule for the mark, until the leave. Chats that are already stuck in Element X need one "Clear cache" (Settings, Advanced).
 - A mirror chat closed a day after its session stopped now leaves your chat list too. Before, the bot left it
   without the closed mark, so the auto-join helper never took you out and the dead chat stayed listed.
+- The auto-join helper no longer runs in a busy loop. On continuwuity, once you had left a closed chat, every
+  check for invites came back at once instead of waiting, so the helper asked several times a second, used a
+  quarter of a CPU core and kept the homeserver busy too. It now waits for news as it should, and pauses on its
+  own if a server ever answers at once with nothing new. Copy the new `joiner.py` to `/usr/local/lib/wrong-number`
+  and restart the helper (see the setup guide).
+- The auto-join helper only accepts an invite when every invite to you in it comes from the bot. Another server
+  could put a fake "the bot invited you" line in front of its own invite and get you joined to its room.
 
 ## 0.3.0 - 2026-11-28
 

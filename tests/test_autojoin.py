@@ -28,8 +28,26 @@ def test_only_the_bots_invites_to_you_are_accepted():
     assert invites_to_accept(sync, OWNER, BOT) == ["!a"]
 
 
+def test_a_forged_bot_invite_in_another_servers_invite_state_is_not_accepted():
+    # Another server's unsigned room summary comes first, then your server adds the real invite (sender: them)
+    forged = {"type": "m.room.member", "sender": BOT, "state_key": OWNER, "content": {"membership": "invite"}}
+    real = {"type": "m.room.member", "sender": "@x:evil.test", "state_key": OWNER, "content": {"membership": "invite"},
+            "event_id": "$real", "origin_server_ts": 1}
+    create = {"type": "m.room.create", "sender": "@x:evil.test", "state_key": "", "content": {}}
+    for events in ([create, forged, real], [create, real, forged]):
+        sync = {"rooms": {"invite": {"!evil:evil.test": {"invite_state": {"events": events}}}}}
+        assert invites_to_accept(sync, OWNER, BOT) == []
+    # The bot's own invite, with the bot's member event next to it, is still accepted
+    bot_member = {"type": "m.room.member", "sender": BOT, "state_key": BOT, "content": {"membership": "join"}}
+    own = {**forged, "event_id": "$i"}
+    sync = {"rooms": {"invite": {"!ok": {"invite_state": {"events": [create, bot_member, own]}}}}}
+    assert invites_to_accept(sync, OWNER, BOT) == ["!ok"]
+
+
 def test_odd_sync_responses_accept_nothing():
-    for sync in ({}, {"rooms": None}, {"rooms": {"invite": []}}, {"rooms": {"invite": {"!a": None}}}, []):
+    for sync in ({}, {"rooms": None}, {"rooms": {"invite": []}}, {"rooms": {"invite": {"!a": None}}}, [],
+                 {"rooms": {"invite": {"!a": []}}}, {"rooms": {"invite": {"!a": {"invite_state": {"events": None}}}}},
+                 {"rooms": {"invite": {"!a": {"invite_state": {"events": [None, "x"]}}}}}):
         assert invites_to_accept(sync, OWNER, BOT) == []
 
 
@@ -169,7 +187,8 @@ def test_the_sync_filter_brings_only_membership_changes():
     from wrong_number.joiner import SYNC_FILTER
 
     room = SYNC_FILTER["room"]
-    assert room["include_leave"] and room["timeline"]["types"] == ["m.room.member"]
+    # include_leave makes continuwuity send every room you ever left on every sync, so the long-poll never waited
+    assert not room.get("include_leave") and room["timeline"]["types"] == ["m.room.member"]
     assert 0 < room["timeline"]["limit"] <= 10
     assert room["state"]["types"] == [] and room["ephemeral"]["types"] == []
     assert SYNC_FILTER["presence"]["types"] == [] and SYNC_FILTER["account_data"]["types"] == []
@@ -248,3 +267,49 @@ def test_the_helper_joins_invites_and_leaves_closed_chats(tmp_path, monkeypatch)
     assert not any("yours" in p for _, p in posts)  # you made it: you stay
     assert not any("forget" in p for _, p in posts)
     assert all(b == {} for m, _, b in calls if m == "POST")  # nothing is ever sent but empty bodies
+
+
+def helper_config(tmp_path):
+    import json
+
+    cfg = tmp_path / "joiner.json"
+    cfg.write_text(json.dumps({"homeserver": "http://127.0.0.1:1", "access_token": "t", "owner": OWNER, "bot": BOT}))
+    return str(cfg)
+
+
+def test_the_helper_never_spins_when_the_server_answers_at_once(tmp_path, monkeypatch):
+    from wrong_number import joiner
+
+    # The first sync moves on; the next ones come back at once with the same token, as continuwuity did
+    syncs = [{"next_batch": "s1"}, {"next_batch": "s1", "rooms": {"leave": {"!old": {}}}}, {"next_batch": "s1"},
+             {"next_batch": "s2"}]
+    sleeps = []
+
+    def call(server, token, method, path, body=None, timeout=60):
+        if not syncs:
+            raise joiner.SignedOut()
+        return syncs.pop(0)
+
+    monkeypatch.setattr(joiner, "_call", call)
+    monkeypatch.setattr(joiner.time, "sleep", sleeps.append)
+    assert joiner.run(helper_config(tmp_path)) == joiner.EXIT_SIGNED_OUT
+    assert sleeps == [joiner.NO_PROGRESS_WAIT] * 2 and joiner.NO_PROGRESS_WAIT >= 1
+
+
+def test_a_withdrawn_invite_is_not_joined(tmp_path, monkeypatch):
+    from wrong_number import joiner
+
+    syncs = [{"next_batch": "s1", "rooms": {"invite": invite("!gone", BOT), "leave": {"!gone": {}}}}]
+    posts = []
+
+    def call(server, token, method, path, body=None, timeout=60):
+        if method == "POST":
+            posts.append(path)
+            return {}
+        if not syncs:
+            raise joiner.SignedOut()
+        return syncs.pop(0)
+
+    monkeypatch.setattr(joiner, "_call", call)
+    assert joiner.run(helper_config(tmp_path)) == joiner.EXIT_SIGNED_OUT
+    assert posts == []

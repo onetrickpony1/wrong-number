@@ -212,7 +212,8 @@ Claude's questions. So it is kept away from your user account, and from every Cl
   and it never sends a message.
 
 The copy in `/usr/local/lib/wrong-number` doesn't update with wrong-number: after an update, `wrong-number
-auto-join status` says when it differs, and running the `setup` steps again replaces it.
+auto-join status` says when it differs, and running the `setup` steps again replaces it. To keep the helper's
+sign-in, run only the first three steps (copy and check), then `sudo systemctl restart wrong-number-joiner.service`.
 
 **This only helps if Claude can't become root.** If your account can use `sudo` without a password (a
 `NOPASSWD` rule), any Claude session can read the key through root, and you're better off without auto-join.

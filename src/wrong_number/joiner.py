@@ -20,7 +20,8 @@ import urllib.parse
 import urllib.request
 
 # Only invites, and the last few membership changes (to see the bot leaving a closed chat), come back from the server:
-# no messages, presence or account data
+# no messages, presence or account data. No include_leave: with it, continuwuity sends every room you ever left on
+# every sync, so the long-poll never waits and the helper spins. A withdrawn invite still comes in rooms.leave.
 SYNC_FILTER = {
     "presence": {"types": []},
     "account_data": {"types": []},
@@ -29,29 +30,36 @@ SYNC_FILTER = {
         "state": {"types": []},
         "ephemeral": {"types": []},
         "account_data": {"types": []},
-        "include_leave": True,
     },
 }
 CLOSED_REASON = "wrong-number: chat closed"  # the bot leaves a chat you closed with this reason
 LEAVE_DELAY = 3.0  # seconds, so the "Chat closed" note shows before the chat goes
 EXIT_SIGNED_OUT = 3  # the service file tells systemd not to restart on this one
+NO_PROGRESS_WAIT = 5.0  # seconds to wait when a sync comes back at once without moving on, so nothing can spin
 
 
 def invites_to_accept(sync: dict, owner: str, bot: str) -> list[str]:
-    """Rooms in a /sync response that the bot invited the owner to."""
+    """Rooms in a /sync response that the bot invited the owner to.
+
+    invite_state is not signed: for an invite from another server, your server copies that server's room
+    summary into it and then adds the real invite event. So a room is accepted only when every m.room.member
+    event about you in it is an invite sent by the bot. A forged "the bot invited you" event can't hide the
+    real invite next to it, whose sender is whoever really invited you."""
     rooms = sync.get("rooms") if isinstance(sync, dict) else None
     invites = rooms.get("invite") if isinstance(rooms, dict) else None
     if not isinstance(invites, dict):
         return []
     found = []
     for room_id, room in invites.items():
-        events = ((room or {}).get("invite_state") or {}).get("events") or []
-        for event in events:
-            if (isinstance(event, dict) and event.get("type") == "m.room.member"
-                    and event.get("state_key") == owner and event.get("sender") == bot
-                    and (event.get("content") or {}).get("membership") == "invite"):
-                found.append(room_id)
-                break
+        state = room.get("invite_state") if isinstance(room, dict) else None
+        events = state.get("events") if isinstance(state, dict) else None
+        if not isinstance(events, list):
+            continue
+        mine = [e for e in events if isinstance(e, dict) and e.get("type") == "m.room.member"
+                and e.get("state_key") == owner]
+        if mine and all(e.get("sender") == bot and isinstance(e.get("content"), dict)
+                        and e["content"].get("membership") == "invite" for e in mine):
+            found.append(room_id)
     return found
 
 
@@ -127,6 +135,7 @@ def run(config_path: str) -> int:
     while True:
         try:
             query = f"?timeout=30000&filter={flt}" + (f"&since={urllib.parse.quote(since)}" if since else "")
+            started = time.monotonic()
             sync = _call(server, token, "GET", "/_matrix/client/v3/sync" + query, timeout=60)
             pending.update(invites_to_accept(sync, owner, bot))
             left = ((sync.get("rooms") or {}).get("leave") or {}) if isinstance(sync, dict) else {}
@@ -160,6 +169,8 @@ def run(config_path: str) -> int:
                     print(f"auto-join: joining {room_id} failed: {exc}", flush=True)
                 except Exception as exc:
                     print(f"auto-join: joining {room_id} failed: {exc}; trying again", flush=True)
+            if since and sync.get("next_batch") in (None, since) and time.monotonic() - started < 1.0:
+                time.sleep(NO_PROGRESS_WAIT)  # the server answered at once with nothing new: don't ask again at once
             since = sync.get("next_batch") or since
             backoff = 1.0
         except SignedOut:
