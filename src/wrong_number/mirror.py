@@ -144,6 +144,8 @@ class Mirrors:
         self._steps: dict[str, list[str]] = {}
         self._titled: set[str] = set()  # sessions whose name was checked since the start
         self._seen: set[str] = set()
+        self._listed: set[str] = set()  # what the last poll saw running, and when
+        self._listed_at = 0.0
 
     @property
     def state(self):
@@ -152,13 +154,13 @@ class Mirrors:
     def by_room(self, room_id: str) -> Mirror | None:
         return next((m for m in self.state.mirrors.values() if m.room_id == room_id and not m.taken), None)
 
-    async def list_sessions(self) -> list[dict[str, Any]] | None:
+    async def list_sessions(self, timeout: float = 30) -> list[dict[str, Any]] | None:
         try:
             proc = await asyncio.create_subprocess_exec(
                 *self.command, "agents", "--json",
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
             )
-            out, _ = await asyncio.wait_for(proc.communicate(), 30)
+            out, _ = await asyncio.wait_for(proc.communicate(), timeout)
             data = json.loads(out or b"[]")
         except (OSError, ValueError, asyncio.TimeoutError):
             log.debug("claude agents --json failed", exc_info=True)
@@ -166,7 +168,9 @@ class Mirrors:
         return [s for s in data if isinstance(s, dict) and s.get("sessionId")] if isinstance(data, list) else None
 
     def _ours(self) -> tuple[set[str], set[int]]:
-        ids = {c.session_id for c in self.state.chats.values() if c.session_id}
+        # A chat that will fork has no process on its ID: the copy gets its own one when it starts, so the
+        # original stays followed meanwhile (and after the chat closes unused).
+        ids = {c.session_id for c in self.state.chats.values() if c.session_id and not c.fork}
         pids = set()
         for live in self.bridge.live.values():
             s = live.session
@@ -182,6 +186,7 @@ class Mirrors:
             return
         ours, our_pids = self._ours()
         listed = {s["sessionId"] for s in sessions}  # everything Claude lists, ours or not
+        self._listed, self._listed_at = listed, time.monotonic()
         running = {}
         now = time.time()
         changed = False
@@ -461,12 +466,13 @@ class Mirrors:
         return True
 
     async def is_running(self, sid: str) -> bool:
-        """Is this session running on the computer right now (as far as `claude agents` or a mirror says)?"""
-        sessions = await self.list_sessions()
-        if sessions is not None:
-            return any(s["sessionId"] == sid for s in sessions)
-        m = self.state.mirrors.get(sid)
-        return m is not None and not m.ended_at
+        """Might this session be running on the computer? True when unsure: a copy of a stopped session is harmless."""
+        if time.monotonic() - self._listed_at < 30:
+            return sid in self._listed
+        sessions = await self.list_sessions(timeout=3)
+        if sessions is None:
+            return True
+        return any(x["sessionId"] == sid for x in sessions)
 
     async def take(self, mirror: Mirror) -> None:
         import os

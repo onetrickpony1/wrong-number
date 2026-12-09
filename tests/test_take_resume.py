@@ -1,5 +1,6 @@
 """!take and lobby `resume` of a session that still runs on the computer, and lobby chat names."""
 import asyncio
+import json
 import re
 import uuid
 
@@ -26,6 +27,8 @@ def _live_mirror(b, tmp_path, sid):
         return sessions
 
     m.list_sessions = listing
+    m.sessions_list = sessions
+    m.transcript = folder / f"{sid}.jsonl"
     return m, x
 
 
@@ -88,4 +91,58 @@ def test_lobby_names_are_cleaned(make_bridge):
         await b.on_message(s.lobby, OWNER, "new bad\x07name")
         names = sorted(c.name for c in s.chats.values())
         assert names == ["a" * 100, "bad name"]
+    run(go())
+
+
+def _say(m, text):
+    with m.transcript.open("a") as f:
+        f.write(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}) + "\n")
+
+
+def test_mirror_keeps_following_while_a_resumed_copy_is_pending(make_bridge, tmp_path):
+    async def go():
+        b, t, s = make_bridge()
+        sid = str(uuid.uuid4())
+        m, x = _live_mirror(b, tmp_path, sid)
+        await m.poll()
+        await m.poll()
+        mroom = s.mirrors[sid].room_id
+        await b.on_message(s.lobby, OWNER, f"resume {sid} one in {x}")
+        _say(m, "HELLO FROM TERMINAL")
+        await m.poll()
+        await m.poll()
+        assert any("HELLO FROM TERMINAL" in line for line in t.texts(mroom))
+    run(go())
+
+
+def test_closed_unstarted_copy_does_not_freeze_the_mirror(make_bridge, tmp_path):
+    async def go():
+        b, t, s = make_bridge()
+        sid = str(uuid.uuid4())
+        m, x = _live_mirror(b, tmp_path, sid)
+        await m.poll()
+        await m.poll()
+        mroom = s.mirrors[sid].room_id
+        await b.on_message(s.lobby, OWNER, f"resume {sid} one in {x}")
+        room = next(r for r, c in s.chats.items() if c.session_id == sid)
+        await b.on_message(room, OWNER, "!close")
+        _say(m, "AFTER CLOSE")
+        for _ in range(3):
+            await m.poll()
+        assert any("AFTER CLOSE" in line for line in t.texts(mroom))
+    run(go())
+
+
+def test_resume_forks_when_claude_agents_fails(make_bridge, tmp_path):
+    async def go():
+        b, t, s = make_bridge()
+        sid = str(uuid.uuid4())
+        m, x = _live_mirror(b, tmp_path, sid)
+
+        async def fail(timeout=30):
+            return None
+
+        m.list_sessions = fail  # no poll yet, so nothing cached: unsure means copy
+        await b.on_message(s.lobby, OWNER, f"resume {sid} one in {x}")
+        assert [c.fork for c in s.chats.values() if c.session_id == sid] == [True]
     run(go())

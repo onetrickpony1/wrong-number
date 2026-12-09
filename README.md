@@ -60,7 +60,8 @@ Claude:             Fixed: the handler was attached twice. Tests pass. Want me t
 - **Messages at set points.** `wrong-number notify "PR #12 is ready"` posts into a chat from any script, cron job or
   Claude itself. `--wake` also hands the message to Claude, so it can act on it.
 - **Carry on anywhere.** Sessions are saved as usual: `claude --resume` opens a chat's session in a terminal, and
-  `resume SESSION-ID` in the lobby opens a terminal session as a chat.
+  `resume SESSION-ID` in the lobby opens a terminal session as a chat (a copy, if it still runs on the
+  computer; a session that already has an open chat is refused).
 - **Terminal and phone together.** `wrong-number open` starts a chat you can type into from the terminal and from
   your phone at once. Questions are answered from your phone: any Claude session on the computer could type into
   the terminal side, so lines from there go to Claude as messages but never answer a question or change a setting.
