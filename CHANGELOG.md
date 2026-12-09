@@ -70,7 +70,8 @@
   the old lobby after `clear`, not rooms you made yourself. A message sent in a closed chat before then gets a
   note saying it is closed and how to resume it. Element Web shows such a chat with a "replaced" banner, and a
   mention badge from the server's default rule for the mark, until the leave. Chats that are already stuck in
-  Element X need one "Clear cache" (Settings, Advanced).
+  Element X need one "Clear cache" (Settings, Advanced). A leave the server keeps refusing is tried less and less
+  often and given up on after about six hours, instead of a log entry with the full error every minute.
 - Claude in one chat can no longer read other chats' saved files, voice recordings or your screenshots without
   asking. Each chat's Claude may only read its own chat's folder freely, as before for the files you sent there.
   New chats get a folder named after the chat plus a short code, kept when the chat is renamed, so no two chats

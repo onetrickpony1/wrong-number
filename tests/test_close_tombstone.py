@@ -257,3 +257,32 @@ def test_matrix_transport_marks_only_rooms_the_bot_made(cfg, tmp_path):
                                {"body": "This chat is closed.", "replacement_room": LOBBY})]
 
     run(go())
+
+
+def test_a_leave_that_keeps_failing_backs_off_and_is_given_up(make_bridge, caplog):
+    import logging
+
+    from wrong_number.core import LEAVE_RETRY_WAITS
+
+    async def go():
+        b, t, s = delayed(make_bridge)
+        s.leave_due["!x:test"] = 1.0
+        tries = []
+
+        async def broken(room_id, reason=""):
+            tries.append(room_id)
+            raise RuntimeError("server down")
+
+        t.leave = broken
+        now = 1000.0
+        with caplog.at_level(logging.WARNING, logger="wrong_number"):
+            for _ in range(24 * 60):  # a day of minute checks
+                await b.leave_closed(now=now)
+                now += 60
+        assert len(tries) == len(LEAVE_RETRY_WAITS) + 1  # not every minute
+        assert "!x:test" not in s.leave_due and "!x:test" not in State(s.path).leave_due
+        traces = [r for r in caplog.records if r.exc_info]
+        assert len(traces) == 1  # the traceback once, then one line per try
+        assert sum("giving up on leaving !x:test" in r.getMessage() for r in caplog.records) == 1
+
+    run(go())

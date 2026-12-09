@@ -376,6 +376,9 @@ class _Tee:
 
 
 ANSWER_GAP = 1.5  # seconds a question is up before a typed answer counts
+# Waits before trying a failed delayed leave again: the next three minute checks, then longer. After the last
+# one the room is given up on (the auto-join helper or you can still leave it).
+LEAVE_RETRY_WAITS = (0, 0, 0, 300, 900, 3600, 3600, 3600, 3600, 3600, 3600)
 
 SessionFactory = Callable[..., ClaudeSession]
 
@@ -411,6 +414,7 @@ class Bridge(NotifyControls):
         self._touched: dict[tuple[str, str], None] = {}
         self.subchats = SubagentChats(self)  # each subagent's own view-only chat
         self._unreadable_said: dict[tuple[str, str], float] = {}
+        self._leave_fails: dict[str, tuple[int, float]] = {}  # closed room -> (failed leaves, next try)
 
     # entry points called by the transport
 
@@ -2563,13 +2567,28 @@ class Bridge(NotifyControls):
 
     async def leave_closed(self, now: float | None = None) -> None:
         """The minute check: leave the closed rooms whose close_leave_delay_hours is up (all of them when it
-        is 0 now). A leave that fails is tried again next minute."""
+        is 0 now). A leave that fails is tried again at the next checks, then less often (LEAVE_RETRY_WAITS), and
+        given up on after the last try."""
         now = time.time() if now is None else now
         hours = self.cfg.close_leave_delay_hours
         for room, due in list(self.state.leave_due.items()):
-            if (due <= now or not hours or hours <= 0) and await self._archive_now(room):
-                self.state.leave_due.pop(room, None)
-                self._save()
+            if due > now and hours and hours > 0:
+                continue
+            fails, retry = self._leave_fails.get(room, (0, 0.0))
+            if retry > now:
+                continue
+            if await self._archive_now(room, trace=not fails):
+                self._leave_fails.pop(room, None)
+            elif fails < len(LEAVE_RETRY_WAITS):
+                self._leave_fails[room] = (fails + 1, now + LEAVE_RETRY_WAITS[fails])
+                if fails:
+                    log.warning("leaving %s failed again (%d times)", room, fails + 1)
+                continue
+            else:
+                log.warning("giving up on leaving %s after %d tries", room, fails + 1)
+                self._leave_fails.pop(room, None)
+            self.state.leave_due.pop(room, None)
+            self._save()
 
     async def _leave_closed_now(self, room_id: str) -> bool:
         """A closed room still waiting for its leave: leave it now (you left it, someone else joined)."""
@@ -2587,13 +2606,15 @@ class Bridge(NotifyControls):
                  if chat is not None and chat.session_id else "Write in the lobby instead.")
         await self.t.send(room_id, f"This chat is closed. {again}", notice=True, quiet=True)
 
-    async def _archive_now(self, room_id: str) -> bool:
+    async def _archive_now(self, room_id: str, trace: bool = True) -> bool:
+        """trace=False: a leave that failed before, logged in one line by the caller."""
         reason = CLOSED_REASON if self.cfg.archive_closed else ""
         try:
             await self.t.leave(room_id, reason=reason)
             return True
         except Exception:
-            log.exception("leaving %s failed", room_id)
+            if trace:
+                log.exception("leaving %s failed", room_id)
             return False
 
     def _closing_note(self, yours: bool = False) -> str:
