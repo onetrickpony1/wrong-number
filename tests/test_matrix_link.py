@@ -94,7 +94,6 @@ async def _run_syncs(tr, responses):
                 raise item
             await c.receive_response(item)
             await c.run_response_callbacks([item])
-        tr._stopping = True
 
     tr.sync_calls = []
     c.sync_forever = sync_forever
@@ -246,6 +245,85 @@ def test_the_sync_asks_for_a_longer_timeline(cfg, tmp_path):
     run(go())
 
 
+def test_a_catch_up_stops_when_the_bridge_stops(cfg, tmp_path):
+    async def go():
+        tr = _transport(cfg, tmp_path)
+
+        async def on_text(room, ev):
+            await tr.bridge.on_message(room.room_id, OWNER, ev.body)
+
+        tr._handlers = [(on_text, nio.RoomMessageText, False)]
+        asked = []
+
+        async def room_messages(room_id, start=None, limit=10, **kw):
+            asked.append(start)
+            tr._stopping = True  # shutting down while the first page is fetched
+            return nio.RoomMessagesResponse.from_dict(
+                {"chunk": [_msg(3, 3000), _msg(2, 2000)], "start": start, "end": "p2"}, room_id)
+
+        tr.client.room_messages = room_messages
+        await tr._catch_up(ROOM, "p1", ["$m1", 1000], None)
+        await asyncio.sleep(0)
+        assert asked == ["p1"]  # no second page
+        assert [c for c in tr.bridge.calls if c[0] == "msg"] == [] and not tr.sent  # nothing handed out
+        # stop_events doesn't wait for a catch-up still fetching
+        tr._stopping = False
+        hang = asyncio.Event()
+
+        async def slow(room_id, start=None, limit=10, **kw):
+            await hang.wait()
+
+        tr.client.room_messages = slow
+        task = asyncio.create_task(tr._catch_up(ROOM, "p1", ["$m1", 1000], None))
+        tr._gates[ROOM] = task
+        tr._tasks.add(task)
+        await asyncio.sleep(0)
+        started = time.monotonic()
+        await tr.stop_events()
+        assert time.monotonic() - started < 1 and task.cancelled()
+        await tr.client.close()
+    run(go())
+
+
+def test_live_events_are_not_held_behind_a_slow_skipped_one(cfg, tmp_path):
+    async def go():
+        tr = _transport(cfg, tmp_path)
+        tr.state._extra["last_seen"] = {ROOM: ["$m1", 1000]}
+        slow = asyncio.Event()
+        order = []
+        on_message = tr.bridge.on_message
+
+        async def handle(room, sender, text, reply_to="", event_id=""):
+            order.append(text)
+            if text == "msg 2":
+                await slow.wait()  # a skipped file still downloading, say
+            await on_message(room, sender, text)
+
+        tr.bridge.on_message = handle
+        _pages(tr, [([_msg(2, 2000), _msg(1, 1000)], "p2")])
+        runner = asyncio.create_task(_run_syncs(tr, [_sync("s1", [_msg(3, 3000, body="!stop")], limited=True)]))
+        for _ in range(50):
+            await asyncio.sleep(0)
+        assert order == ["msg 2", "!stop"]  # in order, and the live one isn't waiting for the slow one
+        assert ("msg", ROOM, "!stop") in tr.bridge.calls
+        slow.set()
+        await runner
+        await tr.client.close()
+    run(go())
+
+
+def test_view_only_chats_get_no_resend_notice(cfg, tmp_path):
+    from wrong_number.config import Mirror
+
+    async def go():
+        tr = _transport(cfg, tmp_path)
+        tr.state.mirrors["sid"] = Mirror(session_id="sid", room_id=ROOM, name="m", cwd="/")
+        await _run_syncs(tr, [_sync("s1", [_msg(9, 9000)], limited=True)])
+        assert not tr.sent
+        await tr.client.close()
+    run(go())
+
+
 # 3. the bridge's own events
 
 
@@ -301,6 +379,67 @@ def test_a_reused_transaction_id_on_another_endpoint_is_not_the_bridges(cfg, tmp
     run(go())
 
 
+# invites (#45)
+
+
+def _invite_sync(events):
+    return nio.SyncResponse.from_dict({"next_batch": "s1", "rooms": {"invite": {"!i:test": {
+        "invite_state": {"events": events}}}}})
+
+
+def _member(sender, who=BOT, membership="invite"):
+    return {"type": "m.room.member", "sender": sender, "state_key": who, "content": {"membership": membership}}
+
+
+def test_an_invite_whose_invite_state_hides_another_inviter_is_refused(cfg, tmp_path):
+    async def go():
+        tr = _transport(cfg, tmp_path)
+        joined, left, asked = [], [], []
+
+        async def join(room_id):
+            joined.append(room_id)
+
+        async def room_leave(room_id, reason=""):
+            left.append(room_id)
+
+        async def on_invite(room_id, sender, name, register=True):
+            asked.append(sender)
+            return sender == OWNER
+
+        tr.join, tr.room_leave, tr.bridge.on_invite = join, room_leave, on_invite
+        # a federated server's forged "the owner invited you" next to the real invite from that server
+        await _run_syncs(tr, [_invite_sync([_member(OWNER), _member("@evil:other.test")])])
+        assert joined == [] and left == ["!i:test"] and asked == []
+        # no member event about the bot at all, or the owner's but not an invite
+        for events in ([_member(OWNER, who=OWNER, membership="join")], [_member(OWNER, membership="join")]):
+            tr._invites.clear()
+            tr._on_sync_arrived(_invite_sync(events))
+            assert tr._invites["!i:test"] == "forged"
+        tr._on_sync_arrived(_invite_sync([_member(OWNER), _member(OWNER, who=OWNER, membership="join")]))
+        assert tr._invites["!i:test"] == "ok"
+        await tr.client.close()
+    run(go())
+
+
+def test_a_real_owner_invite_still_goes_ahead(cfg, tmp_path):
+    async def go():
+        tr = _transport(cfg, tmp_path)
+        asked = []
+
+        async def on_invite(room_id, sender, name, register=True):
+            asked.append((sender, register))
+            return False  # stop here: only the check before it matters
+
+        async def room_leave(room_id, reason=""):
+            pass
+
+        tr.bridge.on_invite, tr.room_leave = on_invite, room_leave
+        await _run_syncs(tr, [_invite_sync([_member(OWNER)])])
+        assert asked == [(OWNER, False)]
+        await tr.client.close()
+    run(go())
+
+
 # 4. the account check
 
 
@@ -327,8 +466,36 @@ def test_a_failed_account_check_is_tried_again(make_bridge, tmp_path):
         await w.start()
         creds.write_text("22")  # signed in to another account, but the check fails this time
         assert not await w.check()
+        assert not await w.check() and len(statuses) == 1  # not retried at once: it waits 10 s first
+        assert 9 < w._retry_at - time.monotonic() <= 10
+        w._retry_at = 0
         assert await w.check() and seen == ["b@x"]  # the next check still sees the change
-        assert not statuses
+        assert not statuses and w._retry_wait == 0
+        await b.shutdown()
+    run(go())
+
+
+def test_an_account_check_that_keeps_failing_backs_off(make_bridge, tmp_path):
+    from wrong_number.accounts import AccountWatcher
+
+    async def go():
+        b, t, s = make_bridge()
+        creds = tmp_path / ".credentials.json"
+        creds.write_text("1")
+        w = AccountWatcher(b, ["claude"], credentials=creds)
+
+        async def failing():
+            return None
+
+        w.read_status = failing
+        await w.start()
+        creds.write_text("22")
+        waits = []
+        for _ in range(7):
+            w._retry_at = 0
+            await w.check()
+            waits.append(w._retry_wait)
+        assert waits == [10, 20, 40, 80, 160, 300, 300]
         await b.shutdown()
     run(go())
 

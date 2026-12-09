@@ -59,13 +59,17 @@
   running meanwhile. After an outage of more than a minute the lobby says it is back in touch.
 - Messages sent while wrong-number was offline are no longer lost when there were many. A chat with more than the
   sync brings (now 100) has the rest fetched and handled in order, up to 500; if there were even more, the chat
-  says that some earlier messages were not seen. The first sync after a restart is now checked for skipped events
-  too, so a waiting question changed in that window is answered no.
+  says that some earlier messages were not seen (mirror and subagent chats aren't told, as they don't read what
+  you send). This now also works for the first sync after a restart, which was never checked before. `!stop` and
+  answers to questions still go through at once while skipped files download.
 - Someone using the bot's token can no longer hide an edit or deletion of a waiting question by reusing one of
   the bridge's transaction IDs: the bridge matches its own events by room and event type too, and never counts a
   deletion as its own.
-- A failed or slow `claude auth status` no longer hides a switch of the Claude account: the check is tried again,
-  and a check that hangs is stopped after 30 seconds instead of being left running.
+- A failed or slow `claude auth status` no longer hides a switch of the Claude account: the check is tried again
+  (after 10 seconds, then less often up to every 5 minutes while it keeps failing), and a check that hangs is
+  stopped after 30 seconds instead of being left running. Mirror chats no longer wait for it.
+- The bot no longer joins a room from another server that forged your invite: like the auto-join helper, it only
+  takes an invite when every note about the bot in the invite's details is an invite sent by you.
 - A mirror chat closed a day after its session stopped now leaves your chat list too. Before, the bot left it
   without the closed mark, so the auto-join helper never took you out and the dead chat stayed listed.
 - The auto-join helper no longer runs in a busy loop. On continuwuity, once you had left a closed chat, every

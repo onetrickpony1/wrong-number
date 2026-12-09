@@ -202,15 +202,21 @@ async def _run(cfg: Config) -> None:
             except Exception:
                 logging.exception("idle check failed")
 
-    async def watcher() -> None:
-        """Every few seconds: a Claude account switch, and sessions to show in mirror chats."""
-        if accounts:
-            await accounts.start()
+    async def account_watcher() -> None:
+        """Every few seconds: a Claude account switch. Its own loop, as `claude auth status` can be slow."""
+        await accounts.start()
         while True:
             try:
-                if accounts:
-                    await accounts.check()
-                    await bridge.apply_account_switch()  # chats still waiting to move over
+                await accounts.check()
+                await bridge.apply_account_switch()  # chats still waiting to move over
+            except Exception:
+                logging.exception("account watch failed")
+            await asyncio.sleep(10)
+
+    async def watcher() -> None:
+        """Every few seconds: sessions to show in mirror chats."""
+        while True:
+            try:
                 if bridge.mirrors is not None:
                     await bridge.mirrors.poll()
             except Exception:
@@ -219,6 +225,8 @@ async def _run(cfg: Config) -> None:
 
     tasks = [asyncio.create_task(transport.run(bridge)), asyncio.create_task(reaper()),
              asyncio.create_task(watcher())]
+    if accounts:
+        tasks.append(asyncio.create_task(account_watcher()))
     waiter = asyncio.create_task(stop.wait())
     logging.info("wrong-number %s running as %s for %s", __version__, cfg.user_id, cfg.owner)
     try:

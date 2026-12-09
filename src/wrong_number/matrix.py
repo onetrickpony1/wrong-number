@@ -107,6 +107,7 @@ class MatrixTransport:
         self._gates: dict[str, asyncio.Task] = {}  # room -> its catch-up after a cut-short sync
         self._handled: OrderedDict[str, None] = OrderedDict()  # event IDs already handed to handlers
         self._stopping = False
+        self._invites: dict[str, str] = {}  # invited room -> "ok", "forged" or "refused", from its invite_state
         self._down_since = 0.0  # when the server stopped answering (monotonic), 0 while it answers
 
     # Transport protocol
@@ -408,6 +409,8 @@ class MatrixTransport:
         """Stop handling events, and wait for the handlers that are running."""
         self._stopping = True
         self.client.stop_sync_forever()
+        for gate in list(self._gates.values()):
+            gate.cancel()  # a catch-up fetches more: not worth waiting for when stopping
         tasks = list(self._tasks)
         if tasks:
             # Let messages already received be handled (briefly), so none are lost
@@ -425,7 +428,22 @@ class MatrixTransport:
         """Run each event's handler as its own task, so one failure or slow step
         never stops the sync loop. The bridge keeps each room's messages in order."""
 
-        async def safe(room, event, gate):
+        def callback(room, event):
+            # Decided here, before the sync's own callback marks it done.
+            if self._skip_backlog and not self._synced and not backlog:
+                return
+            self._note_handled(getattr(event, "event_id", "") or "")
+            gate = self._gates.get(room.room_id)
+            self._handle(handler, room, event, gate if gate is not None and not gate.done() else None)
+
+        return callback
+
+    def _handle(self, handler, room, event, gate=None) -> None:
+        """Start a handler on an event as its own task. Tasks start in the order they are made, and each
+        handler hands its event to the bridge before it waits for anything, so a room's events keep their
+        order. gate: a room's catch-up, which its later events wait for (it only fetches and starts tasks)."""
+
+        async def safe():
             try:
                 if gate is not None:
                     await asyncio.wait([gate])  # the room's skipped events go first
@@ -433,17 +451,9 @@ class MatrixTransport:
             except Exception:
                 log.exception("handling %s in %s failed", type(event).__name__, room.room_id)
 
-        def callback(room, event):
-            # Decided here, before the sync's own callback marks it done.
-            if self._skip_backlog and not self._synced and not backlog:
-                return
-            self._note_handled(getattr(event, "event_id", "") or "")
-            gate = self._gates.get(room.room_id)
-            task = asyncio.create_task(safe(room, event, gate if gate is not None and not gate.done() else None))
-            self._tasks.add(task)
-            task.add_done_callback(self._tasks.discard)
-
-        return callback
+        task = asyncio.create_task(safe())
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
 
     def _note_handled(self, event_id: str) -> bool:
         """Remember an event as handed to the handlers. False when it already was."""
@@ -479,6 +489,11 @@ class MatrixTransport:
         handled before the sync's own. The very first sync of a new setup brings old messages, which are
         ignored anyway, so it is not checked."""
         rooms = resp.rooms
+        for room_id, info in rooms.invite.items():
+            trusted = self._invite_trusted(getattr(info, "invite_state", None) or [])
+            self._invites[room_id] = "ok" if trusted else "forged"
+        while len(self._invites) > 1000:
+            del self._invites[next(iter(self._invites))]
         seen = self._last_seen()
         first_ever = self._skip_backlog and not self._synced
         for room_id, room in rooms.join.items():
@@ -511,6 +526,25 @@ class MatrixTransport:
         while len(seen) > LAST_SEEN_KEEP:
             del seen[next(k for k in seen if k != "")]
 
+    def _invite_trusted(self, invite_state: list) -> bool:
+        """invite_state isn't signed: for an invite from another server, your server copies that server's room
+        summary into it and adds the real invite event. So an invite counts only when every m.room.member event
+        about the bot in it is an invite sent by the owner: a forged "the owner invited you" event can't hide the
+        real invite next to it (the auto-join helper's rule, the other way round)."""
+        about_bot = []
+        for event in invite_state:
+            source = getattr(event, "source", None) or {}
+            if source.get("type") != "m.room.member":
+                continue
+            if (getattr(event, "state_key", None) or source.get("state_key")) != self.cfg.user_id:
+                continue
+            # nio keeps the content on the event, not in its source
+            content = getattr(event, "content", None) or source.get("content")
+            membership = content.get("membership") if isinstance(content, dict) else None
+            about_bot.append((getattr(event, "sender", None) or source.get("sender"), membership))
+        return bool(about_bot) and all(sender == self.cfg.owner and membership == "invite"
+                                       for sender, membership in about_bot)
+
     async def _catch_up(self, room_id: str, start: str, boundary, prior) -> None:
         """Fetch and handle, oldest first, what a cut-short sync skipped in a room: back to the newest event
         seen there before, or for a room not seen before, back to the newest event seen anywhere. When that
@@ -526,20 +560,25 @@ class MatrixTransport:
         except Exception:
             log.warning("fetching the events skipped in %s failed", room_id, exc_info=True)
             events, complete = [], False
+        if self._stopping:
+            return
         if events:
             log.info("catching up on %d skipped events in %s", len(events), room_id)
-        if not complete:
+        if not complete and not self._view_only(room_id):
             await self.send(room_id, GAP_NOT_SEEN, notice=True)
         room = self.client.rooms.get(room_id) or MatrixRoom(room_id, self.cfg.user_id)
+        # Handed out as tasks, as a sync's events are, not awaited one by one: so the room's live events (a
+        # !stop, the answer to a question) are not held up behind downloads of skipped files.
         for event in events:
             if not self._note_handled(getattr(event, "event_id", "") or ""):
                 continue
             for handler, kinds, _backlog in self._handlers:
                 if isinstance(event, kinds):
-                    try:
-                        await handler(room, event)
-                    except Exception:
-                        log.exception("handling %s in %s failed", type(event).__name__, room_id)
+                    self._handle(handler, room, event)
+
+    def _view_only(self, room_id: str) -> bool:
+        """A mirror or subagent chat: nothing you send there is read, so nothing to send again."""
+        return room_id in self.state.subrooms or any(m.room_id == room_id for m in self.state.mirrors.values())
 
     async def _missed(self, room_id: str, start: str, boundary) -> tuple[list, bool]:
         """The events before `start` and after `boundary` ([event ID, server time]), oldest first, and
@@ -550,7 +589,7 @@ class MatrixTransport:
         stop_id, stop_ts = boundary
         found: list = []
         token = start
-        while len(found) < CATCH_UP_MAX:
+        while len(found) < CATCH_UP_MAX and not self._stopping:
             resp = await self.client.room_messages(room_id, start=token, limit=CATCH_UP_PAGE)
             if not isinstance(resp, RoomMessagesResponse):
                 return found[::-1], False
@@ -800,6 +839,14 @@ class MatrixTransport:
 
     async def _on_invite(self, room: MatrixRoom, event: InviteMemberEvent) -> None:
         if event.state_key != self.cfg.user_id or event.membership != "invite":
+            return
+        verdict = self._invites.get(room.room_id)
+        if verdict in ("forged", "refused"):
+            if verdict == "forged":
+                self._invites[room.room_id] = "refused"
+                log.warning("refusing the invite to %s: its invite_state doesn't show the owner inviting the bot",
+                            room.room_id)
+                await self.room_leave(room.room_id)
             return
         if not await self.bridge.on_invite(room.room_id, event.sender, room.name or "", register=False):
             await self.room_leave(room.room_id)

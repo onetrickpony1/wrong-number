@@ -27,6 +27,7 @@ log = logging.getLogger(__name__)
 
 POLL_WITHOUT_FILE = 300  # seconds between checks when there is no credentials file to watch
 STATUS_TIMEOUT = 30  # seconds `claude auth status` may take
+RETRY_FIRST, RETRY_MAX = 10, 300  # seconds before a failed check is tried again, doubling up to the most
 
 
 def identity(status: dict[str, Any]) -> tuple:
@@ -53,6 +54,8 @@ class AccountWatcher:
         self.status: dict[str, Any] = {}
         self._stamp: tuple | None = None
         self._checked = 0.0
+        self._retry_at = 0.0  # after a failed check: not before then
+        self._retry_wait = 0.0
 
     async def read_status(self) -> dict[str, Any] | None:
         proc = None
@@ -95,12 +98,16 @@ class AccountWatcher:
         """Look for a switch. Returns True when the account changed."""
         stamp = self._file_stamp()
         due = stamp != self._stamp or (stamp is None and time.monotonic() - self._checked > POLL_WITHOUT_FILE)
-        if not due:
+        if not due or time.monotonic() < self._retry_at:
             return False
         self._checked = time.monotonic()
         status = await self.read_status()
         if status is None:
-            return False  # tried again next time, as the file still looks changed
+            # Tried again later, as the file still looks changed: sooner at first, less often if it keeps failing
+            self._retry_wait = min(RETRY_MAX, max(RETRY_FIRST, self._retry_wait * 2))
+            self._retry_at = time.monotonic() + self._retry_wait
+            return False
+        self._retry_wait, self._retry_at = 0.0, 0.0
         self._stamp = stamp
         new = identity(status)
         old, self.current, self.status = self.current, new, status
