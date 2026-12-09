@@ -264,7 +264,8 @@ background tasks, so Claude is told to start long watchers as detached processes
   chat is closed." and how to resume it; nothing reaches Claude. If you leave it yourself, or someone else joins,
   the bot leaves at once. Rooms you made and invited the bot to, rooms the bot didn't make, and the lobby itself
   with no new one aren't marked, and are left at once as before. Element Web and Desktop don't hide marked
-  rooms: they show a "this room has been replaced" banner until the leave.
+  rooms: they show a "this room has been replaced" banner until the leave, and the mark counts as a mention
+  there (the default `.m.rule.tombstone` push rule).
 - Chats close by themselves, the same way: a chat unused for `close_idle_days` (3), checked every minute, and a
   subagent chat `close_done_subagents_minutes` (60) after its subagent finished and its report was posted. A
   chat counts as used when you write in it or its Claude works; one that is working, waiting for an answer or

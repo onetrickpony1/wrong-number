@@ -41,8 +41,8 @@
   leaves it (so the helper leaves it for you) 72 hours later, so a phone that was asleep still catches the mark
   (`close_leave_delay_hours`, `0` leaves at once as before). This covers chats, subagent chats, mirror chats and
   the old lobby after `clear`, not rooms you made yourself. A message sent in a closed chat before then gets a
-  note saying it is closed and how to resume it. Element Web shows such a chat with a "replaced" banner until
-  the leave. Chats that are already stuck in Element X need one "Clear cache" (Settings, Advanced).
+  note saying it is closed and how to resume it. Element Web shows such a chat with a "replaced" banner, and a
+  mention badge from the server's default rule for the mark, until the leave. Chats that are already stuck in Element X need one "Clear cache" (Settings, Advanced).
 - A mirror chat closed a day after its session stopped now leaves your chat list too. Before, the bot left it
   without the closed mark, so the auto-join helper never took you out and the dead chat stayed listed.
 
