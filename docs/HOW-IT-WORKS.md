@@ -578,8 +578,10 @@ waves`) goes to Claude as `* waves`.
 
 Files you send are downloaded into the chat's own folder in `files` in the config folder (see `files_dir`): its
 name and a short code from the room ID, such as `files/Site fix 3f9a01c2/`, chosen once and kept when the chat is
-renamed, so two chats never share one. Chats from older versions keep their `files/<chat name>/` folder. Each
-chat's Claude may read its own folder without asking (`--add-dir`), but not other chats' folders or `outgoing`.
+renamed, so two chats never share one. Chats from older versions keep their `files/<chat name>/` folder, except
+when two open chats used the same one (say "a/b" and "a_b"): the first keeps it and the others get their own new
+folder when wrong-number starts. The stored folder name is cleaned like a chat name before use. Each chat's
+Claude may read its own folder without asking (`--add-dir`), but not other chats' folders or `outgoing`.
 Then:
 
 - **Photos** (JPEG, PNG, GIF, WebP up to 3.5 MB) go to Claude as images, with the saved path and your caption.

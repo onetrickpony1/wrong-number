@@ -202,3 +202,37 @@ def test_old_chats_keep_their_folder(tmp_path):
     assert s.chats["!b:test"].files_folder == ""  # gets its own, not the screenshots folder
     s.save()
     assert State(path).chats["!a:test"].files_folder == "Site fix"
+
+
+def test_old_chats_that_shared_a_folder_are_split_on_load(tmp_path):
+    from wrong_number.config import chat_files_folder
+
+    path = tmp_path / "state.json"
+    path.write_text(json.dumps({"lobby": "!l:test", "chats": [
+        {"room_id": "!a:test", "name": "a/b", "cwd": "/x"},
+        {"room_id": "!b:test", "name": "a_b", "cwd": "/x"},
+        {"room_id": "!c:test", "name": "A_B", "cwd": "/x", "files_folder": "a_b"},  # only the case differs
+        {"room_id": "!d:test", "name": "gone", "cwd": "/x", "closed": True, "files_folder": "a_b"},
+        {"room_id": "!e:test", "name": "Other", "cwd": "/x"}]}))
+    s = State(path)
+    assert s.chats["!a:test"].files_folder == "a_b"  # the first keeps the folder its files are in
+    folders = [chat_files_folder(c) for c in s.open_chats()]
+    assert len({f.casefold() for f in folders}) == len(folders)
+    assert chat_files_folder(s.chats["!e:test"]) == "Other"
+    s.save()
+    again = State(path)
+    assert [chat_files_folder(c) for c in again.open_chats()] == folders  # kept across restarts
+
+
+def test_a_stored_folder_name_is_cleaned():
+    from wrong_number.config import chat_files_folder
+
+    for stored, want in [("../../etc", "_.._etc"), ("x/y", "x_y"), ("outgoing", None), ("Outgoing.", None),
+                         (5, None)]:
+        chat = Chat(room_id="!a:test", name="Notes", cwd="", files_folder=stored)
+        got = chat_files_folder(chat)
+        assert "/" not in got and got.casefold() != "outgoing"
+        if want is None:
+            assert got.startswith("Notes ")
+        else:
+            assert got == want

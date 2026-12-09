@@ -186,7 +186,13 @@ def chat_files_folder(chat: Chat) -> str:
     """The chat's own folder in the files folder, chosen once and kept, so a rename doesn't move it.
 
     Its name plus a short hash of the room ID: two chats never share a folder, even when their
-    names map to the same safe name, and a new chat named like a closed one doesn't get its files."""
+    names map to the same safe name, and a new chat named like a closed one doesn't get its files. A stored
+    name is cleaned like any other (a hand-edited state.json), and never the screenshots' "outgoing"."""
+    if not isinstance(chat.files_folder, str):
+        chat.files_folder = ""
+    if chat.files_folder:
+        clean = safe_name(chat.files_folder)
+        chat.files_folder = "" if clean.casefold() == "outgoing" else clean
     if not chat.files_folder:
         import hashlib
 
@@ -393,7 +399,21 @@ class State:
                 chat.files_folder = "" if legacy.casefold() == "outgoing" else legacy
             self.chats[chat.room_id] = chat
             self._keep_unknown("chats", chat.room_id, raw, known)
+        self._unshare_folders()
         self._extra = data
+
+    def _unshare_folders(self) -> None:
+        """Open chats from before each chat had its own folder can share one (an "a/b" and an "a_b" chat): the
+        first keeps it, the others get their own (see chat_files_folder), so none reads another's files."""
+        used: set[str] = set()
+        for chat in self.open_chats():
+            if not isinstance(chat.files_folder, str) or not isinstance(chat.room_id, str):
+                continue
+            key = safe_name(chat.files_folder).casefold() if chat.files_folder else ""
+            if key and key in used:
+                chat.files_folder = ""
+            elif key:
+                used.add(key)
 
     def _keep_unknown(self, kind: str, key: Any, raw: dict, known: set[str]) -> None:
         extra = {k: v for k, v in raw.items() if k not in known}

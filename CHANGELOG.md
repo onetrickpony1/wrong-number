@@ -80,7 +80,8 @@
 - Claude in one chat can no longer read other chats' saved files, voice recordings or your screenshots without
   asking. Each chat's Claude may only read its own chat's folder freely, as before for the files you sent there.
   New chats get a folder named after the chat plus a short code, kept when the chat is renamed, so no two chats
-  share one. Existing chats keep their folder.
+  share one. Existing chats keep their folder, except that when two open chats from before shared one (such as
+  "a/b" and "a_b"), the first keeps it and the others get their own new folder.
 - A file's type and caption can no longer pose as your own words to Claude. A forwarded file keeps the details its
   first sender gave it, so its type is only shown when it looks like a real type, and its caption is quoted and
   marked as possibly someone else's. A type with details such as `audio/ogg; codecs=opus` is shown without them.
