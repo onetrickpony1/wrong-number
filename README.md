@@ -59,6 +59,9 @@ Claude:             Fixed: the handler was attached twice. Tests pass. Want me t
   limits is used.
 - **MCP servers at a glance.** `!mcp` shows whether each MCP server (connector) is connected, and a chat says when
   one failed or needs signing in as Claude starts. `!mcp reconnect NAME` retries one.
+- **Context and cost.** The `✓ Done` line ends with how full Claude's context is, like `· 42% context`, and on
+  API billing what the turn cost. Near auto-compact one quiet note says so, and a note tells you when the
+  conversation was compacted. `!context` shows what fills the context.
 - **See the screen.** `!screen` sends a screenshot of the computer's screen into the chat, and `!screen window`
   the active window.
 - **Search your chats.** `find contact form` in the lobby searches what you and Claude said in every chat and
@@ -160,6 +163,7 @@ In a chat:
 | `!effort LEVEL` | sets the thinking effort for this chat: `low`, `medium`, `high`, `xhigh`, `max` or `default` |
 | `!mcp`, `!mcp reconnect NAME` | shows each MCP server and whether it is connected, retries one |
 | `!usage` | shows how much of your Claude limits is used |
+| `!context` | shows how full Claude's context is and what fills it (`/compact` compacts it now) |
 | `!mute`, `!mute all`, `!unmute` | replies stop buzzing (questions still do), nothing buzzes, back to normal |
 | `!restart` | restarts Claude with the conversation intact |
 | `!trust 10m`, `!trust off` | allows permission prompts here by themselves for a while (up to 2 hours), each posted as a record |

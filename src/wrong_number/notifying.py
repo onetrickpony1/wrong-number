@@ -100,13 +100,16 @@ class NotifyControls:
         # Time spent waiting for your answer to a question doesn't make a turn long: you were there
         working = took - end.get("waited", 0.0)
         long_enough = after <= 0 or working >= after
+        # Context use and cost, unless the progress message's Done line already shows them
+        extra = "" if self.cfg.show_tools and end.get("text") else end.get("context", "")
         if end["turn_text"]:
             if after > 0 and long_enough and self.buzzes(live.chat, "reply"):
                 preview = render.plain(end["turn_text"][-1], 150)
-                await self.t.send(room, f"✓ Done after {_duration(took)}: {preview}")
+                await self.t.send(room, f"✓ Done after {_duration(took)}{extra}: {preview}")
         elif end["tools"]:
             buzz = long_enough and self.buzzes(live.chat, "reply")
-            await self.t.send(room, "✓ Done." if after <= 0 else f"✓ Done after {_duration(took)}.", notice=not buzz)
+            await self.t.send(room, f"✓ Done{extra}." if after <= 0 else f"✓ Done after {_duration(took)}{extra}.",
+                              notice=not buzz)
 
     def notify_line(self, holder: Any) -> str:
         """How notifications stand in a chat, for its help and !status."""

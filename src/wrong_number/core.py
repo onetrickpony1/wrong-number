@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
-from . import polls, render, screenshot, search
+from . import context, polls, render, screenshot, search
 from .activity import Activity, Subagent
 from .config import Chat, Config, State, chat_files_folder, private_dir, write_new
 from .mirror import project_folder
@@ -56,6 +56,7 @@ CHAT_HELP = """**Chat commands.**
 - `!effort LEVEL` sets how hard Claude thinks in this chat: `low`, `medium`, `high`, `xhigh`, `max` or `default`. Claude restarts with it once idle; the conversation carries on. `!effort` shows it.
 - `!mcp` shows each MCP server (connector) and whether it is connected. `!mcp reconnect NAME` retries one.
 - `!usage` shows how much of your Claude limits is used.
+- `!context` shows how full Claude's context is and what fills it. `/compact` compacts it now.
 - `!mute` stops Claude's replies here buzzing your phone (questions still do). `!mute all` silences everything, `!unmute` undoes it.
 - `!restart` restarts Claude in this chat. The conversation carries on.
 - `!status` shows the folder, session ID and state.
@@ -69,12 +70,12 @@ is_exit = render.is_exit
 
 
 CHAT_COMMANDS = {"stop", "restart", "status", "close", "help", "agents", "agent", "model", "mode", "usage",
-                 "trust", "screen", "effort", "mcp"}
+                 "trust", "screen", "effort", "mcp", "context"}
 CHAT_COMMANDS |= NOTIFY_COMMANDS
 # What a line typed in `wrong-number open` may run (unless terminal_answers is on). Any Claude session on the
 # computer can type there as you, so nothing that answers a question or changes permissions, settings or the
 # chat's life is taken from it. !stop only ever says no, so it stays.
-TERMINAL_COMMANDS = {"stop", "status", "help", "agents", "agent", "usage"}
+TERMINAL_COMMANDS = {"stop", "status", "help", "agents", "agent", "usage", "context"}
 TERMINAL_REFUSED = ("came from the computer, so I didn't run it. Answers to questions, and commands that change "
                     "permissions, settings or the chat itself, only count from your phone.")
 TERMINAL_NOT_ANSWER = ("That came from the computer, so it went to Claude as a message, not as the answer to the "
@@ -256,6 +257,7 @@ class Live:
     asking_side: int = 0  # side questions in flight: the chat isn't put to sleep under them
     polls: list[Any] = field(default_factory=list)  # your polls handed to Claude, waiting for its vote
     prompt_poll: str = ""  # the poll posted with the waiting question, if any (a vote in it answers)
+    context_warned: bool = False  # the "context nearly full" note was posted; cleared when it drops again
 
     @property
     def waiting(self) -> bool:
@@ -1513,6 +1515,8 @@ class Bridge(NotifyControls):
             await self._mcp_command(live, args)
         elif cmd == "usage":
             await self.t.send(room, self.usage_text(), notice=True)
+        elif cmd == "context":
+            await self._context_command(live)
         elif cmd == "trust":
             await self.trust.command(live, args)
         elif cmd == "screen":
@@ -1627,6 +1631,23 @@ class Bridge(NotifyControls):
             await self.t.send(room, f"Reconnected {render.plain(name, 80)}: now {status}.", notice=True)
             return
         await self.t.send(room, _mcp_text(servers, pending), notice=True)
+
+    async def _context_command(self, live: Live) -> None:
+        """!context: how full the context is, by category, asked of the CLI now (no model call)."""
+        s, room = live.session, live.chat.room_id
+        try:
+            usage = await s.context_usage() if s and s.running else {}
+        except (ValueError, asyncio.TimeoutError, OSError) as exc:
+            await self.t.send(room, f"Claude didn't say how full its context is: {str(exc) or 'no answer'}.",
+                              notice=True)
+            return
+        if not usage:
+            await self.t.send(room, "Claude isn't running in this chat. Send a message first.", notice=True)
+            return
+        cost = ""
+        if s.turn_cost and context.cost_shown(self.cfg.show_cost, s.api_key_source):
+            cost = f"Last turn cost {context.money(s.turn_cost)}."
+        await self.t.send(room, context.breakdown(usage, cost), notice=True)
 
     async def _send_long(self, live: Live, head: str, body: str, filename: str) -> None:
         """Send a heading and text. Long text goes as a file, with the start shown."""
@@ -1850,6 +1871,10 @@ class Bridge(NotifyControls):
                 return
             if event.get("type") == "system" and event.get("subtype") == "init":
                 await self._note_mcp(live, event.get("mcp_servers"))
+            if event.get("type") == "system" and event.get("subtype") == "compact_boundary":
+                live.context_warned = False
+                if self.cfg.compact_note:
+                    await self.t.send(room, context.compact_note(event), notice=True)
             if event.get("type") == "user" and event.get("isReplay") and live.polls:
                 # The CLI took one of our messages: if it is a poll, Claude's next text is its vote
                 body = (event.get("message") or {}).get("content")
@@ -1952,6 +1977,7 @@ class Bridge(NotifyControls):
             + list(self.cfg.extra_args),
             env={"WRONG_NUMBER_CHAT": room, "WRONGNUMBER_CHAT": room},  # and the name before 0.1.1
         )
+        session.fetch_context = self.cfg.show_context or self.cfg.context_warn_percent > 0
         me.append(session)
         return session
 
@@ -2209,12 +2235,14 @@ class Bridge(NotifyControls):
     def _turn_snapshot(self, live: Live) -> dict[str, Any]:
         """Everything the end of a turn needs, taken at once, before a new turn can begin."""
         has = live.activity.has_progress() and (bool(live.progress_event) or bool(live.activity.lines))
+        suffix = context.done_suffix(self.cfg, live.session)
         return {
             "gen": live.turn_gen,
             "segment": live.segment,
             "event": live.progress_event,
             # No new message just to repeat agent lines already shown above Claude's text
-            "text": live.activity.render(done=True) if has else "",
+            "text": live.activity.render(done=True, extra=suffix) if has else "",
+            "context": suffix,
             "tools": live.activity.turn_tools,
             "turn_text": list(live.turn_text),
             "voice": live.voice_turn,
@@ -2235,6 +2263,9 @@ class Bridge(NotifyControls):
                 if live.progress_event == event_id:
                     live.progress_event = ""
         await self.finish_note(live, end)  # "✓ Done.", and the buzz for a long turn (notifying.py)
+        note, live.context_warned = context.warning(self.cfg, live.session, live.context_warned)
+        if note:
+            await self.t.send(live.chat.room_id, note, notice=True)
         if end["voice"] and end["turn_text"] and self.speaker and self.cfg.voice_replies:
             self._spawn(self._speak(live, "\n\n".join(end["turn_text"])))
 

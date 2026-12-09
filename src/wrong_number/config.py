@@ -81,6 +81,10 @@ class Config:
     question_polls: bool = True  # Claude's single-choice questions also come as a poll to vote in
     close_idle_days: float = 3  # a chat nobody used for this long is closed (0: never)
     close_done_subagents_minutes: int = 60  # a finished subagent's chat is closed this long after (0: never)
+    show_context: bool = True  # the Done line ends with how full the context is
+    show_cost: str = "auto"  # the Done line shows the turn's cost: auto (only on API billing), always or never
+    context_warn_percent: int = 80  # one quiet note when the context gets this full (0: never)
+    compact_note: bool = True  # a note when the conversation is compacted
     close_leave_delay_hours: float = 72  # a closed chat is marked replaced at once; the bot leaves it this long after
     extra: dict[str, Any] = field(default_factory=dict)
 

@@ -275,8 +275,8 @@ class Activity:
     def has_progress(self) -> bool:
         return bool(self.lines or self.segment_agents)
 
-    def render(self, done: bool = False, segment_end: bool = False) -> str:
-        """The progress text. segment_end: the steps so far, without a status line."""
+    def render(self, done: bool = False, segment_end: bool = False, extra: str = "") -> str:
+        """The progress text. segment_end: the steps so far, without a status line. extra: added to the Done line."""
         out = []
         if self.dropped:
             out.append(f"… {self.dropped} earlier step{'s' if self.dropped != 1 else ''}")
@@ -285,7 +285,7 @@ class Activity:
         if segment_end:
             return "\n".join(out)
         if done:
-            out.append(f"✓ Done in {_duration(time.monotonic() - self.turn_started)}, {self.turn_tools} step{'s' if self.turn_tools != 1 else ''}")
+            out.append(f"✓ Done in {_duration(time.monotonic() - self.turn_started)}, {self.turn_tools} step{'s' if self.turn_tools != 1 else ''}{extra}")
         else:
             out.append(f"⏳ Working, {_duration(time.monotonic() - self.turn_started)}")
         return "\n".join(out)

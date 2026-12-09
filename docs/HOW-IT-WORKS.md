@@ -159,6 +159,18 @@ others can name the server's address or command, so they get a fixed note. When 
 `mcp_servers` list is checked, and servers that failed or need signing in are named in one notice (again only when that
 list changes). A server that needs signing in can only be signed in from Claude Code on the computer (`/mcp`).
 
+## Context and cost
+
+When a `result` event ends a turn, `session.py` sends a `get_context_usage` control request before it reports the
+turn as finished (from a task beside the reader, which has to read the answer). The CLI answers without a model
+call: `totalTokens`, `maxTokens`, `percentage`, `autoCompactThreshold`, `isAutoCompactEnabled` and `categories`.
+A CLI that refuses or doesn't answer within 3 seconds isn't asked again in that session. `context.py` turns the
+answer and the result's `total_cost_usd` into the end of the `✓ Done` line, and decides on the one warning per
+crossing of `context_warn_percent`. The cost shows only when the init event's `apiKeySource` is not `none`
+(`show_cost = "auto"`): on a subscription the CLI still reports list prices. A `compact_boundary` system event
+(`compact_metadata` with `trigger` `manual` or `auto`, `pre_tokens`, `post_tokens`) posts a note and clears the
+warning. `!context` sends the same request at once and lists the categories that use room.
+
 ## Permissions
 
 Questions come with ready-made reactions: 👍 and 👎 on permission prompts (and 🔁, see below), and number reactions on
@@ -444,7 +456,7 @@ the terminal don't carry your authority:
   one of Claude's questions. A line sent while a question waits goes to Claude as a message, with a note in the
   chat and the terminal saying it wasn't taken as the answer. Answer from your phone.
 - Only harmless commands run: `!stop` (which only ever says no), `!status`, `!help`, `!agents`, `!agent N`,
-  `!agent N stop` (it only stops things), `!usage`, `!model`, `!mode`, `!effort` and `!mcp` without a name
+  `!agent N stop` (it only stops things), `!usage`, `!context`, `!model`, `!mode`, `!effort` and `!mcp` without a name
   (showing them), `!trust off`, and `/btw` side questions. `!agents close` is refused. Everything else that changes
   permissions, settings or the chat (`!trust`, `!mode NAME`, `!model NAME`, `!effort LEVEL`, `!mcp reconnect`,
   `!mute`, `!unmute`, `!restart`,
@@ -613,6 +625,7 @@ and `502` when the chat server didn't take the message.
 - `session.py`: one `claude` process and its stream-json protocol
 - `render.py`: message text, splitting, and reading your replies
 - `activity.py`: the progress message and subagent tracking
+- `context.py`: context use and cost on the Done line, the warning near auto-compact, the compaction note, `!context`
 - `subchats.py`: each subagent's own view-only chat, and the paced queue that writes to them
 - `polls.py`: reading polls and votes, and Claude's vote from its reply
 - `voice.py`: speech to text for voice messages

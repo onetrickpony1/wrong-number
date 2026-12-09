@@ -26,9 +26,15 @@ Each user message is answered according to its text:
   and how many earlier pairs came with it
 - containing "slowturn": waits for the next message and folds it into this turn
   (one result for both), like the real CLI does with a message sent during a tool call
+- "fill NN": the context is NN% full from now on (get_context_usage), then echoes
+- "compactauto": compacts by itself (a compact_boundary event, trigger auto), the context drops to 20%
+- get_context_usage control requests are answered at any time (like the real CLI 2.1.341, no model call), unless
+  FAKE_CLAUDE_NO_CONTEXT is set (an older CLI: an error). Results carry total_cost_usd 0.0123, and init carries
+  apiKeySource from FAKE_CLAUDE_API_KEY_SOURCE ("none", a subscription, by default)
 - anything else: echoes it back
 """
 import json
+import os
 import sys
 import uuid
 
@@ -55,7 +61,30 @@ def text(t):
 
 
 def result():
-    out({"type": "result", "subtype": "success", "is_error": False, "session_id": sid})
+    out({"type": "result", "subtype": "success", "is_error": False, "session_id": sid, "total_cost_usd": 0.0123})
+
+
+context = {"pct": 12}
+
+
+def context_usage(msg):
+    """Answer get_context_usage as the real CLI does (checked with 2.1.341; categories shortened)."""
+    rid = msg["request_id"]
+    if os.environ.get("FAKE_CLAUDE_NO_CONTEXT"):
+        out({"type": "control_response", "response": {"subtype": "error", "request_id": rid, "error": "unsupported"}})
+        return
+    total = context["pct"] * 10000
+    out({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {
+        "categories": [
+            {"id": "system_prompt", "name": "System prompt", "tokens": 3487, "kind": "used"},
+            {"id": "system_tools", "name": "System tools", "tokens": 6414, "kind": "used"},
+            {"id": "system_tools_deferred", "name": "System tools (deferred)", "tokens": 19832, "kind": "deferred",
+             "isDeferred": True},
+            {"id": "messages", "name": "Messages", "tokens": total - 9901, "kind": "used"},
+            {"id": "autocompact_buffer", "name": "Autocompact buffer", "tokens": 33000, "kind": "buffer"},
+            {"id": "free_space", "name": "Free space", "tokens": 1000000 - total - 33000, "kind": "free"}],
+        "totalTokens": total, "maxTokens": 1000000, "rawMaxTokens": 1000000, "percentage": context["pct"],
+        "model": "claude-fake-1", "autoCompactThreshold": 967000, "isAutoCompactEnabled": True, "apiUsage": None}}})
 
 
 def side(msg):
@@ -81,6 +110,8 @@ def control(request):
         msg = json.loads(sys.stdin.readline())
         if msg.get("type") == "control_request" and msg["request"].get("subtype") == "side_question":
             side(msg)
+        elif msg.get("type") == "control_request" and msg["request"].get("subtype") == "get_context_usage":
+            context_usage(msg)
         elif msg.get("type") == "control_response" and msg["response"]["request_id"] == rid:
             return msg["response"]["response"]
 
@@ -94,7 +125,8 @@ def tool_result(parent, tid, content):
 
 
 out({"type": "system", "subtype": "init", "session_id": sid,
-     "mcp_servers": [{"name": m["name"], "status": m["status"]} for m in mcp]})
+     "mcp_servers": [{"name": m["name"], "status": m["status"]} for m in mcp],
+     "apiKeySource": os.environ.get("FAKE_CLAUDE_API_KEY_SOURCE", "none")})
 for line in sys.stdin:
     msg = json.loads(line)
     if msg.get("type") == "control_request":
@@ -132,6 +164,8 @@ for line in sys.stdin:
             else:
                 found["status"] = "connected"
                 out({"type": "control_response", "response": {"subtype": "success", "request_id": msg["request_id"]}})
+        elif sub == "get_context_usage":
+            context_usage(msg)
         elif sub == "set_permission_mode":
             out({"type": "control_response", "response": {"subtype": "success", "request_id": msg["request_id"], "response": {"mode": msg["request"]["mode"]}}})
         continue
@@ -226,6 +260,8 @@ for line in sys.stdin:
             held = json.loads(sys.stdin.readline())
             if held.get("type") == "control_request" and held["request"].get("subtype") == "side_question":
                 side(held)
+            elif held.get("type") == "control_request" and held["request"].get("subtype") == "get_context_usage":
+                context_usage(held)
             elif held.get("type") == "user":
                 if replay:
                     out({**held, "isReplay": True})
@@ -294,6 +330,16 @@ for line in sys.stdin:
         import time
         time.sleep(1.0)
         sys.exit(3)
+    elif body.startswith("fill "):
+        context["pct"] = int(body.split()[1])
+        text("echo:" + body)
+    elif body == "compactauto":
+        out({"type": "system", "subtype": "status", "status": "compacting", "session_id": sid})
+        out({"type": "system", "subtype": "status", "status": None, "compact_result": "success", "session_id": sid})
+        out({"type": "system", "subtype": "compact_boundary", "session_id": sid, "compact_metadata": {
+            "trigger": "auto", "pre_tokens": 870000, "post_tokens": 31000, "duration_ms": 2732}})
+        context["pct"] = 20
+        text("compacted")
     elif body == "big":
         text("ħ" * 30000)
     elif body == "crash":

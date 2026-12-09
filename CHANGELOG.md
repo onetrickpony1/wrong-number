@@ -16,6 +16,12 @@
   version go by their session file's age. The lobby lists what closed.
 - **Finished subagent chats close by themselves** an hour after their subagent finished and its report was posted
   (`close_done_subagents_minutes`). The report stays in the main chat.
+- **Context use and cost on the Done line.** The `✓ Done` line ends with how full Claude's context is, like
+  `· 42% context`, and with what the turn cost when you use an API key (`show_cost`: on a subscription Claude Code
+  reports a list price you don't pay, so it is hidden). At 80% full one quiet note says where auto-compact starts,
+  so you can `/compact` when it suits you; it comes again only after a compaction (`context_warn_percent`). A note
+  says when the conversation was compacted (`compact_note`), and `!context` shows what fills the context. Each
+  part can be turned off (`show_context`).
 - **`close idle` in the lobby** closes, at once, every chat unused for an hour, every finished subagent chat and
   every mirror chat whose session stopped.
 - **`!agent N stop`** stops one subagent or background command while Claude's turn carries on; `!stop` in a

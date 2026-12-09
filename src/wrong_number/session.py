@@ -180,6 +180,11 @@ class ClaudeSession:
         # into the running turn, so there is no result per message (checked with a real
         # run): a result ends the turn only when nothing sent is still waiting.
         self._unread = 0
+        # Context use, asked of the CLI (get_context_usage, no model call) at the end of each turn when on
+        self.fetch_context = False
+        self.context: dict[str, Any] = {}  # its last answer
+        self.turn_cost: float | None = None  # total_cost_usd of the last result
+        self.api_key_source = ""  # from init: "none" on a subscription
 
     @property
     def running(self) -> bool:
@@ -278,6 +283,26 @@ class ClaudeSession:
         self.last_active = time.monotonic()
         response = answer.get("response") if isinstance(answer, dict) else None
         return response if isinstance(response, str) else None
+
+    async def context_usage(self, timeout: float = 10) -> dict[str, Any]:
+        """How full the context is (totalTokens, maxTokens, percentage, autoCompactThreshold, categories).
+        The CLI counts it without a model call. Raises like set_model."""
+        if not self.running:
+            raise BrokenPipeError("the Claude process has stopped")
+        answer = await self._control({"subtype": "get_context_usage"}, timeout)
+        if isinstance(answer, dict) and answer:
+            self.context = answer
+        return self.context
+
+    async def _end_turn_after_context(self) -> None:
+        """Ask for the context use before the turn ends, so the Done line can show it. Runs beside the reader,
+        which has to read the answer."""
+        try:
+            await self.context_usage(timeout=3)
+        except (ValueError, asyncio.TimeoutError, OSError):
+            self.fetch_context = False  # a CLI without it: don't hold up every turn
+        if self._unread == 0:  # a message sent meanwhile carries the turn on
+            await self._set_busy(False)
 
     async def _control(self, request: dict[str, Any], timeout: float = 15) -> dict[str, Any]:
         rid = str(uuid.uuid4())
@@ -461,6 +486,7 @@ class ClaudeSession:
             sid = event.get("session_id")
             if sid and sid != self.session_id:
                 self.session_id = sid
+            self.api_key_source = str(event.get("apiKeySource") or "")
             await self.h.session_id(self.session_id)
         elif kind == "user" and event.get("isReplay"):
             self._unread = max(0, self._unread - 1)  # the CLI took one of our messages
@@ -500,11 +526,16 @@ class ClaudeSession:
                 task.cancel()
         elif kind == "result":
             self.last_active = time.monotonic()
+            cost = event.get("total_cost_usd")
+            self.turn_cost = float(cost) if isinstance(cost, (int, float)) else None
             if event.get("is_error") and self.h.error:
                 detail = event.get("result") or event.get("subtype") or "error"
                 await self.h.error(str(detail))
             if self._unread == 0:
-                await self._set_busy(False)
+                if self.fetch_context and self.busy and self.running:
+                    self._spawn(self._end_turn_after_context())
+                else:
+                    await self._set_busy(False)
 
     async def _answer_permission(self, request_id: str, request: dict[str, Any]) -> None:
         tool = request.get("tool_name", "?")
