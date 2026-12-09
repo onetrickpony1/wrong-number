@@ -170,7 +170,10 @@ In a chat:
 | `!screen`, `!screen window` | sends a screenshot of the whole screen, or of the active window |
 | `!status`, `!close` | shows the folder and session ID, ends the chat (with auto-join it leaves your list a moment later, otherwise leave it in your app) |
 
-Everything else goes to Claude.
+Everything else goes to Claude. A mistyped command such as `!stpo` gets "Did you mean `!stop`?" and is not sent
+to Claude; start a message with `!!` to send it to Claude as `!word`. A typo in the lobby gets a short "did you
+mean" line too. If you edit a command you sent, the edited command runs; other edits don't reach Claude, so send
+the fixed text as a new message.
 
 From scripts:
 

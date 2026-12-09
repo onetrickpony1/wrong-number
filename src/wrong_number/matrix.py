@@ -646,7 +646,11 @@ class MatrixTransport:
         content = event.source.get("content") or {}
         relates = content.get("m.relates_to") or {}
         if relates.get("rel_type") == "m.replace":
-            return  # edits of earlier messages
+            # An edit of an earlier message: commands in it run, anything else gets a note
+            new = content.get("m.new_content")
+            if isinstance(new, dict) and isinstance(new.get("body"), str):
+                await self.bridge.on_owner_edit(room.room_id, event.sender, new["body"])
+            return
         body = event.body
         reply_to = (relates.get("m.in_reply_to") or {}).get("event_id", "") if isinstance(relates.get("m.in_reply_to"), dict) else ""
         if reply_to:

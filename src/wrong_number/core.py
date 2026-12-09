@@ -7,6 +7,7 @@ same logic is tested with a fake one and run with the Matrix one.
 from __future__ import annotations
 
 import asyncio
+import difflib
 import json
 import logging
 import os
@@ -23,7 +24,7 @@ from . import context, polls, render, screenshot, search
 from .activity import Activity, Subagent
 from .config import Chat, Config, State, chat_files_folder, private_dir, write_new
 from .mirror import project_folder
-from .notifying import NOTIFY_COMMANDS, NotifyControls
+from .notifying import LOBBY_NOTIFY_COMMANDS, NOTIFY_COMMANDS, NotifyControls
 from .session import ClaudeSession, Decision, Handlers
 from .subchats import SubagentChats
 from .trust import Trust
@@ -63,7 +64,8 @@ CHAT_HELP = """**Chat commands.**
 - `!trust 10m` allows permission prompts here by themselves for 10 minutes (up to 2 hours), posting each as a record. Plans, questions, ⚠ prompts, changes outside this folder or to settings (every change, when the folder is your home), and commands naming wrong-number, `.claude` or sudo are still asked. Other commands are let through and can change anything you can. `!trust off` ends it.
 - `!screen` sends a screenshot of this computer's screen. `!screen window` sends the active window.
 - `!close` or `/exit` ends this chat. With auto-join it leaves your chat list a moment later; otherwise leave it in your app.
-Anything else goes to Claude."""
+Anything else goes to Claude. A mistyped command (`!stpo`) gets a "did you mean" and doesn't go to Claude; start a message with `!!` to send it to Claude as `!word`.
+Editing a command you sent runs the edited command. Other edits don't reach Claude: send the fixed text again."""
 
 EXIT_WORDS = render.EXIT_WORDS  # Claude Code's own /exit works too
 is_exit = render.is_exit
@@ -72,6 +74,41 @@ is_exit = render.is_exit
 CHAT_COMMANDS = {"stop", "restart", "status", "close", "help", "agents", "agent", "model", "mode", "usage",
                  "trust", "screen", "effort", "mcp", "context"}
 CHAT_COMMANDS |= NOTIFY_COMMANDS
+LOBBY_COMMANDS = {"new", "resume", "usage", "list", "ls", "chats", "find", "screen", "clear", "close", "help"}
+LOBBY_COMMANDS |= LOBBY_NOTIFY_COMMANDS
+EDIT_NOTE = "Edits don't reach Claude. Send the fixed text as a new message."
+
+
+def near_commands(word: str, words: set[str] | frozenset[str]) -> list[str]:
+    """The commands a mistyped word was probably meant to be, best first (none when nothing is close): one
+    letter wrong, missing, added or two swapped (from 3 letters on), or a similar spelling."""
+    if not word:
+        return []
+    near = [w for w in sorted(words) if len(word) >= 3 and _one_typo(word, w)]
+    near += [w for w in difflib.get_close_matches(word, sorted(words), n=3, cutoff=0.7) if w not in near]
+    return near[:3]
+
+
+def _one_typo(a: str, b: str) -> bool:
+    """Whether a and b differ by one letter changed, added or left out, or two neighbours swapped."""
+    if a == b or abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) == len(b):
+        diff = [i for i in range(len(a)) if a[i] != b[i]]
+        return len(diff) == 1 or (len(diff) == 2 and diff[1] == diff[0] + 1
+                                  and a[diff[0]] == b[diff[1]] and a[diff[1]] == b[diff[0]])
+    short, long_ = sorted((a, b), key=len)
+    return any(long_[:i] + long_[i + 1:] == short for i in range(len(long_)))
+
+
+def chat_words() -> set[str]:
+    """Every word a `!` message in a chat can start with, for "did you mean". Read at call time, so commands
+    added to CHAT_COMMANDS are included."""
+    return CHAT_COMMANDS | {"btw"} | {w[1:] for w in EXIT_WORDS if w.startswith("!")}
+
+
+def _or_list(items: list[str]) -> str:
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " or " + items[-1]
 # What a line typed in `wrong-number open` may run (unless terminal_answers is on). Any Claude session on the
 # computer can type there as you, so nothing that answers a question or changes permissions, settings or the
 # chat's life is taken from it. !stop only ever says no, so it stays.
@@ -415,6 +452,14 @@ class Bridge(NotifyControls):
                 # A side question: never an answer to a waiting question, never queued behind the turn
                 self._spawn(self.side_question(live, question, event_id))
                 return
+            if word and word not in CHAT_COMMANDS and not text.startswith("!!"):
+                near = near_commands(word, chat_words())
+                if near:
+                    # A mistyped command: never a prompt or an answer, and never run on a guess
+                    await self.t.send(room_id, f"`!{render.plain(word, 40)}` isn't a command, so Claude didn't get "
+                                      f"it. Did you mean {_or_list([f'`!{n}`' for n in near])}? To send it to Claude "
+                                      "as it is, start it with `!!`.", notice=True, quiet=True)
+                    return
             if terminal and word in CHAT_COMMANDS and not terminal_may(word, [] if word == "close" else parts[1:]):
                 await self.t.send(room_id, f"`{render.plain(text, 60)}` {TERMINAL_REFUSED}", notice=True, quiet=True)
                 return
@@ -443,6 +488,8 @@ class Bridge(NotifyControls):
                 return
             if not terminal and await self._answer(live, text, arrived, reply_to, noted=noted):
                 return
+            if text.startswith("!!"):
+                text = text[1:]  # `!!word` sends `!word` to Claude, past the "did you mean"
             await self._to_claude(live, text, arrived=arrived)
 
     async def _answer(self, live: Live, text: str, arrived: float, reply_to: str = "", spoken: bool = False,
@@ -781,6 +828,33 @@ class Bridge(NotifyControls):
         # quiet: a fixed note of ours, which can't pass for a question
         await self.t.send(room_id, f"I can't read {what} yet, so Claude didn't see that. Send it as text, a "
                           "photo or a file instead.", notice=True, quiet=True)
+
+    async def on_owner_edit(self, room_id: str, sender: str, text: str) -> None:
+        """You edited a message you sent. Only commands are read again: an edit never reaches Claude and never
+        answers a waiting question, so a command (or a mistyped one) is taken as if sent fresh, and anything
+        else gets a quiet note, at most once per chat every UNREADABLE_EVERY seconds."""
+        if sender != self.cfg.owner:
+            return
+        text = text.strip()
+        if not text:
+            return
+        if room_id == self.state.lobby:
+            await self.on_message(room_id, sender, text)  # every lobby message is a command
+            return
+        chat = self.state.chats.get(room_id)
+        if chat is not None and not chat.closed:
+            parts = text[1:].split() if text.startswith("!") and not text.startswith("!!") else []
+            word = "close" if is_exit(text) else parts[0].casefold() if parts else ""
+            if word and (word in CHAT_COMMANDS or near_commands(word, chat_words())):
+                await self.on_message(room_id, sender, text)
+                return
+        elif not (self.subchats.by_room(room_id) or (self.mirrors is not None and self.mirrors.by_room(room_id))):
+            return  # not a room of ours, or a closed chat
+        now = time.monotonic()
+        if now - self._unreadable_said.get((room_id, "edit"), -1e9) < UNREADABLE_EVERY:
+            return
+        self._unreadable_said[(room_id, "edit")] = now
+        await self.t.send(room_id, EDIT_NOTE, notice=True, quiet=True)
 
     async def announce(self, text: str) -> None:
         if self.cfg.announce_online and self.state.lobby:
@@ -1288,6 +1362,13 @@ class Bridge(NotifyControls):
                 return
             await self._close(chat, leave=True, tell_lobby=False, archive=True)
             await self.t.send(self.state.lobby, f"Closed **{chat.name}**.", notice=True)
+        elif cmd and cmd not in LOBBY_COMMANDS:
+            near = near_commands(cmd, LOBBY_COMMANDS)
+            rest = text.split(None, 1)[1] if len(near) == 1 and len(words) > 1 else ""
+            guess = (f"Did you mean `{near[0]} {render.plain(rest, 60)}`?" if rest
+                     else f"Did you mean {_or_list([f'`{n}`' for n in near])}?" if near
+                     else f"`{render.plain(cmd, 40)}` isn't a command here.")
+            await self.t.send(self.state.lobby, f"{guess} `help` lists everything.", notice=True)
         else:
             await self.t.send(self.state.lobby, LOBBY_HELP, notice=True)
 

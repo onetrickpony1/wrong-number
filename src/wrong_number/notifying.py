@@ -28,6 +28,7 @@ from .activity import _duration
 
 MUTE_WORDS = {"": "", "replies": "replies", "all": "all", "everything": "all"}
 NOTIFY_COMMANDS = {"mute", "unmute"}
+LOBBY_NOTIFY_COMMANDS = {"quiet", "status"}  # the lobby words lobby_more answers
 
 
 def parse_quiet(text: str) -> str | None:

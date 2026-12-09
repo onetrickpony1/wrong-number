@@ -138,6 +138,22 @@ side question is still being answered), the chat says so in plain words and carr
 Mirror chats can't take side questions: wrong-number has no way to send requests to a session it didn't start,
 so `/btw` there gets a short note saying so.
 
+## Typos and edits
+
+A message in a chat that starts with `!` and whose first word is not a command, but is one typo away from one (a
+letter wrong, missing, added or two swapped) or spelled much like one, gets "Did you mean `!stop`?" back and goes
+nowhere else: not to Claude, not as the answer to a waiting question, and the suggested command is never run on a
+guess. The list is built from `CHAT_COMMANDS` (plus `btw`, `exit` and `quit`) when the message arrives, so new
+commands are included by themselves. A word not close to any command goes to Claude as before. `!!word` skips the
+check and sends `!word` to Claude. In the lobby, a first word that is no lobby command gets a one-line "did you
+mean" (or "isn't a command here") and a pointer to `help`, instead of the whole help.
+
+The bridge doesn't read edits as new messages. When you edit a message of yours, the edited text counts as a fresh
+message only if it is a chat command (or a mistyped one, which gets the "did you mean"), or anything in the lobby,
+where every message is a command. The same rules apply as for a fresh message, and only your account counts. Any
+other edit gets the quiet note "Edits don't reach Claude. Send the fixed text as a new message.", at most once per
+chat every 10 minutes. An edit never answers a waiting question.
+
 ## Model, mode and usage
 
 `!model` and `!mode` send `set_model` and `set_permission_mode` control requests, so a running session switches
