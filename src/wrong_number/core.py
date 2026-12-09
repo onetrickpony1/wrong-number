@@ -160,18 +160,25 @@ def secret_reason(*paths: Path) -> str:
     return ""
 
 
-def _run_vcs(cwd: Path, args: list[str], limit: int, extra: list[str] | None = None) -> tuple[int, str, bool]:
+def _run_vcs(cwd: Path, args: list[str], limit: int,
+             extra: list[tuple[str, str]] | None = None) -> tuple[int, str, bool]:
     """Run the version control tool without a shell, a pager, hooks or external diff programs. Returns (exit
     code, output as text, cut short), reading at most limit bytes and killing it after GIT_TIMEOUT seconds."""
     import subprocess
     import threading
 
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    # Its own variables are dropped (they could point it elsewhere), except where your global settings live
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") or k == "GIT_CONFIG_GLOBAL"}
     env.update(GIT_PAGER="cat", GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0", GIT_CONFIG_NOSYSTEM="1",
-               LC_ALL="C.UTF-8")
-    cmd = ["git", "--no-pager", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
-           "-c", "core.quotepath=false", "-c", "core.sshCommand=", "-c", "protocol.allow=never",
-           *(extra or []), *args]
+               GIT_NO_LAZY_FETCH="1", LC_ALL="C.UTF-8")
+    # Overrides go in the environment, not on the command line: a key there may hold "=" (a filter name can)
+    overrides = [("core.fsmonitor", "false"), ("core.hooksPath", "/dev/null"), ("core.quotepath", "false"),
+                 ("core.sshCommand", ""), ("protocol.allow", "never"), *(extra or [])]
+    env["GIT_CONFIG_COUNT"] = str(len(overrides))
+    for i, (key, value) in enumerate(overrides):
+        env[f"GIT_CONFIG_KEY_{i}"] = key
+        env[f"GIT_CONFIG_VALUE_{i}"] = value
+    cmd = ["git", "--no-pager", *args]
     proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL)
     timer = threading.Timer(GIT_TIMEOUT, proc.kill)
@@ -201,13 +208,21 @@ def _git_changes(cwd: Path, limit: int) -> "str | tuple[str, str, str, bool]":
     if code != 0 or out.strip() != "true":
         return f"`{render.plain(str(cwd), 200)}` isn't a git folder, so there is nothing to compare."
     try:
-        # Filter programs named in the repo's config would run for every changed file: blank them all. Reading
-        # the config runs nothing.
-        _, names, _ = _run_vcs(cwd, ["config", "--name-only", "--get-regexp", r"^filter\."], 100_000)
-        extra: list[str] = []
-        for key in dict.fromkeys(n.strip().rsplit(".", 1)[0] for n in names.splitlines() if "." in n.strip()[7:]):
-            for what in ("clean", "smudge", "process"):
-                extra += ["-c", f"{key}.{what}="]
+        # What a repo's own config could run: filter programs (for every changed file) and, through a lazy fetch,
+        # transports. Blank the repo's filters (your own global ones stay, so LFS files don't look changed) and
+        # forbid every protocol. Reading the config runs nothing. A list that fails or is cut short isn't trusted.
+        code, listing, cut = _run_vcs(cwd, ["config", "--show-scope", "--name-only", "--get-regexp",
+                                            r"^(filter\..*|protocol\..*\.allow)$"], 200_000)
+        if cut or code not in (0, 1):
+            return "I couldn't read this folder's git settings safely, so I didn't compare it."
+        extra: list[tuple[str, str]] = []
+        for line in listing.splitlines():
+            scope, _, key = line.partition("\t")
+            if key.startswith("protocol."):
+                extra.append((key, "never"))
+            elif scope in ("local", "worktree", "command") and key.startswith("filter.") and key.count(".") >= 2:
+                name = key.rsplit(".", 1)[0]
+                extra += [(f"{name}.{what}", "") for what in ("clean", "smudge", "process")]
         _, status, _ = _run_vcs(cwd, ["status", "--short", "--untracked-files=normal", "--ignore-submodules=dirty"],
                                 limit, extra)
         base = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=dirty"]

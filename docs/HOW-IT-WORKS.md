@@ -669,11 +669,14 @@ so they are deleted after `files_keep_days`. `screenshots = false` turns the com
 
 ## Diff, retry and get
 
-`!diff` runs git in the chat's folder (no shell, no pager, no hooks, no external diff or textconv programs, the repo's
-clean, smudge and process filter programs switched off, submodules not entered, its own environment variables
-dropped, nothing that can reach the network, 15 second limit per call, output capped at `max_file_mb` or 10 MB) and posts the short status and `--stat` summary, with the full diff
-of tracked files attached as `changes.diff`. A folder that isn't a git folder gets a note. Untracked files show in
-the summary only. It is read-only, so it also works from `wrong-number open`.
+`!diff` runs git in the chat's folder and posts the short status and `--stat` summary, with the full diff of tracked
+files attached as `changes.diff`. A folder that isn't a git folder gets a note. Untracked files show in the summary
+only. It is as safe as running `git status` and `git diff` there yourself, with the known ways a repo's own settings
+can run programs switched off: hooks, the file system monitor, external diff and textconv programs, the repo's
+(not your global) clean, smudge and process filters, ssh commands, and every network transport (a lazy fetch in a
+partial clone is disabled too). Submodules are not entered, git's own environment variables are dropped, there is no
+pager and no prompt, each call has a 15 second limit, and output is capped at `max_file_mb` or 10 MB. If the repo's
+settings can't be listed in full, it refuses with a note. It is read-only, so it also works from `wrong-number open`.
 
 `!retry` keeps the last message you sent Claude from your phone (text, a voice transcript, or a file with its note)
 per chat, in memory only, and sends it again. It is refused while a turn runs or a question waits, and with nothing
