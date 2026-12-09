@@ -140,6 +140,7 @@ class Transport(Protocol):
     # optional: create_room(..., from_invite=True) lets you read it from your invite on
     async def leave(self, room_id: str, reason: str = "") -> None: ...
     # optional: async def set_look(self, room_id: str, name: str, picture: Path | None) -> None
+    # optional: async def tombstone(self, room_id: str, replacement: str, body: str) -> bool
 
 
 from .joiner import CLOSED_REASON  # noqa: E402
@@ -359,6 +360,10 @@ class Bridge(NotifyControls):
         text = text.strip()
         if not text:
             return
+        if room_id in self.state.leave_due:
+            if origin != "terminal":
+                await self._closed_reply(room_id)
+            return
         terminal = origin == "terminal" and not self.cfg.terminal_answers
         if origin == "terminal" and (room_id == self.state.lobby or (self.mirrors is not None and self.mirrors.by_room(room_id))):
             return  # the terminal only types into chats
@@ -506,6 +511,9 @@ class Bridge(NotifyControls):
         if sender != self.cfg.owner:
             return
         arrived = time.monotonic()
+        if room_id in self.state.leave_due:
+            await self._closed_reply(room_id)
+            return
         if self.mirrors is not None and self.mirrors.by_room(room_id):
             await self.mirrors.on_message(room_id, "(file)")  # explains the chat is read-only
             return
@@ -816,6 +824,8 @@ class Bridge(NotifyControls):
     async def on_stranger(self, room_id: str, user: str, membership: str) -> None:
         """Someone other than you and the bot joined, or was invited to, a room."""
         verb = "was invited to" if membership == "invite" else "joined"
+        if await self._leave_closed_now(room_id):
+            return
         if self.mirrors is not None and self.mirrors.by_room(room_id):
             await self.t.send(room_id, f"⚠ {user} {verb} this chat, so I stopped showing the session here.", notice=True)
             await self.mirrors.on_left(room_id)
@@ -875,6 +885,8 @@ class Bridge(NotifyControls):
         await self._close(chat, leave=True, tell_lobby=True)
 
     async def on_owner_left(self, room_id: str) -> None:
+        if await self._leave_closed_now(room_id):
+            return
         if self.mirrors is not None and await self.mirrors.on_left(room_id):
             return
         if self.subchats.by_room(room_id):
@@ -1123,6 +1135,7 @@ class Bridge(NotifyControls):
                                   f"unused for {_days(days)}: {shown}. `resume SESSION-ID` opens one again.",
                                   notice=True, quiet=True)
         self.subchats.close_done(self.cfg.close_done_subagents_minutes)
+        await self.leave_closed()
 
     async def shutdown(self) -> None:
         self.trust.end_all()
@@ -2077,7 +2090,63 @@ class Bridge(NotifyControls):
     async def archive_room(self, room_id: str) -> bool:
         """The bot leaves a chat you closed, marked as closed. The bot can't change your chat list, so the
         auto-join helper (which holds a sign-in for your account) sees the mark and leaves it for you, which
-        takes it off your list. Without the helper, you leave it yourself. archive_closed = false: no mark."""
+        takes it off your list. Without the helper, you leave it yourself. archive_closed = false: no mark.
+
+        First the room is marked as replaced by the lobby (m.room.tombstone), which Element X hides at once:
+        continuwuity's sliding sync never tells Element X about a leave it didn't make itself, so without the
+        mark the room stays listed until "clear cache". Element X must see the mark while you are still in the
+        room, so the leave then waits close_leave_delay_hours (kept in state.json as leave_due, see
+        leave_closed)."""
+        if room_id in self.state.leave_due:
+            return True
+        hours = self.cfg.close_leave_delay_hours
+        if self.cfg.archive_closed and await self._tombstone(room_id) and hours and hours > 0:
+            self.state.leave_due[room_id] = time.time() + hours * 3600
+            self._save()
+            return True
+        return await self._archive_now(room_id)
+
+    async def _tombstone(self, room_id: str) -> bool:
+        """Mark a closed room as replaced by the lobby. Never a room pointing at itself (Element X ignores a
+        mark that makes a loop), nor a room you made and invited the bot to."""
+        mark = getattr(self.t, "tombstone", None)
+        chat = self.state.chats.get(room_id)
+        lobby = self.state.lobby
+        if mark is None or not lobby or lobby == room_id or (chat is not None and chat.invited):
+            return False
+        try:
+            return bool(await mark(room_id, lobby, "This chat is closed."))
+        except Exception:
+            log.info("marking %s as replaced failed", room_id, exc_info=True)
+            return False
+
+    async def leave_closed(self, now: float | None = None) -> None:
+        """The minute check: leave the closed rooms whose close_leave_delay_hours is up (all of them when it
+        is 0 now). A leave that fails is tried again next minute."""
+        now = time.time() if now is None else now
+        hours = self.cfg.close_leave_delay_hours
+        for room, due in list(self.state.leave_due.items()):
+            if (due <= now or not hours or hours <= 0) and await self._archive_now(room):
+                self.state.leave_due.pop(room, None)
+                self._save()
+
+    async def _leave_closed_now(self, room_id: str) -> bool:
+        """A closed room still waiting for its leave: leave it now (you left it, someone else joined)."""
+        if room_id not in self.state.leave_due:
+            return False
+        if await self._archive_now(room_id):
+            self.state.leave_due.pop(room_id, None)
+            self._save()
+        return True
+
+    async def _closed_reply(self, room_id: str) -> None:
+        """You wrote in a closed room the bot hasn't left yet (see archive_room)."""
+        chat = self.state.chats.get(room_id)
+        again = (f"`resume {chat.session_id}` in the lobby opens it again."
+                 if chat is not None and chat.session_id else "Write in the lobby instead.")
+        await self.t.send(room_id, f"This chat is closed. {again}", notice=True, quiet=True)
+
+    async def _archive_now(self, room_id: str) -> bool:
         reason = CLOSED_REASON if self.cfg.archive_closed else ""
         try:
             await self.t.leave(room_id, reason=reason)

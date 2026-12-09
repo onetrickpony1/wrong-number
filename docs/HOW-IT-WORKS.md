@@ -14,10 +14,11 @@ session separately. The lobby is one more room, created by `wrong-number setup`.
 `clear` in the lobby gives you an empty one. Matrix can't empty a room: deleting messages one by one leaves a
 "message deleted" line for each in Element. So the bot makes a new room called Lobby, with the same topic and
 bell picture, invites you, switches to it (saved in `state.json`) and says so there. In the old lobby it posts
-"Moved to a new, empty lobby." and leaves it marked as closed, like a closed chat: with auto-join the helper
-leaves it for you a moment later, so it goes from your chat list (and joins the new one for you); without it,
-you leave the old lobby yourself. Open chats aren't touched. If the new room can't be made, the old lobby stays
-and the bot says why. If `state.json` can't be saved, the old lobby stays too: the bot leaves the new one (marked
+"Moved to a new, empty lobby." and closes it like a closed chat: marked as replaced by the new lobby (Element X
+hides it at once), then left marked as closed after `close_leave_delay_hours` (see Reliability below). With
+auto-join the helper then leaves it for you, so it goes from your chat list (and it joins the new one for you at
+once); without it, you leave the old lobby yourself. Open chats aren't touched. If the new room can't be made,
+the old lobby stays and the bot says why. If `state.json` can't be saved, the old lobby stays too: the bot leaves the new one (marked
 as closed, so the helper takes it away too) and says so, so a restart never finds `state.json` pointing at a
 room the bot has left. Only a message from your account in the app counts.
 
@@ -252,6 +253,18 @@ background tasks, so Claude is told to start long watchers as detached processes
   room for you a moment later, so the chat leaves your list (see SETUP.md). It only does that for rooms the bot
   made: a room you made and invited the bot to, and chats from before this version whose room was made by you,
   stay for you to leave. Without auto-join, you leave closed chats yourself.
+- Before that, the bot marks the closed room as replaced by the lobby (an `m.room.tombstone` event; after
+  `clear`, the old lobby is marked as replaced by the new one). Element X hides a room whose replacement it
+  knows, at once. This is needed on continuwuity: its sliding sync, which Element X uses, never tells Element X
+  about a leave it didn't make itself (from the helper, another device or a kick), so without the mark a closed
+  chat stayed listed until "Clear cache". Element X has to see the mark while you are still in the room, and a
+  phone asleep when the chat closed sees it only when it next syncs, so the bot's marked leave (and with it the
+  helper's) waits `close_leave_delay_hours` (72). The rooms waiting are kept in `state.json` as `leave_due` and
+  checked every minute, so a restart keeps them. A message or file you send in such a room meanwhile gets "This
+  chat is closed." and how to resume it; nothing reaches Claude. If you leave it yourself, or someone else joins,
+  the bot leaves at once. Rooms you made and invited the bot to, rooms the bot didn't make, and the lobby itself
+  with no new one aren't marked, and are left at once as before. Element Web and Desktop don't hide marked
+  rooms: they show a "this room has been replaced" banner until the leave.
 - Chats close by themselves, the same way: a chat unused for `close_idle_days` (3), checked every minute, and a
   subagent chat `close_done_subagents_minutes` (60) after its subagent finished and its report was posted. A
   chat counts as used when you write in it or its Claude works; one that is working, waiting for an answer or

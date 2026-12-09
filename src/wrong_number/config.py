@@ -80,6 +80,7 @@ class Config:
     question_polls: bool = True  # Claude's single-choice questions also come as a poll to vote in
     close_idle_days: float = 3  # a chat nobody used for this long is closed (0: never)
     close_done_subagents_minutes: int = 60  # a finished subagent's chat is closed this long after (0: never)
+    close_leave_delay_hours: float = 72  # a closed chat is marked replaced at once; the bot leaves it this long after
     extra: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -276,6 +277,7 @@ class State:
         # sessions whose mirror chat you closed while they ran -> when last seen running (time.time())
         self.dismissed: dict[str, float] = {}
         self.subrooms: dict[str, SubRoom] = {}  # subagent chats, by room ID
+        self.leave_due: dict[str, float] = {}  # closed rooms the bot leaves later -> when (time.time())
         self._extra: dict[str, Any] = {}
         # keys in a chat, mirror or subagent entry that this version doesn't know, kept for the next save
         self._entry_extra: dict[str, dict[str, dict[str, Any]]] = {"chats": {}, "mirrors": {}, "subagent_rooms": {}}
@@ -303,6 +305,13 @@ class State:
             for sid, seen in dismissed.items():
                 try:
                     self.dismissed[str(sid)] = float(seen)
+                except (TypeError, ValueError):
+                    continue
+        due = data.pop("leave_due", {})
+        if isinstance(due, dict):
+            for room, when in due.items():
+                try:
+                    self.leave_due[str(room)] = float(when)
                 except (TypeError, ValueError):
                     continue
         mirrors = data.pop("mirrors", [])
@@ -379,6 +388,7 @@ class State:
             chats=self._entries("chats", self.chats),
             mirrors=self._entries("mirrors", self.mirrors),
             subagent_rooms=self._entries("subagent_rooms", self.subrooms),
+            leave_due=self.leave_due,
         )
         _write_private(self.path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 

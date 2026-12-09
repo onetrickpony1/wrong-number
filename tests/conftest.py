@@ -27,6 +27,8 @@ class FakeTransport:
         self.polls: list[tuple[str, str, list]] = []  # polls the bot posted
         self.ended: list[tuple[str, str]] = []
         self.votes: list[tuple[str, str, list, bool]] = []
+        self.tombstones: list[tuple[str, str, str]] = []  # (room, replacement room, body)
+        self.not_ours: set[str] = set()  # rooms the bot didn't make: tombstone refuses them
         self.event = asyncio.Event()
 
     async def send(self, room_id, text, *, notice=False, reply_to=""):
@@ -76,6 +78,12 @@ class FakeTransport:
 
     async def set_look(self, room_id, name, picture):
         self.looks.append((room_id, name, picture.name if picture else ""))
+
+    async def tombstone(self, room_id, replacement, body):
+        if room_id in self.not_ours:
+            return False
+        self.tombstones.append((room_id, replacement, body))
+        return True
 
     async def leave(self, room_id, reason=""):
         self.left.append(room_id)
@@ -141,6 +149,7 @@ def cfg(tmp_path):
         idle_minutes=30,
         max_running=4,
         files_dir=str(tmp_path / "files"),
+        close_leave_delay_hours=0,  # leave closed rooms at once; tests of the delay set it themselves
     )
 
 

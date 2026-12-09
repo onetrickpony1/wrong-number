@@ -35,6 +35,14 @@
 - Two commands starting at once after the 0.1.0 upgrade can no longer end up with the old settings folder.
 - The "install the voice extra" hint now gives the command for this release's wheel on GitHub, not the PyPI name.
 - The docs say that `voice_language` only works with a multilingual speech model.
+- **Closed chats now leave Element X's chat list without clearing its cache.** On continuwuity, Element X never
+  heard that the auto-join helper had left a closed chat for you, so closed chats stayed listed until "Clear
+  cache". Now the bot first marks a closed chat as replaced by the lobby, which Element X hides at once, and
+  leaves it (so the helper leaves it for you) 72 hours later, so a phone that was asleep still catches the mark
+  (`close_leave_delay_hours`, `0` leaves at once as before). This covers chats, subagent chats, mirror chats and
+  the old lobby after `clear`, not rooms you made yourself. A message sent in a closed chat before then gets a
+  note saying it is closed and how to resume it. Element Web shows such a chat with a "replaced" banner until
+  the leave. Chats that are already stuck in Element X need one "Clear cache" (Settings, Advanced).
 - A mirror chat closed a day after its session stopped now leaves your chat list too. Before, the bot left it
   without the closed mark, so the auto-join helper never took you out and the dead chat stayed listed.
 

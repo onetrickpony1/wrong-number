@@ -251,6 +251,24 @@ class MatrixTransport:
                 return  # not in the room any more: nothing left to leave
             raise RuntimeError(f"leaving {room_id} failed: {getattr(resp, 'message', resp)}")
 
+    async def tombstone(self, room_id: str, replacement: str, body: str) -> bool:
+        """Mark a room the bot made as replaced by another (m.room.tombstone). Element X then hides it from
+        your chat list once it knows the other room, even though continuwuity's sliding sync never tells it
+        about a later leave. False for a room the bot didn't make, or when the server refused."""
+        from nio import RoomGetStateResponse
+
+        from .joiner import made_by
+
+        state = await self.client.room_get_state(room_id)
+        if not isinstance(state, RoomGetStateResponse) or not made_by(state.events, self.cfg.user_id):
+            return False
+        resp = await self.client.room_put_state(room_id, "m.room.tombstone",
+                                                {"body": body, "replacement_room": replacement})
+        if not isinstance(resp, RoomPutStateResponse):
+            log.info("marking %s as replaced failed: %s", room_id, resp)
+            return False
+        return True
+
     async def rename_room(self, room_id: str, name: str) -> None:
         resp = await self.client.room_put_state(room_id, "m.room.name", {"name": name})
         if not isinstance(resp, RoomPutStateResponse):
