@@ -188,6 +188,13 @@
 - `resume ID` is no longer refused while a `!fork` copy of that session waits for its first message.
 - `!fork` keeps the chat's model, effort, mode, buzz, mute and voice settings.
 - A forked or resumed chat's Claude may read the files sent earlier in that conversation without asking.
+- **The docs and the closing note say when a closed chat leaves your list.** They said "a moment later". Now they
+  say Element X hides it at once and the auto-join helper takes it off the list when the bot leaves, after 3 days
+  by default (`close_leave_delay_hours`) (#67).
+- **The chat help fits a phone, and the docs are complete.** `!help` in a chat is one short line per command,
+  grouped, with a link to the new docs/USAGE.md, which has the detail moved out of the README. The
+  `terminal_answers` setting points to the full list of commands that work from `wrong-number open`, and
+  `wrong-number chats`, `open --name`, `run -v` and the `auto-join` options are documented (#68).
 
 ## 0.3.0 - 2026-11-28
 

@@ -115,6 +115,8 @@ Try it in the foreground first:
 wrong-number run
 ```
 
+If something goes wrong, `wrong-number run -v` (`--verbose`) logs every step.
+
 Send `help` in the lobby, then `new test`, and say hello in the new chat.
 
 Open new chats with `new NAME` in the lobby. Element turns on encryption for direct chats you start from the app,
@@ -166,6 +168,10 @@ wrong-number auto-join status
 wrong-number auto-join remove    # prints the step that signs the helper out and deletes it
 ```
 
+`wrong-number auto-join setup --config PATH` points the printed steps at another `config.toml` than yours.
+`--password-stdin` makes the root step read your Matrix password from standard input instead of asking for it,
+for scripts; you then type your server's address into the printed step yourself (see below).
+
 Run these as yourself, without sudo. `setup` prints four commands for you to run:
 
 ```sh
@@ -205,8 +211,9 @@ Claude's questions. So it is kept away from your user account, and from every Cl
   readable by that user only;
 - its code is a root-owned copy in `/usr/local/lib/wrong-number`, run by the system's Python, so your account
   can't change what runs with the key, and the step that runs as root is a checked, root-owned copy too;
-- it only joins rooms the bot invited you to, and leaves for you the chats the bot closed (the bot leaves them
-  marked as closed), a moment after closing, so they go from your chat list. It only leaves rooms the bot made:
+- it only joins rooms the bot invited you to, and leaves for you the chats the bot closed, right after the bot
+  leaves them marked as closed. Element X hides a closed chat at once; the bot leaves it `close_leave_delay_hours`
+  later (72 by default), and then it goes from your chat list in every app. It only leaves rooms the bot made:
   rooms you made and invited the bot to, and older rooms from before this version that you made, stay for you to
   leave. It asks the server for nothing but invites, membership changes and, for a closed chat, who made the room,
   and it never sends a message.
@@ -228,7 +235,7 @@ Every Claude Code session running on the computer (in a terminal, with Remote Co
 a chat of its own named "🖥 NAME", which shows what it says and does. Messages typed there can't reach a session
 wrong-number didn't start: send `!take` to carry the conversation on in that chat instead (a copy, while the
 original still runs). To work on one chat from the terminal and the phone at once, start it with
-`wrong-number open` (see the README). Turn mirror chats off with `mirror_sessions = false`.
+`wrong-number open` (see [USAGE.md](USAGE.md)). Turn mirror chats off with `mirror_sessions = false`.
 
 ## When the computer is asleep
 

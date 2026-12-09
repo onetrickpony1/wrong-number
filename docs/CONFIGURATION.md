@@ -5,8 +5,8 @@ Settings are in `config.toml` in wrong-number's config folder:
 - Linux and macOS: `~/.config/wrong-number/`
 - Windows: `%APPDATA%\wrong-number\`
 
-`XDG_CONFIG_HOME` moves the Linux and macOS folder as usual. Set `WRONG_NUMBER_HOME` to use another folder. `wrong-number setup` writes the file. Edit it by hand for the rest, then
-restart wrong-number.
+`XDG_CONFIG_HOME` moves the Linux and macOS folder as usual. Set `WRONG_NUMBER_HOME` to use another folder.
+`wrong-number setup` writes the file. Edit it by hand for the rest, then restart wrong-number.
 
 | Setting | Default | What it does |
 |---|---|---|
@@ -43,12 +43,12 @@ restart wrong-number.
 | `tts_voice` | `bf_alice` | voice for spoken replies. A [Kokoro voice](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/tree/main/voices) name like `bf_alice`, `bm_george` or `af_heart` sounds the most natural. A [Piper voice](https://huggingface.co/rhasspy/piper-voices) name like `en_GB-jenny_dioco-medium` is lighter on memory and quicker |
 | `announce_online` | `true` | say in the lobby when wrong-number starts, and when the computer wakes from sleep |
 | `follow_account_switch` | `true` | when you sign Claude Code in to another account, move open chats to it (idle ones at once, busy ones after their turn) |
-| `archive_closed` | `true` | when you close a chat (`/exit`, `!close`, `close NAME`) or a mirror chat, the bot leaves its room marked as closed. With auto-join, the helper then leaves it for you a moment later, so it goes from your chat list; without it, you leave it yourself. Only rooms the bot made: a room you made and invited the bot to, or an older one you made, stays for you to leave. `false`: the bot just leaves |
+| `archive_closed` | `true` | when you close a chat (`/exit`, `!close`, `close NAME`) or a mirror chat, the bot leaves its room marked as closed. Element X hides it at once (see `close_leave_delay_hours`). With auto-join, the helper leaves it for you when the bot leaves, 72 hours later by default, so it goes from your chat list in every app; without it, you leave it yourself. Only rooms the bot made: a room you made and invited the bot to, or an older one you made, stays for you to leave. `false`: the bot just leaves |
 | `chat_pictures` | `true` | give each chat its own picture and Claude the chat's name in it, so "typing" shows which chat it is |
 | `screenshots` | `true` | let `!screen` (and `screen` in the lobby) send a screenshot of this computer's screen. `false` turns it off |
 | `mirror_sessions` | `true` | give every Claude session started outside wrong-number on this computer a read-only chat (see SETUP.md) |
 | `buzz_after_seconds` | `0` | `0`: every reply from Claude buzzes your phone. Above `0`: replies arrive quietly, and a turn that took at least this many seconds ends with one short message that buzzes. Time spent waiting for your answer to a question doesn't count. Questions always buzz (unless muted or in quiet hours). `!buzz done`, `!buzz all` and `!buzz default` change this per chat |
-| `terminal_answers` | `false` | let lines typed in `wrong-number open` answer questions and run every chat command, as in 0.1.1. **Turning it on lets any Claude session on the computer answer its own questions** (and turn on `!trust` or `bypassPermissions`) through `wrong-number open`, because they run as you and can reach the same control port. Off, terminal lines still go to Claude as messages, and `!stop`, `!status`, `!help`, `!agents`, `!agent`, `!usage` and `!context` still work |
+| `terminal_answers` | `false` | let lines typed in `wrong-number open` answer questions and run every chat command, as in 0.1.1. **Turning it on lets any Claude session on the computer answer its own questions** (and turn on `!trust` or `bypassPermissions`) through `wrong-number open`, because they run as you and can reach the same control port. Off, terminal lines still go to Claude as messages and only harmless commands run (the list is in [HOW-IT-WORKS.md](HOW-IT-WORKS.md#terminal-and-phone), Terminal and phone) |
 
 `!model`, `!mode` and `!effort` settings are kept per chat in `state.json`; `!model` and `!mode` win over `model`
 and `permission_mode`.

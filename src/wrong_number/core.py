@@ -50,30 +50,28 @@ LOBBY_HELP = """**wrong-number lobby.** Each chat with me is its own Claude sess
 
 You can also invite me to a new unencrypted room from your app: it becomes a new session."""
 
-CHAT_HELP = """**Chat commands.**
-- `!stop` interrupts what Claude is doing, and answers no to a waiting question.
-- `!agents` lists the subagents and background tasks Claude started. `!agent N` shows what one reported, `!agent N stop` stops just that one. Each subagent also gets its own chat to watch it in (`!stop` there stops it); `!agents close` closes the ones that finished.
-- `/btw QUESTION` asks Claude a quick side question, also while it works. The answer doesn't go into the conversation, and Claude uses no tools for it.
-- `!model NAME` switches model for this chat (`opus`, `sonnet`, `haiku` or a full name). `!model` shows it.
-- `!mode NAME` switches permission mode: `default`, `acceptEdits`, `plan`, `auto`. `!mode` shows it.
-- `!effort LEVEL` sets how hard Claude thinks in this chat: `low`, `medium`, `high`, `xhigh`, `max` or `default`. Claude restarts with it once idle; the conversation carries on. `!effort` shows it.
-- `!mcp` shows each MCP server (connector) and whether it is connected. `!mcp reconnect NAME` retries one.
-- `!usage` shows how much of your Claude limits is used.
-- `!context` shows how full Claude's context is and what fills it. `/compact` compacts it now.
-- `!diff` shows what changed in this chat's folder (a summary here, the full diff as a file).
-- `!retry` sends your last message to Claude again, after a crash, an error or a `!stop`.
-- `!get PATH` sends you a file from this computer: a path in this chat's folder or a full one. Secret files (keys, `.env`, wrong-number's settings) need `!get --force PATH`.
-- `!voice on` also speaks every reply here as a voice message (not only answers to voice messages), `!voice off` stops. `!voice` shows which.
-- `!mute` stops Claude's replies here buzzing your phone (questions still do). `!mute all` silences everything, `!unmute` undoes it.
-- `!fork NAME` opens a new chat that carries on a copy of this conversation; the two then go their own ways. `!new NAME` opens a fresh chat in this chat's folder.
-- `!buzz done` buzzes only when a turn ends (and for questions waiting for you). `!buzz all` buzzes for every reply, `!buzz default` follows the config. `!buzz` shows it.
-- `!restart` restarts Claude in this chat. The conversation carries on.
-- `!status` shows the folder, session ID and state.
-- `!trust 10m` allows permission prompts here by themselves for 10 minutes (up to 2 hours), posting each as a record. Plans, questions, ⚠ prompts, changes outside this folder or to settings (every change, when the folder is your home), and commands naming wrong-number, `.claude` or sudo are still asked. Other commands are let through and can change anything you can. `!trust off` ends it.
-- `!screen` sends a screenshot of this computer's screen. `!screen window` sends the active window.
-- `!close` or `/exit` ends this chat. With auto-join it leaves your chat list a moment later; otherwise leave it in your app.
-Anything else goes to Claude. A mistyped command (`!stpo`) gets a "did you mean" and doesn't go to Claude; start a message with `!!` and a letter to send it to Claude as `!word`.
-Editing a command you sent runs the edited command (not `/btw`, `!fork`, `!new` or `!screen`). Other edits don't reach Claude: send the fixed text again."""
+CHAT_HELP = """**Chat commands.** Anything else goes to Claude.
+**Control**
+- `!stop` interrupts Claude and says no to a waiting question.
+- `!retry` sends your last message again, `!restart` restarts Claude.
+- `/btw QUESTION` asks a side question, also while Claude works.
+- `!agents` lists subagents and background tasks. `!agent N` shows one, `!agent N stop` stops it, `!agents close` closes finished ones.
+- `!fork NAME` opens a chat on a copy of this one, `!new NAME` a fresh one.
+- `!status` shows the folder and session. `!close` or `/exit` ends the chat.
+**Settings** (alone, each shows its value)
+- `!model NAME`, `!mode NAME`, `!effort LEVEL` change this chat only.
+- `!mcp` shows MCP servers, `!mcp reconnect NAME` retries one.
+- `!usage` shows your limits, `!context` what fills Claude's context.
+- `!trust 10m` lets prompts through by themselves (up to 2 hours). Risky ones are still asked. Other commands are let through and can change anything you can. `!trust off` ends it.
+**Files**
+- `!diff` shows what changed in this folder. `!get PATH` sends you a file.
+- `!screen` or `!screen window` sends a screenshot.
+**Notifications**
+- `!mute`, `!mute all`, `!unmute`: replies, or everything, stop buzzing.
+- `!buzz done`, `!buzz all`, `!buzz default`: what buzzes here.
+- `!voice on`, `!voice off`: speak every reply here.
+A typo like `!stpo` gets "did you mean"; `!!word` sends `!word` to Claude. An edited command runs again; other edits don't reach Claude.
+More: https://github.com/onetrickpony1/wrong-number/blob/main/docs/USAGE.md"""
 
 EXIT_WORDS = render.EXIT_WORDS  # Claude Code's own /exit works too
 is_exit = render.is_exit
@@ -1347,7 +1345,7 @@ class Bridge(NotifyControls):
             log.error("could not save the new lobby %s: %s", room, exc)
             self.state.lobby, self.state.lobby_joined = old, joined
             await self.archive_room(room)  # marked as closed, so the auto-join helper leaves it for you too
-            gone = ("The new, empty Lobby leaves your chat list in a moment." if self.cfg.archive_closed
+            gone = (f"The new, empty Lobby leaves your chat list {self._leave_when()}." if self.cfg.archive_closed
                     and autojoin_active() else "Leave the new, empty Lobby in your app.")
             await self.t.send(old, f"I couldn't save the new lobby ({render.plain(str(exc), 200)}), so this one "
                               f"stays. {gone}", notice=True)
@@ -3236,8 +3234,21 @@ class Bridge(NotifyControls):
     def _closing_note(self, yours: bool = False) -> str:
         """yours: a room you made and invited the bot to, which the helper never leaves for you."""
         if self.cfg.archive_closed and autojoin_active() and not yours:
-            return "It leaves your chat list in a moment."
+            when = self._leave_when()
+            if when == "in a moment":
+                return "It leaves your chat list in a moment."
+            return f"Element X hides it now, and it leaves your chat list in every app {when}."
         return "Leave it in your app to take it off your chat list."
+
+    def _leave_when(self) -> str:
+        """When the bot (and so the auto-join helper) leaves a closed room: close_leave_delay_hours."""
+        hours = self.cfg.close_leave_delay_hours
+        if not hours or hours <= 0:
+            return "in a moment"
+        if hours % 24 == 0:
+            days = int(hours // 24)
+            return f"after {days} day{'s' if days != 1 else ''}"
+        return f"after {hours:g} hour{'s' if hours != 1 else ''}"
 
     def _save(self) -> bool:
         """Save state.json. A failure (a full disk) is logged and reported in the lobby,

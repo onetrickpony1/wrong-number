@@ -11,16 +11,16 @@ phone app  <->  Matrix server  <->  wrong-number run  <->  claude -p (one per ch
 The bot is a single Matrix account. Each chat is a direct-message room with its own name, so your app lists each
 session separately. The lobby is one more room, created by `wrong-number setup`.
 
-`clear` in the lobby gives you an empty one. Matrix can't empty a room: deleting messages one by one leaves a
-"message deleted" line for each in Element. So the bot makes a new room called Lobby, with the same topic and
-bell picture, invites you, switches to it (saved in `state.json`) and says so there. In the old lobby it posts
-"Moved to a new, empty lobby." and closes it like a closed chat: marked as replaced by the new lobby once you
-have joined that (Element X then hides it at once), then left marked as closed after `close_leave_delay_hours`
-(see Reliability below). With auto-join the helper then leaves it for you, so it goes from your chat list (and
-it joins the new one for you at once); without it, you leave the old lobby yourself. Open chats aren't touched.
-If the new room can't be made, the old lobby stays and the bot says why. If `state.json` can't be saved, the old lobby stays too: the bot leaves the new one (marked
-as closed, so the helper takes it away too) and says so, so a restart never finds `state.json` pointing at a
-room the bot has left. Only a message from your account in the app counts.
+`clear` in the lobby gives you an empty one. Matrix can't empty a room: deleting messages one by one leaves a "message
+deleted" line for each in Element. So the bot makes a new room called Lobby, with the same topic and bell picture,
+invites you, switches to it (saved in `state.json`) and says so there. In the old lobby it posts "Moved to a new, empty
+lobby." and closes it like a closed chat: marked as replaced by the new lobby once you have joined that (Element X then
+hides it at once), then left marked as closed after `close_leave_delay_hours` (see Reliability below). With auto-join
+the helper then leaves it for you, so it goes from your chat list (and it joins the new one for you at once); without
+it, you leave the old lobby yourself. Open chats aren't touched. If the new room can't be made, the old lobby stays and
+the bot says why. If `state.json` can't be saved, the old lobby stays too: the bot leaves the new one (marked as closed,
+so the helper takes it away too) and says so, so a restart never finds `state.json` pointing at a room the bot has left.
+Only a message from your account in the app counts.
 
 Each chat runs `claude -p --input-format stream-json --output-format stream-json` in the chat's folder, with
 `--session-id` the first time and `--resume` after that. The process stays alive between messages, so a chat
@@ -44,18 +44,18 @@ Claude's questions, Claude stopping, a mirror chat's "waiting for you", `wrong-n
 - `!mute`: replies don't buzz, questions do.
 - Otherwise replies and questions buzz, as before.
 
-With `buzz_after_seconds` above 0, Claude's text during a turn is sent quietly, because only the end of the turn
-says whether it was a long one. When a turn that took at least that long ends, one short normal message follows,
-`✓ Done after 4 min 10 s: ` and the start of Claude's last reply, so the phone's notification shows what came of
-it. Quick turns, which you are probably watching anyway, don't buzz at all. Time spent waiting for your answer to a question doesn't count towards a long turn, since you were there for it;
-the time in the message is the whole turn. Mute and quiet hours win over this.
+With `buzz_after_seconds` above 0, Claude's text during a turn is sent quietly, because only the end of the turn says
+whether it was a long one. When a turn that took at least that long ends, one short normal message follows, `✓ Done
+after 4 min 10 s: ` and the start of Claude's last reply, so the phone's notification shows what came of it. Quick
+turns, which you are probably watching anyway, don't buzz at all. Time spent waiting for your answer to a question
+doesn't count towards a long turn, since you were there for it; the time in the message is the whole turn. Mute and
+quiet hours win over this.
 
-`!buzz` sets this per chat. `!buzz done`: Claude's text arrives quietly and every turn ends with that buzzing
-`✓ Done after ...` message, however short the turn. Questions still buzz, since a permission prompt or a question
-from Claude blocks the work until you answer, and so does Claude stopping. `!buzz all`: every reply buzzes, whatever
-`buzz_after_seconds` says. `!buzz default` follows the config again. Mute and quiet hours win over all three.
-Mute and `!buzz` are kept per chat and quiet hours for all chats in `state.json`. Chat help and `!status` show how a chat
-stands.
+`!buzz` sets this per chat. `!buzz done`: Claude's text arrives quietly and every turn ends with that buzzing `✓ Done
+after ...` message, however short the turn. Questions still buzz, since a permission prompt or a question from Claude
+blocks the work until you answer, and so does Claude stopping. `!buzz all`: every reply buzzes, whatever
+`buzz_after_seconds` says. `!buzz default` follows the config again. Mute and quiet hours win over all three. Mute and
+`!buzz` are kept per chat and quiet hours for all chats in `state.json`. Chat help and `!status` show how a chat stands.
 
 `status` in the lobby lists every chat and mirror chat in one message: what it is doing (running a turn, idle,
 asleep, waiting for your answer), the current step and how long the turn has run, its model and mode, and whether
@@ -124,11 +124,11 @@ let the bot leave, the room stays in `state.json` marked as closing and leaving 
 three times in all, and again after a restart. Someone else joining a subagent chat closes it the same way.
 
 The rooms are kept in `state.json` under `subagent_rooms`, each marked done as soon as its subagent ends. After
-wrong-number restarts, rooms of chats closed meanwhile are closed, and a room whose subagent was still running
-when wrong-number stopped (shutting down stops it, which doesn't count as ending) gets "■ Stopped when wrong-number restarted." (one that had ended but whose report was
-still being posted just stays as it is; `!agent N` had the report). The rest stay until their chat closes or
-`!agents close`. Subagent numbers are counted per chat and kept in `state.json`, so they go on after a restart
-and room names never repeat a number.
+wrong-number restarts, rooms of chats closed meanwhile are closed, and a room whose subagent was still running when
+wrong-number stopped (shutting down stops it, which doesn't count as ending) gets "■ Stopped when wrong-number
+restarted." (one that had ended but whose report was still being posted just stays as it is; `!agent N` had the report).
+The rest stay until their chat closes or `!agents close`. Subagent numbers are counted per chat and kept in
+`state.json`, so they go on after a restart and room names never repeat a number.
 
 Mirror chats don't get subagent chats: they follow the session's main transcript only, and subagents' steps are
 in other files, so following them would mean reading more files for every mirrored session.
@@ -216,11 +216,11 @@ same request at once and lists the categories that use room.
 ## Permissions
 
 Questions come with ready-made reactions: 👍 and 👎 on permission prompts (and 🔁, see below), and number reactions on
-multiple-choice questions. Tapping one answers, as does typing. With `question_polls` on (the default), a
-single-choice question from Claude also comes as a poll just below it (see Polls). For an edit too long to read in the prompt, the
-whole change is attached as a `.diff` file just before it (for a huge edit, the old and new text in full). A
-Write prompt says whether it replaces an existing file and how big it is, but never shows that file's current
-contents: those would reach the chat before you had approved anything.
+multiple-choice questions. Tapping one answers, as does typing. With `question_polls` on (the default), a single-choice
+question from Claude also comes as a poll just below it (see Polls). For an edit too long to read in the prompt, the
+whole change is attached as a `.diff` file just before it (for a huge edit, the old and new text in full). A Write
+prompt says whether it replaces an existing file and how big it is, but never shows that file's current contents: those
+would reach the chat before you had approved anything.
 
 Prompts are built so what you see is what runs:
 
@@ -413,11 +413,12 @@ way, its subagents are marked stopped, background ones included.
   invite sent by you. That state isn't signed, and for an invite from another server it is that server's own
   summary plus the real invite, so a forged "you invited the bot" can't hide who really sent it.
 - `/exit`, `/close` or `!close` closes a chat even while a question waits, and the question is answered no.
-- Closing a chat yourself: the bot leaves its room marked as closed (`archive_closed`). The bot can't change
-  your chat list, and you stay in the room. With auto-join installed, the helper sees the mark and leaves the
-  room for you a moment later, so the chat leaves your list (see SETUP.md). It only does that for rooms the bot
-  made: a room you made and invited the bot to, and chats from before this version whose room was made by you,
-  stay for you to leave. Without auto-join, you leave closed chats yourself.
+- Closing a chat yourself: the bot leaves its room marked as closed (`archive_closed`), after `close_leave_delay_hours`
+  (72 by default, see the next point; Element X hides the chat at once). The bot can't change your chat list, and you
+  stay in the room. With auto-join installed, the helper sees the marked leave and leaves the room for you right after
+  it, so the chat leaves your list in every app (see SETUP.md). It only does that for rooms the bot made: a room you
+  made and invited the bot to, and chats from before this version whose room was made by you, stay for you to leave.
+  Without auto-join, you leave closed chats yourself.
 - Before that, the bot marks the closed room as replaced by the lobby (an `m.room.tombstone` event; after
   `clear`, the old lobby is marked as replaced by the new one). Element X hides a room whose replacement it
   knows, at once. This is needed on continuwuity: its sliding sync, which Element X uses, never tells Element X
@@ -528,11 +529,12 @@ the terminal don't carry your authority:
   one of Claude's questions. A line sent while a question waits goes to Claude as a message, with a note in the
   chat and the terminal saying it wasn't taken as the answer. Answer from your phone.
 - Only harmless commands run: `!stop` (which only ever says no), `!status`, `!help`, `!agents`, `!agent N`,
-  `!agent N stop` (it only stops things), `!usage`, `!context`, `!diff` (read-only), `!model`, `!mode`, `!effort` and
-  `!mcp` without a name (showing them), `!trust off`, and `/btw` side questions. `!agents close` is refused.
-  Everything else that changes permissions, settings or the chat (`!trust`, `!mode NAME`, `!model NAME`,
-  `!effort LEVEL`, `!mcp reconnect`, `!mute`, `!unmute`, `!restart`, `!screen`, `!retry`, `!get`, `!close`, `/exit`
-  and the other exit words) is refused with a note.
+  `!agent N stop` (it only stops things), `!usage`, `!context`, `!diff` (read-only), `!model`, `!mode`,
+  `!effort`, `!mcp` and `!voice` on their own (showing them), `!trust off`, and `/btw` side questions.
+  `!agents close` is refused. Everything else that changes permissions, settings or the chat (`!trust`,
+  `!mode NAME`, `!model NAME`, `!effort LEVEL`, `!mcp reconnect`, `!voice on`, `!mute`, `!unmute`, `!buzz`,
+  `!restart`, `!screen`, `!retry`, `!get`, `!fork`, `!new`, `!close`, `/exit` and the other exit words) is
+  refused with a note.
 - Plain messages still go to Claude: that is what the terminal is for.
 
 `terminal_answers = true` in `config.toml` brings back the old way, where terminal lines answer questions and run
@@ -656,10 +658,9 @@ Then:
   quoted, and a type that doesn't look like `type/subtype` is shown as unknown: a forwarded file's details come
   from whoever first sent it, so they can't pose as your words or the bridge's.
 - **Audio files** that aren't voice messages (an mp3 you attach) go to Claude as files, not transcribed.
-- **Voice messages** (recorded in the app) are transcribed with faster-whisper on this computer. The text is posted back to you
-  (`🎤 ...`) and sent to Claude. If a question is waiting, the transcript answers it, so you can say "yes" or
-  "no".
-  The speech model loads on the first voice message and unloads after 10 quiet minutes.
+- **Voice messages** (recorded in the app) are transcribed with faster-whisper on this computer. The text is posted back
+  to you (`🎤 ...`) and sent to Claude. If a question is waiting, the transcript answers it, so you can say "yes" or
+  "no". The speech model loads on the first voice message and unloads after 10 quiet minutes.
 - **Spoken replies.** When a turn was started by a voice message, its reply is also read out with Kokoro or
   Piper (`tts_voice`) and sent back as a voice message. `speakable()` makes each line, list item and heading a
   sentence, says symbols, units, times and paths in words, and leaves code blocks, links and big tables to the
@@ -670,13 +671,14 @@ Then:
 - **A title for a chat.** A chat opened by plain `new` (or an invite with no room name) is called `Chat N` and has
   `name_auto` set; its Claude is started without `--name`, because `claude -p` writes that name as the session's title
   and never makes a title of its own. After the first turn ends, `titles.py` makes one from the first message
-  (`auto_title`): by default one `claude -p --model haiku --tools "" --no-session-persistence` request in one fixed empty
-  folder (`title-workdir` in the config folder, so only one project folder ever appears under
-  `~/.claude/projects`), 30 seconds at most (killed with its whole process group), one request at a time, with no MCP servers or skills, so no tool
-  or permission prompt is possible; the mirror watcher ignores sessions that ran in that folder, falling back to the first words. The
-  chat is renamed once (cleaned, made unique, room renamed) unless `name_auto` was cleared meanwhile by a rename by
-  hand. The files folder keeps its name. A reply spoken only because of `!voice on` is skipped in quiet hours and under
-  `!mute` (`_may_speak`), since a voice message can't be sent quietly; `buzz_after_seconds` doesn't hold it back.
+  (`auto_title`): by default one `claude -p --model haiku --tools "" --no-session-persistence` request in one fixed
+  empty folder (`title-workdir` in the config folder, so only one project folder ever appears under
+  `~/.claude/projects`), 30 seconds at most (killed with its whole process group), one request at a time, with no MCP
+  servers or skills, so no tool or permission prompt is possible; the mirror watcher ignores sessions that ran in that
+  folder, falling back to the first words. The chat is renamed once (cleaned, made unique, room renamed) unless
+  `name_auto` was cleared meanwhile by a rename by hand. The files folder keeps its name. A reply spoken only because of
+  `!voice on` is skipped in quiet hours and under `!mute` (`_may_speak`), since a voice message can't be sent quietly;
+  `buzz_after_seconds` doesn't hold it back.
 
 A download starts as soon as the file arrives and gives up after 10 minutes. Claude gets it in the chat's
 turn, so a photo and the text you type after it reach Claude in that order. `!stop` and answers to a waiting
@@ -709,10 +711,10 @@ so they are deleted after `files_keep_days`. `screenshots = false` turns the com
 
 `!diff` runs git in the chat's folder and posts the short status and `--stat` summary, with the full diff of tracked
 files attached as `changes.diff`. A folder that isn't a git folder gets a note. Untracked files show in the summary
-only. It is as safe as running `git status` and `git diff` there yourself, with the known ways a repo's own settings
-can run programs switched off: hooks, the file system monitor, external diff and textconv programs, the repo's
-(not your global) clean, smudge and process filters, ssh commands, and every network transport (a lazy fetch in a
-partial clone is disabled too). Submodules are not entered (a repo's `diff.submodule = diff` is forced back to `short`, and
+only. It is as safe as running `git status` and `git diff` there yourself, with the known ways a repo's own settings can
+run programs switched off: hooks, the file system monitor, external diff and textconv programs, the repo's (not your
+global) clean, smudge and process filters, ssh commands, and every network transport (a lazy fetch in a partial clone is
+disabled too). Submodules are not entered (a repo's `diff.submodule = diff` is forced back to `short`, and
 `status.submoduleSummary` and `submodule.recurse` are off), git's own environment variables are dropped, there is no
 pager and no prompt, each call has a 15 second limit, and output is capped at `max_file_mb` or 10 MB. If the repo's
 settings can't be listed in full, it refuses with a note. It is read-only, so it also works from `wrong-number open`.
@@ -727,8 +729,8 @@ absolute, and links are followed to the real file. Folders, special files and em
 from the terminal. Anything under `~/.ssh`, `~/.gnupg`, `~/.config/wrong-number*`, `~/.config/wrongnumber*`,
 `~/.claude/.credentials*`, `~/.claude.json`, `~/.netrc`, `~/.git-credentials`, `~/.pgpass`, `~/.aws`, `~/.kube`,
 `~/.docker/config.json`, `~/.config/gh`, `~/.config/rclone`, `~/.config/continuwuity`, the keyring and password-store
-folders and browser profile folders, and files named `*.pem`, `*.key`, `id_*` or `.env*` (checked on the name you gave and
-on where the link leads) are refused with a note, unless you send `!get --force PATH`.
+folders and browser profile folders, and files named `*.pem`, `*.key`, `id_*` or `.env*` (checked on the name you gave
+and on where the link leads) are refused with a note, unless you send `!get --force PATH`.
 
 ## Searching chats
 
