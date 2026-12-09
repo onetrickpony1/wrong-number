@@ -49,7 +49,8 @@
 - Chat names typed after `new` or `resume` in the lobby are cleaned like other names (control characters out,
   100 characters at most), and a name starting with a dash is refused.
 - Lists Claude writes now show as lists: right after a line of text, nested with 2 or 3 spaces, and a numbered
-  list straight after a bullet list.
+  list straight after a bullet list. A table straight after a list shows as a table, and a code block inside a
+  list item (also a nested one) shows as code in that item.
 - Only web, mail and Matrix links (`http`, `https`, `mailto`, `matrix`) stay links; any other kind, such as
   `javascript:`, is shown as plain text. A remote image becomes a link instead of being loaded. Only `mxc://`
   pictures stay pictures.

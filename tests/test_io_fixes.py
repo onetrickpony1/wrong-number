@@ -156,6 +156,24 @@ def test_wrapped_items_stay_tight_and_years_are_not_lists():
     assert "<ol" not in html("Some text\n2024. was a good year")
 
 
+def test_a_table_right_after_a_list_stays_a_table():
+    out = html("- a\n- b\n| x | y |\n|---|---|\n| 1 | 2 |")
+    assert "<li>b</li>" in out and "<table>" in out and "<td>1</td>" in out and "| x |" not in out
+    # a line in an item that merely starts with a bar is still lazy text in the item
+    assert "<table>" not in html("- a\n- b\n| not a row")
+
+
+def test_a_fence_in_a_nested_item_is_code_in_that_item():
+    out = html("- a\n  - b\n    ```py\n    x = 1\n    - not an item\n    ```\n  - c")
+    assert "<pre><code>x = 1\n- not an item\n</code></pre>" in out
+    assert out.count("<ul>") == 2 and "c</p>\n</li>\n</ul>\n</li>\n</ul>" in out and "```" not in out
+    out = html("1. a\n   ~~~\n   if x:\n       y()\n   ~~~\n2. c\nafter")
+    assert "<pre><code>if x:\n    y()\n</code></pre>" in out and "<ol>" in out and "<p>c" in out
+    # a top-level fence after a list is untouched
+    out = html("- a\n\n```\n- code\n```")
+    assert "<li>a</li>" in out and "<code>- code\n</code>" in out
+
+
 def test_removed_entry_extras_do_not_move_to_a_new_entry(tmp_path):
     path = tmp_path / "state.json"
     path.write_text(json.dumps({"mirrors": [{"session_id": "s", "room_id": "!a", "name": "n", "cwd": "/", "x": 1}]}))

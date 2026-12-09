@@ -638,6 +638,14 @@ def parse_question_reply(question: dict[str, Any], text: str) -> str:
 
 _LIST_ITEM = re.compile(r"^([ \t]*)([-*+]|\d{1,9}[.)])[ \t]+\S")
 _RULE = re.compile(r"^ {0,3}([-*_][ \t]*){3,}$")
+_TABLE_ROW = re.compile(r"^\|.*\|[ \t]*$")
+
+
+def _dedent(line: str, columns: int) -> str:
+    """The line with up to this many columns of leading space (tabs as 4) taken off."""
+    lead = len(line) - len(line.lstrip(" \t"))
+    spaces = line[:lead].expandtabs(4)
+    return spaces[min(columns, len(spaces)):] + line[lead:]
 
 
 def fix_lists(text: str) -> str:
@@ -645,18 +653,37 @@ def fix_lists(text: str) -> str:
 
     A list straight after a text line gets a blank line before it, a numbered list straight after a
     bullet list (or the other way round) starts a new list, and nested items indented by 2 or 3
-    spaces are indented by 4 per level."""
+    spaces are indented by 4 per level. A code fence inside an item (which Python-Markdown only knows at the
+    top level) becomes an indented code block in the item, and a table straight after a list ends the list."""
     out: list[str] = []
     fence: tuple[str, int] | None = None
+    code: tuple[int, str] | None = None  # in a fence inside an item: the fence's indent, the code's new indent
     levels: list[tuple[int, int]] = []  # per open list level: its marker's indent and where its text starts
     prev_kind = ""  # "item" or "text" for the last line, "" after a blank line
     prev_marker: dict[int, bool] = {}  # indent level -> whether the last item there was numbered
     for line in text.split("\n"):
+        if fence is not None and code is not None:
+            if fence_closes(_dedent(line, code[0]), fence):
+                fence = code = None
+                out.append("")
+                prev_kind = ""
+            else:
+                out.append(code[1] + _dedent(line, code[0]) if line.strip() else "")
+            continue
         if fence is not None:
             out.append(line)
             if fence_closes(line, fence):
                 fence = None
             continue
+        if levels and line[:1] in (" ", "\t"):
+            ind = len(line[: len(line) - len(line.lstrip(" \t"))].expandtabs(4))
+            owners = [d for d, (start, _col) in enumerate(levels) if start < ind]
+            opened = fence_open(_dedent(line, levels[owners[-1]][1])) if owners else None
+            if opened and _LIST_ITEM.match(line) is None:
+                if out and out[-1].strip():
+                    out.append("")
+                fence, code = opened, (ind, " " * (4 * (len(owners) + 1)))
+                continue
         opened = fence_open(line)
         if opened:
             if prev_kind == "text" and not levels:
@@ -690,6 +717,9 @@ def fix_lists(text: str) -> str:
             prev_kind = "item"
             continue
         if line[0] not in " \t":
+            if levels and prev_kind and _TABLE_ROW.match(line):  # a table right after a list isn't part of it
+                out.append("")
+                prev_kind = ""
             if prev_kind == "":  # after a blank line, plain text ends the list; right after an item it continues it
                 levels.clear()
                 prev_marker.clear()
