@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
-from . import context, polls, quotes, render, screenshot, search
+from . import context, places, polls, quotes, registry, render, screenshot, search
 from .activity import Activity, Subagent
 from .config import Chat, Config, State, chat_files_folder, private_dir, write_new
 from .mirror import project_folder
@@ -33,7 +33,9 @@ log = logging.getLogger(__name__)
 
 LOBBY_HELP = """**wrong-number lobby.** Each chat with me is its own Claude session on this computer.
 
-- `new NAME` opens a new chat. Add `in FOLDER` to start in that folder, like `new site fixes in ~/Apps/site`.
+- `new NAME` opens a new chat. Add `in FOLDER` to start in that folder, like `new site fixes in ~/Apps/site`. A bare folder name works too (`new fix in site`): I look in your `folders` shortcuts and in ~/Apps, ~/Projects, ~/src, ~/code and your default folder.
+- `new NAME in FOLDER: MESSAGE` opens the chat and starts Claude on the message at once.
+- `recent` lists the last 10 Claude sessions on this computer. `resume N` opens number N from that list.
 - `resume SESSION-ID [NAME]` opens a chat on a session you started in a terminal.
 - `list` shows your chats and what each is doing.
 - `usage` shows how much of your Claude limits is used.
@@ -62,6 +64,7 @@ CHAT_HELP = """**Chat commands.**
 - `!retry` sends your last message to Claude again, after a crash, an error or a `!stop`.
 - `!get PATH` sends you a file from this computer: a path in this chat's folder or a full one. Secret files (keys, `.env`, wrong-number's settings) need `!get --force PATH`.
 - `!mute` stops Claude's replies here buzzing your phone (questions still do). `!mute all` silences everything, `!unmute` undoes it.
+- `!fork NAME` opens a new chat that carries on a copy of this conversation; the two then go their own ways. `!new NAME` opens a fresh chat in this chat's folder.
 - `!restart` restarts Claude in this chat. The conversation carries on.
 - `!status` shows the folder, session ID and state.
 - `!trust 10m` allows permission prompts here by themselves for 10 minutes (up to 2 hours), posting each as a record. Plans, questions, ⚠ prompts, changes outside this folder or to settings (every change, when the folder is your home), and commands naming wrong-number, `.claude` or sudo are still asked. Other commands are let through and can change anything you can. `!trust off` ends it.
@@ -75,14 +78,14 @@ is_exit = render.is_exit
 
 
 CHAT_COMMANDS = {"stop", "restart", "status", "close", "help", "agents", "agent", "model", "mode", "usage",
-                 "trust", "screen", "effort", "mcp", "context", "diff", "retry", "get"}
+                 "trust", "screen", "effort", "mcp", "context", "diff", "retry", "get", "fork", "new"}
 CHAT_COMMANDS |= NOTIFY_COMMANDS
-LOBBY_COMMANDS = {"new", "resume", "usage", "list", "ls", "chats", "find", "screen", "clear", "close", "help"}
+LOBBY_COMMANDS = {"new", "resume", "recent", "usage", "list", "ls", "chats", "find", "screen", "clear", "close", "help"}
 LOBBY_COMMANDS |= LOBBY_NOTIFY_COMMANDS
 EDIT_NOTE = "Edits don't reach Claude. Send the fixed text as a new message."
 # Lobby commands an edit may run again: they only show things or set the same setting again. The others open,
 # close or replace chats, so an edit of one (a typo fixed in `new`) would open a second chat.
-LOBBY_EDIT_COMMANDS = {"help", "list", "ls", "chats", "status", "usage", "find", "quiet"}
+LOBBY_EDIT_COMMANDS = {"help", "recent", "list", "ls", "chats", "status", "usage", "find", "quiet"}
 LOBBY_EDIT_NOTE = ("Edits don't run lobby commands that open or close chats (`new`, `resume`, `close`, `clear`) or "
                    "take screenshots. Send it as a new message.")
 ESCAPED = re.compile(r"!![^\W\d_]")  # `!!word`: sent to Claude as `!word`, past the "did you mean"
@@ -547,6 +550,7 @@ class Bridge(NotifyControls):
         self._unreadable_said: dict[tuple[str, str], float] = {}
         self._leave_fails: dict[str, tuple[int, float]] = {}  # closed room -> (failed leaves, next try)
         self.remembered = quotes.Remembered()  # recent messages in chats, to quote the one you reply to
+        self._recent: list[tuple[str, str, str]] = []  # (session ID, folder, title) as `recent` last listed them
 
     # entry points called by the transport
 
@@ -1489,6 +1493,11 @@ class Bridge(NotifyControls):
     # lobby
 
     async def _lobby(self, text: str) -> None:
+        if not re.match(r"[/!]?find(\s|$)", text, re.IGNORECASE):  # find searches for the text as typed
+            text = places.straight_quotes(text)
+        first = ""
+        if re.match(r"[/!]?new(\s|:|$)", text, re.IGNORECASE):
+            text, first = places.split_first_message(text)
         try:
             # Windows paths use backslashes, which POSIX splitting would read as escapes.
             words = shlex.split(text, posix=os.name != "nt")
@@ -1501,11 +1510,20 @@ class Bridge(NotifyControls):
         if await self.lobby_more(cmd, args):
             return
         if cmd == "new":
-            name, cwd = _split_in(args)
-            name = await self._lobby_name(name)
-            if name is None:
-                return
-            await self._new_chat(name or self._next_name(), cwd)
+            await self._lobby_new(args, first)
+        elif cmd == "recent" and not args:
+            await self.t.send(self.state.lobby, await self._recent_text(), notice=True)
+        elif cmd == "resume" and args and args[0].isascii() and args[0].isdigit():
+            n = int(args[0])
+            if not self._recent:
+                await self.t.send(self.state.lobby, "Send `recent` first, then `resume N` with a number from it.",
+                                  notice=True)
+            elif not 1 <= n <= len(self._recent):
+                await self.t.send(self.state.lobby, f"Pick a number from 1 to {len(self._recent)} from `recent`.",
+                                  notice=True)
+            else:
+                sid, cwd, title = self._recent[n - 1]
+                await self._resume(sid, args[1:], cwd, self._unique_name(title, "") if title else "")
         elif cmd == "resume" and args:
             sid = args[0]
             try:
@@ -1513,24 +1531,7 @@ class Bridge(NotifyControls):
             except ValueError:
                 await self.t.send(self.state.lobby, f"`{sid}` isn't a session ID. They look like `123e4567-e89b-12d3-a456-426614174000`.", notice=True)
                 return
-            name, cwd = _split_in(args[1:])
-            cwd = cwd or find_session_cwd(sid)
-            if not cwd:
-                await self.t.send(self.state.lobby, f"I can't find session `{sid}` on this computer. Add `in FOLDER` if it ran somewhere I don't know.", notice=True)
-                return
-            name = await self._lobby_name(name)
-            if name is None:
-                return
-            open_chat = next((c for c in self.state.open_chats() if c.session_id == sid), None)
-            if open_chat is not None:
-                await self.t.send(self.state.lobby, f"Session `{sid}` is already open in **{open_chat.name}**. "
-                                  "Use that chat.", notice=True)
-                return
-            running = self.mirrors is not None and await self.mirrors.is_running(sid, cwd)
-            if running:
-                await self.t.send(self.state.lobby, f"Session `{sid}` is still running on the computer, so the "
-                                  "new chat carries on as a copy (the two continue separately).", notice=True)
-            await self._new_chat(name or f"Resumed {sid[:8]}", cwd, session_id=sid, fork=running)
+            await self._resume(sid, args[1:])
         elif cmd == "usage":
             await self.t.send(self.state.lobby, self.usage_text(), notice=True)
         elif cmd in ("list", "ls", "chats"):
@@ -1579,8 +1580,110 @@ class Bridge(NotifyControls):
             return None
         return name[:100].strip()
 
+    async def _lobby_new(self, args: list[str], first: str = "") -> None:
+        """`new NAME [in FOLDER][: MESSAGE]`. A bare folder name is looked up; the lobby is told which folder
+        was picked, and an unclear one is refused rather than run in the home folder."""
+        lobby = self.state.lobby
+        name, cwd = _split_in(args)
+        where = ""
+        if cwd is not None:
+            folder = places.fix_case(cwd)  # None: _new_chat says it doesn't exist
+            if folder is not None and folder != os.path.expanduser(cwd):
+                where = f" in `{places.short(folder)}`"
+                cwd = folder
+        else:
+            name, word = _split_in_any(args)
+            if word:
+                found = places.resolve_folder(self.cfg, word)
+                shown = _code(word, 60)
+                if found.path:
+                    cwd = found.path
+                    where = f" in `{places.short(found.path)}`"
+                elif found.candidates:
+                    picks = " or ".join(f"`{places.short(p)}`" for p in found.candidates)
+                    head = (f"More than one folder is called `{shown}`: {picks}." if found.ambiguous
+                            else f"No folder called `{shown}`. Did you mean {picks}?")
+                    await self.t.send(lobby, f"{head} Send `new {_code(name, 60) or 'NAME'} in "
+                                      f"{places.short(found.candidates[0])}` with the folder you want. If "
+                                      f"`in {shown}` is part of the chat's name, put the name in quotes.", notice=True)
+                    return
+                else:
+                    name = " ".join(args).strip()
+                    where = (f" in `{places.short(self.cfg.cwd)}` (no folder called `{shown}`, so `in {shown}` "
+                             "is part of the name)")
+        name = await self._lobby_name(name)
+        if name is None:
+            return
+        room = await self._new_chat(name or self._next_name(), cwd, where=where,
+                                    then=", working on your message" if first else "")
+        if room and first:
+            chat = self.state.chats[room]
+            self.feed(room).add("you", first)
+            await self.t.send(room, f"**You, from the lobby:** {render.plain(first, 4000)}", notice=True, quiet=True)
+
+            async def start() -> None:
+                async with self._inbox.setdefault(room, asyncio.Lock()):
+                    if not chat.closed:
+                        await self._to_claude(self._live(chat), first, arrived=time.monotonic())
+
+            self._spawn(start())
+
+    async def _resume(self, sid: str, args: list[str], cwd: str | None = None, default_name: str = "") -> None:
+        """Open a chat on a saved session: a copy when it still runs on the computer."""
+        name, typed = _split_in(args)
+        cwd = typed or cwd or find_session_cwd(sid)
+        if not cwd:
+            await self.t.send(self.state.lobby, f"I can't find session `{sid}` on this computer. Add `in FOLDER` if it ran somewhere I don't know.", notice=True)
+            return
+        name = await self._lobby_name(name)
+        if name is None:
+            return
+        open_chat = next((c for c in self.state.open_chats() if c.session_id == sid), None)
+        if open_chat is not None:
+            await self.t.send(self.state.lobby, f"Session `{sid}` is already open in **{open_chat.name}**. "
+                              "Use that chat.", notice=True)
+            return
+        running = self.mirrors is not None and await self.mirrors.is_running(sid, cwd)
+        if running:
+            await self.t.send(self.state.lobby, f"Session `{sid}` is still running on the computer, so the "
+                              "new chat carries on as a copy (the two continue separately).", notice=True)
+        await self._new_chat(name or default_name or f"Resumed {sid[:8]}", cwd, session_id=sid, fork=running)
+
+    async def _recent_text(self) -> str:
+        """The `recent` list, numbered for `resume N`."""
+        projects = Path.home() / ".claude" / "projects"
+        found = await asyncio.to_thread(places.recent_sessions, projects)
+        sessions_dir = self.mirrors.sessions if self.mirrors is not None else registry.sessions_dir()
+        running = await asyncio.to_thread(registry.running_ids, sessions_dir)
+        self._recent = [(r.session_id, r.cwd, r.title) for r in found]
+        if not found:
+            return "No saved Claude sessions on this computer yet."
+        chats: dict[str, Chat] = {}
+        for chat in sorted(self.state.chats.values(), key=lambda c: not c.closed):  # an open chat wins
+            live = self.live.get(chat.room_id)
+            sid = (live.session.session_id if live and live.session else "") or chat.session_id
+            if sid and not (chat.fork and not (live and live.session)):
+                chats[sid] = chat
+        lines = ["**Recent Claude sessions**"]
+        now = time.time()
+        for i, r in enumerate(found, 1):
+            chat = chats.get(r.session_id)
+            if chat is not None and not chat.closed:
+                note = f"open in **{render.plain(chat.name, 60)}**"
+            elif r.session_id in running:
+                note = "running on the computer"
+            elif chat is not None:
+                note = f"closed chat **{render.plain(chat.name, 60)}**"
+            else:
+                note = ""
+            title = render.plain(r.title, 80) or "(no title yet)"
+            lines.append(f"{i}. {title} · `{places.short(r.cwd)}` · {places.ago(r.modified, now)}"
+                         + (f" ({note})" if note else ""))
+        lines.append("Send `resume N` to open one. A session still running on the computer opens as a copy.")
+        return "\n".join(lines)
+
     async def _new_chat(self, name: str, cwd: str | None, session_id: str = "", *, raise_errors: bool = False,
-                        where: str = "", fork: bool = False) -> str:
+                        where: str = "", fork: bool = False, then: str = "") -> str:
         """Open a chat. Returns its room ID ("" when it couldn't be opened)."""
         folder = os.path.expanduser(cwd) if cwd else self.cfg.cwd
 
@@ -1604,7 +1707,7 @@ class Bridge(NotifyControls):
         self._save()
         await self.dress(room, name, self.state.chats[room])
         await self._greet(room)
-        await self.t.send(self.state.lobby, f"Opened **{name}**{where}. Look for it in your chat list.", notice=True)
+        await self.t.send(self.state.lobby, f"Opened **{name}**{where}{then}. Look for it in your chat list.", notice=True)
         return room
 
     # the terminal side of a chat (wrong-number open)
@@ -1796,6 +1899,8 @@ class Bridge(NotifyControls):
             await self.t.send(room, self.usage_text(), notice=True)
         elif cmd == "context":
             await self._context_command(live)
+        elif cmd in ("fork", "new"):
+            await self._chat_spinoff(live, cmd, " ".join(args))
         elif cmd == "trust":
             await self.trust.command(live, args)
         elif cmd == "screen":
@@ -2019,6 +2124,29 @@ class Bridge(NotifyControls):
             await self.send_file(room, str(real), "")
         except (OSError, PermissionError, LookupError, RuntimeError) as exc:
             await self.t.send(room, f"I didn't send `{shown}`: {render.plain(str(exc), 200)}.", notice=True)
+    async def _chat_spinoff(self, live: Live, cmd: str, name: str) -> None:
+        """!fork NAME: a new chat on a copy of this chat's conversation. !new NAME: a fresh chat in its folder."""
+        room, chat = live.chat.room_id, live.chat
+        sid = ""
+        if cmd == "fork":
+            sid = (live.session.session_id if live.session else "") or chat.session_id
+            if not sid:
+                await self.t.send(room, "There is no conversation here to copy yet. Send a message first, or use "
+                                  "`!new NAME` for a fresh chat in this folder.", notice=True)
+                return
+        default = f"{chat.name} fork" if cmd == "fork" else self._next_name()
+        name = self._unique_name(name.strip() or default, "")
+        try:
+            await self._new_chat(name, chat.cwd, session_id=sid, fork=bool(sid), raise_errors=True,
+                                 where=f" from **{chat.name}**")
+        except LookupError as exc:
+            await self.t.send(room, str(exc), notice=True)
+            return
+        if sid:
+            await self.t.send(room, f"Opened **{name}**: a copy of this conversation that carries on separately. "
+                              "Look for it in your chat list.", notice=True)
+        else:
+            await self.t.send(room, f"Opened **{name}** in `{chat.cwd}`. Look for it in your chat list.", notice=True)
 
     async def _send_long(self, live: Live, head: str, body: str, filename: str) -> None:
         """Send a heading and text. Long text goes as a file, with the start shown."""
@@ -3059,6 +3187,23 @@ def _split_in(args: list[str]) -> tuple[str, str | None]:
         if folder and _looks_like_path(folder):
             return " ".join(args[:i]).strip(), folder
     return " ".join(args).strip(), None
+
+
+def _code(text: str, limit: int) -> str:
+    """Typed text to show inside `code`: no backticks or line breaks."""
+    return re.sub(r"[`\x00-\x1f\x7f]", " ", text).strip()[:limit]
+
+
+def _split_in_any(args: list[str]) -> tuple[str, str]:
+    """Split ``NAME words in WORDS`` at the last ``in`` into (name, the words after it), for a folder name
+    that isn't a path. ("", "") parts when there is no ``in`` with something after it."""
+    lowered = [a.casefold() for a in args]
+    if "in" in lowered:
+        i = len(lowered) - 1 - lowered[::-1].index("in")
+        folder = " ".join(args[i + 1:]).strip()
+        if folder:
+            return " ".join(args[:i]).strip(), folder
+    return " ".join(args).strip(), ""
 
 
 def _looks_like_path(text: str) -> bool:

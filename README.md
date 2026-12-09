@@ -133,7 +133,9 @@ In the lobby:
 
 | Command | What it does |
 |---|---|
-| `new NAME` | opens a new chat; add `in FOLDER` to start in that folder |
+| `new NAME` | opens a new chat; add `in FOLDER` to start in that folder. A bare folder name works (`new fix in site`): it is looked up in your `folders` shortcuts and in `~/Apps`, `~/Projects`, `~/src`, `~/code` and your default folder, and the lobby says which folder it picked |
+| `new NAME in FOLDER: MESSAGE` | opens the chat and starts Claude on the message at once |
+| `recent`, `resume N` | lists the last 10 Claude sessions on this computer (title, folder, age, open or running), opens number N |
 | `resume SESSION-ID [NAME]` | opens a chat on an existing session |
 | `list` | shows your chats and what each is doing |
 | `find TEXT` | searches what you and Claude said in all chats, newest first |
@@ -170,6 +172,8 @@ In a chat:
 | `!usage` | shows how much of your Claude limits is used |
 | `!context` | shows how full Claude's context is and what fills it (`/compact` compacts it now) |
 | `!mute`, `!mute all`, `!unmute` | replies stop buzzing (questions still do), nothing buzzes, back to normal |
+| `!fork NAME` | opens a new chat on a copy of this conversation; the two carry on separately |
+| `!new NAME` | opens a fresh chat in this chat's folder |
 | `!restart` | restarts Claude with the conversation intact |
 | `!trust 10m`, `!trust off` | allows permission prompts here by themselves for a while (up to 2 hours), each posted as a record |
 | `!diff` | shows what changed in the chat's folder (a git summary, and the full diff as a file) |

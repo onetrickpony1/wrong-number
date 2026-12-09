@@ -28,6 +28,18 @@
 - **Edits are no longer lost without a word.** Editing a command you sent in a chat (`!mdoel opus` to `!model opus`)
   runs the edited command. In the lobby only commands that show things run again, so fixing a typo in `new` doesn't open
   a second chat. Editing anything else gets a quiet note that edits don't reach Claude, so you know to send it again.
+- **Folder names in `new`.** `new fix in wrongnumber` finds `~/Apps/wrongnumber` by itself: a bare name is looked
+  up in your `folders` shortcuts in config.toml and in the folders inside `~/Apps`, `~/Projects`, `~/src`, `~/code`
+  (`folder_roots`) and your default folder, and the lobby says which folder it picked. Two folders with that name,
+  or only close names: you get the choices and no chat opens, instead of a chat that quietly works in your home
+  folder. A typed path with the wrong letter case (`~/apps/site`) is found too, and iPhone curly quotes around a
+  name work like straight ones.
+- **`new NAME in FOLDER: MESSAGE`** opens the chat and starts Claude on the message in one step.
+- **`recent` in the lobby** lists your last 10 Claude sessions with their title, folder and age, and whether a
+  chat is open on one or it still runs on the computer. `resume N` opens one by its number, as a copy when it
+  still runs.
+- **`!fork NAME` and `!new NAME` in a chat.** `!fork` opens a new chat on a copy of this conversation, so you can
+  try another way without losing this one; `!new` opens a fresh chat in the same folder.
 - **Unused chats close by themselves.** A chat nobody wrote in, and Claude didn't work in, for 3 days closes and
   leaves your chat list like one you closed (`close_idle_days`, `0` turns it off). Its session stays on disk, so
   `resume SESSION-ID` in the lobby opens it again (the closing note and the lobby list give the ID). A chat that

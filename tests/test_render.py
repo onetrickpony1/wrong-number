@@ -57,7 +57,7 @@ def test_lobby_keeps_windows_paths(make_bridge, monkeypatch, tmp_path):
     async def go():
         b, t, s = make_bridge()
 
-        async def fake_new(name, cwd, session_id=""):
+        async def fake_new(name, cwd, session_id="", **kw):
             seen["name"], seen["cwd"] = name, cwd
 
         b._new_chat = fake_new

@@ -15,6 +15,8 @@ restart wrong-number.
 | `access_token`, `device_id` | | the bot's sign-in, written by setup. Keep these secret |
 | `owner` | | your Matrix ID. Only messages from it are obeyed |
 | `default_cwd` | your home folder | folder new chats start in |
+| `folders` | `{}` | folder shortcuts for `new NAME in SHORTCUT`, like `folders = { site = "~/Apps/site", notes = "~/Documents/notes" }`. Names are matched without regard to case |
+| `folder_roots` | `["~/Apps", "~/Projects", "~/src", "~/code"]` | `new NAME in WORD` also looks for a folder called WORD directly inside each of these and inside `default_cwd`. Two folders with that name: you are asked to pick. None, but a close name: you get suggestions and no chat opens. Nothing close: `in WORD` stays part of the chat's name and the chat starts in `default_cwd`, which the lobby says |
 | `permission_mode` | `default` | Claude Code permission mode for every chat: `default`, `acceptEdits`, `auto`, `plan`, `dontAsk` or `bypassPermissions` |
 | `model` | Claude Code's own default | model for new sessions, such as `opus` or `sonnet` |
 | `claude_command` | `claude` | the Claude Code command, or its full path |

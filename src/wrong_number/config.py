@@ -86,6 +86,9 @@ class Config:
     context_warn_percent: int = 80  # one quiet note when the context gets this full (0: never)
     compact_note: bool = True  # a note when the conversation is compacted
     close_leave_delay_hours: float = 72  # a closed chat is marked replaced at once; the bot leaves it this long after
+    # `new NAME in FOLDER` looks a bare folder name up here: shortcuts first, then the folders inside these
+    folders: dict[str, str] = field(default_factory=dict)
+    folder_roots: list[str] = field(default_factory=lambda: ["~/Apps", "~/Projects", "~/src", "~/code"])
     extra: dict[str, Any] = field(default_factory=dict)
 
     @property

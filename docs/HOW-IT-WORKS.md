@@ -486,6 +486,13 @@ changed in the last minute, since a session started a moment ago may not be in t
 way, and a session that already has an open chat is refused, pointing to that chat. When the session stops, the
 chat says so; it is closed a day later unless you `!take` it.
 
+The lobby's `recent` lists the 10 newest session files in `~/.claude/projects` (subagent transcripts and side
+chains left out; at most 60 files are opened, each only at its start and its last 4 MB for the title), numbered,
+with whether a chat is open on each and whether Claude Code's `~/.claude/sessions` lists it as running. `resume N`
+opens number N from the last list shown, by the same rules as `resume ID`. `!fork NAME` in a chat opens a new chat
+that resumes this chat's session with `--fork-session`; `!new NAME` opens a fresh chat in the same folder. Both
+change the chat list, so lines typed in `wrong-number open` can't run them.
+
 `!close` (or `/exit`) in a mirror chat, or leaving its room, closes it for good: that session doesn't get a new
 chat, even while it keeps running. Its ID is kept in `state.json` until it hasn't run for a day, so a session you
 resume much later gets a chat again.
@@ -746,5 +753,7 @@ and `502` when the chat server didn't take the message.
   copy in `/usr/local/lib/wrong-number`)
 - `autojoin.py`: `wrong-number auto-join setup | remove | status`; prints the root steps and never runs as root
 - `registry.py`: reading Claude Code's running-session files (`~/.claude/sessions`)
+- `places.py`: the lobby's folder lookup for `new NAME in FOLDER` (shortcuts, `folder_roots`, letter case), the
+  `: MESSAGE` split and curly quotes, and the session list for `recent`
 - `notifying.py`: what buzzes (mute, quiet hours, long turns) and the lobby's `status`
 - `config.py`: settings and state files

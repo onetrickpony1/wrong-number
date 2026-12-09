@@ -76,3 +76,40 @@ def waiting_for(info: dict[str, Any]) -> str | None:
 def describe_wait(why: str) -> str:
     """The waitingFor value in plain words."""
     return {"permission prompt": "a permission question", "input needed": "your answer to a question"}.get(why, why)
+
+
+def running_ids(folder: Path, limit: int = 500) -> set[str]:
+    """The session IDs Claude Code lists as running on this computer. A file whose process has gone is
+    skipped where that can be told (not on Windows, where a file counts as long as it is there)."""
+    import os
+
+    found: set[str] = set()
+    try:
+        paths = sorted(folder.glob("*.json"))[:limit]
+    except OSError:
+        return found
+    for path in paths:
+        try:
+            pid = int(path.stem)
+        except ValueError:
+            continue
+        if pid <= 0:
+            continue
+        if os.name != "nt":  # os.kill on Windows ends the process
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                continue
+            except OSError:
+                pass  # someone else's process: it runs
+        sid = None
+        try:
+            with path.open("rb") as fh:
+                data = fh.read(MAX_BYTES + 1)
+            entry = json.loads(data) if len(data) <= MAX_BYTES else None
+            sid = entry.get("sessionId") if isinstance(entry, dict) and entry.get("pid") in (None, pid) else None
+        except (OSError, ValueError):
+            continue
+        if isinstance(sid, str) and sid:
+            found.add(sid)
+    return found
