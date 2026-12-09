@@ -63,7 +63,8 @@ it is muted, with quiet hours at the top.
 
 When quiet hours end (checked every minute, or at once with `quiet off`), one message in the lobby that buzzes sums
 up what happened in each chat meanwhile: questions still waiting for your answer (listed first, with the time they
-were asked), turns finished, errors and chats that closed. Each open chat's name links to it (a matrix.to link).
+were asked; also ones asked before quiet hours began), turns finished, errors and chats that closed. Chats
+on `!mute all` are left out. Each open chat's name links to it (a matrix.to link).
 At most 8 chats are listed, the rest counted. Nothing is posted when nothing happened. What is collected is kept
 in `state.json` (`quiet_away`) until it is posted, so a restart in between doesn't lose it.
 

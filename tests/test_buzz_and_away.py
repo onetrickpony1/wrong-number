@@ -219,3 +219,63 @@ def test_a_question_no_longer_waiting_says_so(make_bridge, monkeypatch):
         s.away["chats"]["!w:test"]["asked_at"] = time.mktime((2026, 12, 9, 3, 12, 0, 0, 0, -1))
         assert "1 question (no longer waiting)" in b.away_text()
     run(go())
+
+
+def test_a_question_from_before_quiet_hours_is_in_the_summary(make_bridge, monkeypatch):
+    now = clock(monkeypatch, on=False)
+
+    async def go():
+        b, t, s = make_bridge()
+        await b.on_message(s.lobby, OWNER, "new w")
+        w = "!room1:test"
+        s.quiet = "23:00-08:00"
+        await b.on_message(w, OWNER, "ask")  # asked at 22:55, before quiet hours
+        await t.wait_for(lambda: any("Allow Bash?" in x for x in t.texts(w)))
+        now["on"] = True
+        await b.check_quiet()
+        now["on"] = False
+        await b.check_quiet()  # nothing else happened: still a summary, since it waits for you
+        text = next(x for r, x, n in t.sent if r == s.lobby and "While it was quiet" in x)
+        assert "[w](https://matrix.to/#/!room1:test): ❓ waiting for your answer" in text
+        await b.on_message(w, OWNER, "no")
+        await b.shutdown()
+    run(go())
+
+
+def test_a_chat_on_mute_all_stays_out_of_the_summary(make_bridge, monkeypatch):
+    now = clock(monkeypatch, on=False)
+
+    async def go():
+        b, t, s = make_bridge()
+        await b.on_message(s.lobby, OWNER, "new c")
+        room = "!room1:test"
+        await b.on_message(room, OWNER, "!mute all")
+        s.quiet = "23:00-08:00"
+        now["on"] = True
+        await b.check_quiet()
+        await b.on_message(room, OWNER, "hello")
+        await t.wait_for(lambda: "echo:hello" in t.texts(room))
+        await t.until(lambda: not b.live[room].session.busy)
+        await asyncio.sleep(0.2)
+        s.chats[room].mute = ""
+        b.note_away(s.chats[room], "done")  # recorded, then muted again before the end: still left out
+        s.chats[room].mute = "all"
+        now["on"] = False
+        await b.check_quiet()
+        assert not any("While it was quiet" in x for x in t.texts(s.lobby))
+        await b.shutdown()
+    run(go())
+
+
+def test_more_counts_chats_not_events(make_bridge, monkeypatch):
+    clock(monkeypatch, on=True)
+    b, t, s = make_bridge()
+    s.quiet = "23:00-08:00"
+    for n in range(notifying.AWAY_CHATS + 1):
+        c = Chat(room_id=f"!c{n}:t", name=f"c{n}", cwd="/")
+        s.chats[c.room_id] = c
+        b.note_away(c, "done")
+    for _ in range(5):
+        b.note_away(s.chats[f"!c{notifying.AWAY_CHATS}:t"], "done")
+    more = notifying.AWAY_CHATS + 1 - notifying.AWAY_LINES
+    assert b.away_text().splitlines()[-1].startswith(f"- and {more} more")

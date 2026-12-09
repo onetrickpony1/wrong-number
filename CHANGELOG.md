@@ -21,7 +21,7 @@
   config, and `!buzz` shows how it stands. Saved per chat. Mute and quiet hours still win.
 - **A summary when quiet hours end.** One lobby message that buzzes lists what happened in each chat while it was
   quiet: questions still waiting for you (first, with the time), turns finished, errors and chats that closed,
-  each open chat linked. `quiet off` posts it at once. Nothing comes when nothing happened, and a restart in
+  each open chat linked. Chats on `!mute all` are left out. `quiet off` posts it at once. Nothing comes when nothing happened, and a restart in
   between doesn't lose it.
 - **"Yes, and don't ask again for this" on permission prompts.** When Claude Code would offer it in a terminal,
   the prompt gets a 🔁 reaction (or reply `this`) and lists exactly what it allows, such as `Bash(git status:*)`.

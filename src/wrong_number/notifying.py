@@ -234,8 +234,8 @@ class NotifyControls:
 
     def note_away(self, chat: Any, kind: str) -> None:
         """Remember for the summary after quiet hours: kind is "done" (a turn ended), "asked" (a question waits
-        for you), "closed" or "error". Only during quiet hours."""
-        if chat is None or not self.quiet_now():
+        for you), "closed" or "error". Only during quiet hours, and not for a chat on `!mute all`."""
+        if chat is None or not self.quiet_now() or getattr(chat, "mute", "") == "all":
             return
         away = self.state.away
         away["on"] = True
@@ -245,8 +245,13 @@ class NotifyControls:
         entry = chats.get(chat.room_id)
         if not isinstance(entry, dict):
             if len(chats) >= AWAY_CHATS:
-                away["more"] = _int0(away.get("more")) + 1  # counted, not kept: the summary stays bounded
-                self._save()
+                # Only counted, once per chat, so the summary stays bounded
+                extra = away.get("extra")
+                if not isinstance(extra, list):
+                    extra = away["extra"] = []
+                if chat.room_id not in extra and len(extra) < 10 * AWAY_CHATS:
+                    extra.append(chat.room_id)
+                    self._save()
                 return
             entry = chats[chat.room_id] = {}
         entry["name"] = chat.name
@@ -262,15 +267,19 @@ class NotifyControls:
     def away_text(self) -> str:
         """The summary of what happened while it was quiet, or "" when nothing did."""
         chats = self.state.away.get("chats")
-        if not isinstance(chats, dict):
-            return ""
+        chats = {room: e for room, e in chats.items() if isinstance(e, dict)} if isinstance(chats, dict) else {}
+        # A question still waiting is listed even when it was asked before quiet hours began
+        for chat in self.state.open_chats():
+            live = self.live.get(chat.room_id)
+            if chat.room_id not in chats and live is not None and live.waiting:
+                chats[chat.room_id] = {"name": chat.name}
         rows = []
         for room, entry in chats.items():
-            if not isinstance(entry, dict):
-                continue
             live = self.live.get(room)
             waiting = live is not None and live.waiting
             chat = self.state.chats.get(room)
+            if chat is not None and chat.mute == "all":
+                continue  # "nothing here buzzes"
             closed = bool(entry.get("closed")) or chat is None or chat.closed
             asked, done, errors = (_int0(entry.get(k)) for k in ("asked", "done", "error"))
             bits = []
@@ -298,7 +307,8 @@ class NotifyControls:
             return ""
         rows.sort(key=lambda r: r[:2])  # waiting first, then the most recent
         lines = ["🌅 **While it was quiet:**"] + [r[2] for r in rows[:AWAY_LINES]]
-        more = max(0, len(rows) - AWAY_LINES) + _int0(self.state.away.get("more"))
+        extra = self.state.away.get("extra")
+        more = max(0, len(rows) - AWAY_LINES) + (len(extra) if isinstance(extra, list) else 0)
         if more:
             lines.append(f"- and {more} more. `status` shows every chat.")
         return "\n".join(lines)
