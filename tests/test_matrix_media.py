@@ -29,6 +29,9 @@ class Rec:
         self.calls.append(("on_invite", a))
         return self.invite_ok
 
+    def files_folder_name(self, chat):
+        return chat.name
+
     def __getattr__(self, name):
         async def f(*a, **k):
             self.calls.append((name, a))
