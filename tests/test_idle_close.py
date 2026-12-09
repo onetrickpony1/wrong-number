@@ -1,6 +1,7 @@
 """Chats nobody uses close by themselves, finished subagent chats close, and `close idle` clears the rest."""
 
 import asyncio
+import json
 import os
 import time
 
@@ -216,7 +217,7 @@ def test_a_resumed_old_session_is_not_closed_again_on_the_next_tick(make_bridge,
         monkeypatch.setenv("USERPROFILE", str(tmp_path))  # Python reads the home folder from USERPROFILE on Windows
         f = tmp_path / ".claude" / "projects" / project_folder(str(tmp_path)) / f"{SID}.jsonl"
         f.parent.mkdir(parents=True)
-        f.write_text('{"cwd": "%s"}\n' % tmp_path)
+        f.write_text(json.dumps({"cwd": str(tmp_path)}) + "\n")
         stamp = time.time() - 4 * DAY
         os.utime(f, (stamp, stamp))
         b, t, s = make_bridge()
