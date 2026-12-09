@@ -1,0 +1,355 @@
+"""MatrixTransport media, invites and uploads: the owner-facing trust boundary, with a local web server and mocks."""
+import asyncio
+import os
+import sys
+from pathlib import Path
+
+import nio
+import pytest
+from aiohttp import web
+
+from wrong_number.config import Chat, State
+from wrong_number.matrix import MatrixTransport
+
+OWNER = "@me:test"
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+class Rec:
+    """A bridge that records every call."""
+
+    def __init__(self, invite_ok=True):
+        self.calls = []
+        self.invite_ok = invite_ok
+
+    async def on_invite(self, *a, **k):
+        self.calls.append(("on_invite", a))
+        return self.invite_ok
+
+    def __getattr__(self, name):
+        async def f(*a, **k):
+            self.calls.append((name, a))
+        return f
+
+
+@pytest.fixture
+def tr(cfg, tmp_path):
+    t = MatrixTransport(cfg, State(tmp_path / "state.json"))
+    t.bridge = Rec()
+    return t
+
+
+async def serve(handler):
+    app = web.Application()
+    app.router.add_get("/{tail:.*}", handler)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+    return runner, f"http://127.0.0.1:{port}"
+
+
+def test_download_writes_the_file_private_with_the_token(tr, tmp_path):
+    seen = {}
+
+    async def handler(request):
+        seen["auth"], seen["path"] = request.headers.get("Authorization"), request.path
+        return web.Response(body=b"hello" * 1000)
+
+    async def go():
+        runner, url = await serve(handler)
+        tr.cfg.homeserver = url + "/"
+        tr.client.access_token = "tok"
+        try:
+            await tr._download_to("mxc://srv.test/abc123", tmp_path / "f.bin", 1 << 20)
+        finally:
+            await runner.cleanup()
+    run(go())
+    assert (tmp_path / "f.bin").read_bytes() == b"hello" * 1000
+    assert seen["auth"] == "Bearer tok"
+    assert seen["path"] == "/_matrix/client/v1/media/download/srv.test/abc123"
+    if sys.platform != "win32":
+        assert (tmp_path / "f.bin").stat().st_mode & 0o077 == 0
+
+
+def test_download_over_the_limit_stops_and_leaves_nothing(tr, tmp_path):
+    async def handler(request):
+        return web.Response(body=b"x" * (3 << 20))
+
+    async def go():
+        runner, url = await serve(handler)
+        tr.cfg.homeserver = url
+        try:
+            with pytest.raises(RuntimeError, match="limit"):
+                await tr._download_to("mxc://srv.test/big", tmp_path / "big.bin", 1 << 20)
+        finally:
+            await runner.cleanup()
+    run(go())
+    assert not (tmp_path / "big.bin").exists()
+
+
+def test_download_error_status_leaves_nothing(tr, tmp_path):
+    async def handler(request):
+        return web.Response(status=404)
+
+    async def go():
+        runner, url = await serve(handler)
+        tr.cfg.homeserver = url
+        try:
+            with pytest.raises(RuntimeError, match="404"):
+                await tr._download_to("mxc://srv.test/gone", tmp_path / "g.bin", 1 << 20)
+        finally:
+            await runner.cleanup()
+    run(go())
+    assert not (tmp_path / "g.bin").exists()
+
+
+@pytest.mark.parametrize("bad", ["", "http://srv.test/abc", "mxc://", "mxc://srv.test", "mxc://srv.test/", "file:///etc/passwd"])
+def test_download_bad_address_is_refused_before_any_file_or_request(tr, tmp_path, bad):
+    with pytest.raises(RuntimeError, match="valid address"):
+        run(tr._download_to(bad, tmp_path / "n.bin", 100))
+    assert not (tmp_path / "n.bin").exists()
+
+
+def test_download_never_overwrites_an_existing_file_or_follows_a_link(tr, tmp_path):
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep me")
+    with pytest.raises(FileExistsError):
+        run(tr._download_to("mxc://srv.test/abc", victim, 100))
+    assert victim.read_text() == "keep me"  # a failed O_EXCL open must not delete it either
+    if sys.platform != "win32":
+        link = tmp_path / "link.bin"
+        os.symlink(victim, link)
+        with pytest.raises(FileExistsError):
+            run(tr._download_to("mxc://srv.test/abc", link, 100))
+        assert victim.read_text() == "keep me"
+
+
+def test_media_address_pieces_are_quoted_into_the_url(tr, tmp_path):
+    seen = {}
+
+    async def handler(request):
+        seen["raw"] = request.raw_path
+        return web.Response(body=b"x")
+
+    async def go():
+        runner, url = await serve(handler)
+        tr.cfg.homeserver = url
+        try:
+            await tr._download_to("mxc://srv.test/a%2F..%2Fb", tmp_path / "q.bin", 100)
+        finally:
+            await runner.cleanup()
+    run(go())
+    assert seen["raw"].startswith("/_matrix/client/v1/media/download/srv.test/")
+    assert "/../" not in seen["raw"]
+
+
+def media_event(sender=OWNER, size=None, name="note.txt", url="mxc://srv.test/abc"):
+    info = {"mimetype": "text/plain"}
+    if size is not None:
+        info["size"] = size
+    return nio.Event.parse_event({"type": "m.room.message", "event_id": "$ev123456", "sender": sender,
+                                  "origin_server_ts": 1,
+                                  "content": {"msgtype": "m.file", "body": name, "filename": name, "url": url,
+                                              "info": info}})
+
+
+def test_media_from_someone_else_is_ignored(tr):
+    sent = []
+
+    async def send(room, text, **k):
+        sent.append(text)
+
+    tr.send = send
+    room = nio.MatrixRoom("!r:test", tr.cfg.user_id)
+    run(tr._on_media(room, media_event(sender="@evil:test")))
+    assert tr.bridge.calls == [] and sent == []
+
+
+def test_media_over_the_limit_is_refused_with_a_notice_and_not_passed_on(tr):
+    sent = []
+
+    async def send(room, text, **k):
+        sent.append((text, k))
+
+    tr.send = send
+    tr.cfg.max_file_mb = 1
+    room = nio.MatrixRoom("!r:test", tr.cfg.user_id)
+    run(tr._on_media(room, media_event(size=5 << 20)))
+    assert tr.bridge.calls == []
+    assert "over the 1 MB limit" in sent[0][0] and sent[0][1].get("notice") is True
+
+
+def test_media_is_downloaded_into_the_chats_folder_when_the_bridge_asks(tr, cfg):
+    async def handler(request):
+        return web.Response(body=b"payload")
+
+    async def go():
+        runner, url = await serve(handler)
+        tr.cfg.homeserver = url
+        tr.state.chats["!r:test"] = Chat(room_id="!r:test", name="work", cwd=str(cfg.default_cwd))
+        got = {}
+
+        async def on_media(room, sender, kind, fetch, name, mime, caption=""):
+            got.update(room=room, sender=sender, kind=kind, name=name, mime=mime, path=await fetch("work"))
+
+        tr.bridge.on_media = on_media
+        room = nio.MatrixRoom("!r:test", cfg.user_id)
+        try:
+            await tr._on_media(room, media_event())
+        finally:
+            await runner.cleanup()
+        return got
+    got = run(go())
+    assert got["kind"] == "file" and got["sender"] == OWNER and got["mime"] == "text/plain"
+    p = Path(got["path"])
+    assert p.read_bytes() == b"payload" and p.parent.parent == cfg.files and p.name.endswith("note.txt")
+
+
+def test_media_in_a_room_that_is_not_a_chat_fails_in_the_bridges_fetch(tr, cfg):
+    async def go():
+        err = {}
+
+        async def on_media(room, sender, kind, fetch, name, mime, caption=""):
+            try:
+                await fetch("x")
+            except RuntimeError as exc:
+                err["e"] = str(exc)
+
+        tr.bridge.on_media = on_media
+        await tr._on_media(nio.MatrixRoom("!lobby:test", cfg.user_id), media_event())
+        return err
+    assert "isn't an open chat" in run(go())["e"]
+
+
+# invites
+
+
+def invite(sender, who="@bot:test", membership="invite"):
+    return nio.Event.parse_event({"type": "m.room.member", "event_id": "$i", "sender": sender, "state_key": who,
+                                  "origin_server_ts": 1, "content": {"membership": membership}})
+
+
+def test_invite_from_a_non_owner_is_refused_and_never_joined(tr):
+    left, joined = [], []
+
+    async def room_leave(room_id, reason=""):
+        left.append(room_id)
+
+    async def join(room_id):
+        joined.append(room_id)
+
+    tr.room_leave, tr.join = room_leave, join
+    tr.bridge = Rec(invite_ok=False)
+    tr.cfg.user_id = "@bot:test"
+    room = nio.MatrixRoom("!x:test", "@bot:test")
+    run(tr._on_invite(room, invite("@stranger:test")))
+    assert left == ["!x:test"] and joined == []
+    assert [c[0] for c in tr.bridge.calls] == ["on_invite"]
+
+
+def test_invite_for_somebody_else_or_a_leave_is_ignored(tr):
+    tr.cfg.user_id = "@bot:test"
+    room = nio.MatrixRoom("!x:test", "@bot:test")
+    run(tr._on_invite(room, invite(OWNER, who="@other:test")))
+    run(tr._on_invite(room, invite(OWNER, membership="leave")))
+    assert tr.bridge.calls == []
+
+
+def test_invite_to_a_room_with_other_people_is_left_with_a_notice(tr, monkeypatch):
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr("wrong_number.matrix.asyncio.sleep", lambda s: real_sleep(0))
+    sent, left = [], []
+
+    async def join(room_id):
+        return nio.JoinResponse(room_id)
+
+    async def room_leave(room_id, reason=""):
+        left.append(room_id)
+
+    async def others(room_id):
+        return {"@guest:test"}
+
+    async def send(room, text, **k):
+        sent.append(text)
+
+    tr.cfg.user_id = "@bot:test"
+    tr.join, tr.room_leave, tr._others_in, tr.send = join, room_leave, others, send
+    room = nio.MatrixRoom("!x:test", "@bot:test")
+    run(tr._on_invite(room, invite(OWNER)))
+    assert left == ["!x:test"] and "@guest:test" in sent[0]
+    names = [c[0] for c in tr.bridge.calls]
+    assert "on_owner_left" in names and "on_joined" not in names
+
+
+# send_file
+
+
+class Upl:
+    def __init__(self, ok=True):
+        self.ok = ok
+        self.calls = []
+
+    async def upload(self, fh, content_type, filename, filesize):
+        self.calls.append((content_type, filename, filesize, fh.read()))
+        return (nio.UploadResponse("mxc://srv.test/up") if self.ok else nio.UploadError("no")), None
+
+
+def capture(tr):
+    sent = []
+
+    async def room_send(room_id, kind, content):
+        sent.append((room_id, kind, content))
+        return "$sent"
+
+    tr._room_send = room_send
+    return sent
+
+
+def test_send_file_uploads_and_posts_a_file_message(tr, tmp_path):
+    f = tmp_path / "report.txt"
+    f.write_text("data")
+    up = Upl()
+    tr.client.upload = up.upload
+    sent = capture(tr)
+    assert run(tr.send_file("!r:test", str(f), caption="see")) == "$sent"
+    assert up.calls == [("text/plain", "report.txt", 4, b"data")]
+    content = sent[0][2]
+    assert content["msgtype"] == "m.file" and content["url"] == "mxc://srv.test/up"
+    assert content["body"] == "see" and content["filename"] == "report.txt" and content["info"]["size"] == 4
+
+
+def test_send_file_uses_the_already_opened_file_the_bridge_checked(tr, tmp_path):
+    f = tmp_path / "pic.png"
+    f.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 20)
+    up = Upl()
+    tr.client.upload = up.upload
+    sent = capture(tr)
+    with f.open("rb") as fh:
+        fh.read(3)  # the bridge may have read some: the transport must rewind
+        run(tr.send_file("!r:test", str(f), fileobj=fh))
+    assert up.calls[0][3] == f.read_bytes()
+    assert sent[0][2]["msgtype"] == "m.image"
+
+
+def test_send_voice_message_is_marked_as_voice(tr, tmp_path):
+    f = tmp_path / "v.ogg"
+    f.write_bytes(b"OggS")
+    tr.client.upload = Upl().upload
+    sent = capture(tr)
+    run(tr.send_file("!r:test", str(f), voice_seconds=2.5))
+    c = sent[0][2]
+    assert c["msgtype"] == "m.audio" and "org.matrix.msc3245.voice" in c
+    assert c["info"]["duration"] == 2500 and c["filename"] == "voice-message.ogg" and c["body"] == "Voice message"
+
+
+def test_failed_upload_posts_nothing_and_returns_empty(tr, tmp_path):
+    f = tmp_path / "a.txt"
+    f.write_text("x")
+    tr.client.upload = Upl(ok=False).upload
+    sent = capture(tr)
+    assert run(tr.send_file("!r:test", str(f))) == "" and sent == []

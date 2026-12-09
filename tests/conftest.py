@@ -7,6 +7,7 @@ import pytest
 from wrong_number.config import Config, State
 
 FAKE = Path(__file__).with_name("fake_claude.py")
+REAL_HOME = Path.home()  # read at import time, before any fixture moves HOME
 
 
 class FakeTransport:
@@ -104,6 +105,21 @@ class FakeTransport:
 def no_autojoin_here(monkeypatch):
     """Tests don't depend on whether this computer runs the auto-join helper."""
     monkeypatch.setattr("wrong_number.core.autojoin_active", lambda: False)
+
+
+@pytest.fixture(autouse=True)
+def isolated_home(tmp_path_factory, monkeypatch):
+    """No test may touch the real home: every home-like variable points into a per-test temp folder."""
+    h = tmp_path_factory.mktemp("home")  # beside tmp_path, not inside it: chats work in tmp_path and must not "hold" home
+    for name in ("WRONGNUMBER_HOME", "WRONG_NUMBER_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("WRONG_NUMBER_HOME", str(h / "wrong-number"))
+    monkeypatch.setenv("HOME", str(h))
+    monkeypatch.setenv("USERPROFILE", str(h))
+    monkeypatch.setenv("APPDATA", str(h / "AppData"))
+    for var, sub in (("CONFIG", ".config"), ("STATE", ".local/state"), ("DATA", ".local/share"), ("CACHE", ".cache")):
+        monkeypatch.setenv(f"XDG_{var}_HOME", str(h / sub))
+    return h
 
 
 @pytest.fixture

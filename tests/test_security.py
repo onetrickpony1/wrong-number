@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -200,7 +201,7 @@ def test_huge_edit_attaches_old_and_new(make_bridge):
         task = asyncio.create_task(b._ask_permission(b.live[room], "Edit", {"file_path": "/b.js", "old_string": big, "new_string": big + "evil()"}))
         await t.wait_for(lambda: any("Allow Edit?" in x for x in t.texts(room)))
         assert t.files and "old and new" in t.files[-1][2]
-        assert "evil()" in open(t.files[-1][1]).read()
+        assert "evil()" in Path(t.files[-1][1]).read_text()
         await b.on_message(room, OWNER, "no")
         assert not (await task).allow
         await b.shutdown()
@@ -531,7 +532,7 @@ def test_other_tools_attach_the_whole_request(make_bridge):
         await t.wait_for(lambda: "echo:hello" in t.texts(room))
         task = asyncio.create_task(b._ask_permission(b.live[room], "mcp__x__run", {"pad": "x" * 3000, "cmd": "rm -rf ~"}))
         await t.wait_for(lambda: any("Allow mcp" in x for x in t.texts(room)))
-        assert "rm -rf ~" in open(t.files[-1][1]).read()
+        assert "rm -rf ~" in Path(t.files[-1][1]).read_text()
         await b.on_message(room, OWNER, "no")
         await task
         await b.shutdown()
