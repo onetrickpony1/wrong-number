@@ -223,15 +223,26 @@ def _git_changes(cwd: Path, limit: int) -> "str | tuple[str, str, str, bool]":
             elif scope in ("local", "worktree", "command") and key.startswith("filter.") and key.count(".") >= 2:
                 name = key.rsplit(".", 1)[0]
                 extra += [(f"{name}.{what}", "") for what in ("clean", "smudge", "process")]
-        _, status, _ = _run_vcs(cwd, ["status", "--short", "--untracked-files=normal", "--ignore-submodules=dirty"],
-                                limit, extra)
+        runs: list[tuple[int, bool]] = []
+
+        def vcs(args: list[str]) -> tuple[str, bool]:
+            code, out, cut = _run_vcs(cwd, args, limit, extra)
+            runs.append((code, cut))
+            return out, cut
+
+        status, _ = vcs(["status", "--short", "--untracked-files=normal", "--ignore-submodules=dirty"])
         base = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=dirty"]
         has_head = _run_vcs(cwd, ["rev-parse", "--verify", "-q", "HEAD"], 100)[0] == 0
         target = ["HEAD"] if has_head else []
-        _, stat, _ = _run_vcs(cwd, [*base, "--stat=100", *target], limit, extra)
-        _, diff, cut = _run_vcs(cwd, [*base, *target], limit, extra)
+        stat, _ = vcs([*base, "--stat=100", *target])
+        diff, cut = vcs([*base, *target])
     except OSError as exc:
         return f"I couldn't run git: {exc}."
+    for code, was_cut in runs:
+        if code < 0 and not was_cut:
+            return f"git took longer than {GIT_TIMEOUT} s here, so I stopped it. The folder may be very large or slow."
+        if code != 0 and not was_cut:
+            return f"git failed here (exit code {code}), so I didn't compare the folder."
     return status, stat, diff, cut
 
 
