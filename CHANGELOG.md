@@ -89,6 +89,8 @@
   restarts with it once it is idle and the conversation carries on. `!effort` shows it, `!effort default` resets it.
 
 ### Fixes
+- `!diff` no longer runs programs from a submodule's own settings when the repo sets `diff.submodule = diff` and a
+  submodule moved to a new commit. Submodule changes always show as a short summary.
 - `!take` on a session that still runs on the computer no longer opens a second mirror chat for the original once
   your first message starts the copy. It also closes the "Waiting for you on the computer" alert in the new chat.
 - `resume SESSION-ID` in the lobby of a session that still runs on the computer now opens a copy, like `!take`,

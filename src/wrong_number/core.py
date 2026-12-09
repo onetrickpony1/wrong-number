@@ -178,7 +178,10 @@ def _run_vcs(cwd: Path, args: list[str], limit: int,
                GIT_NO_LAZY_FETCH="1", LC_ALL="C.UTF-8")
     # Overrides go in the environment, not on the command line: a key there may hold "=" (a filter name can)
     overrides = [("core.fsmonitor", "false"), ("core.hooksPath", "/dev/null"), ("core.quotepath", "false"),
-                 ("core.sshCommand", ""), ("protocol.allow", "never"), *(extra or [])]
+                 ("core.sshCommand", ""), ("protocol.allow", "never"),
+                 # A "diff" submodule summary runs a child git diff in the submodule, under its own config
+                 ("diff.submodule", "short"), ("status.submoduleSummary", "false"), ("submodule.recurse", "false"),
+                 *(extra or [])]
     env["GIT_CONFIG_COUNT"] = str(len(overrides))
     for i, (key, value) in enumerate(overrides):
         env[f"GIT_CONFIG_KEY_{i}"] = key
@@ -236,7 +239,8 @@ def _git_changes(cwd: Path, limit: int) -> "str | tuple[str, str, str, bool]":
             return out, cut
 
         status, _ = vcs(["status", "--short", "--untracked-files=normal", "--ignore-submodules=dirty"])
-        base = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=dirty"]
+        base = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--submodule=short",
+                "--ignore-submodules=dirty"]
         has_head = _run_vcs(cwd, ["rev-parse", "--verify", "-q", "HEAD"], 100)[0] == 0
         target = ["HEAD"] if has_head else []
         stat, _ = vcs([*base, "--stat=100", *target])

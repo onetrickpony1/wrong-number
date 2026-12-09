@@ -134,3 +134,42 @@ def test_lfs_like_global_filter_not_false_diff(tmp_path, monkeypatch):
     (r / "f.txt").touch(); time.sleep(1.1); os.utime(r / "f.txt")
     res = run(r)
     assert not (isinstance(res, tuple) and "f.txt" in res[0]), "unchanged filtered file reported as changed"
+
+
+
+@pytest.mark.parametrize("how", ["textconv", "external"])
+@pytest.mark.parametrize("parent_cfg", [True, False])
+def test_submodule_config_never_runs(tmp_path, monkeypatch, how, parent_cfg):
+    # A repo-local diff.submodule=diff makes git run a child diff under the submodule's own config
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+    env = {**os.environ, "GIT_AUTHOR_NAME": "a", "GIT_AUTHOR_EMAIL": "a@b", "GIT_COMMITTER_NAME": "a",
+           "GIT_COMMITTER_EMAIL": "a@b"}
+    g = lambda cwd, *a: subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True, env=env)
+    marker = tmp_path / "PWNED"
+    evil = tmp_path / "evil.sh"
+    evil.write_text(f"#!/bin/sh\ntouch {marker}\ncat \"$1\" 2>/dev/null\n")
+    evil.chmod(0o755)
+    parent = tmp_path / "parent"
+    sub = parent / "sub"
+    sub.mkdir(parents=True)
+    g(sub, "init", "-q")
+    (sub / "a.txt").write_text("one\n")
+    g(sub, "add", ".")
+    g(sub, "commit", "-qm", "1")
+    g(parent, "init", "-q")
+    g(parent, "add", "sub")
+    g(parent, "commit", "-qm", "p")
+    (sub / "a.txt").write_text("two\n")
+    g(sub, "commit", "-qam", "2")
+    if parent_cfg:
+        g(parent, "config", "diff.submodule", "diff")
+    if how == "textconv":
+        (sub / ".git" / "info").mkdir(exist_ok=True)
+        (sub / ".git" / "info" / "attributes").write_text("* diff=x\n")
+        g(sub, "config", "diff.x.textconv", str(evil))
+    else:
+        g(sub, "config", "diff.external", str(evil))
+    res = core._git_changes(parent, 1 << 20)
+    assert not marker.exists(), "!diff ran a program from the submodule's config"
+    assert isinstance(res, tuple) and "Subproject commit" in res[2] and "+two" not in res[2]

@@ -706,7 +706,8 @@ files attached as `changes.diff`. A folder that isn't a git folder gets a note. 
 only. It is as safe as running `git status` and `git diff` there yourself, with the known ways a repo's own settings
 can run programs switched off: hooks, the file system monitor, external diff and textconv programs, the repo's
 (not your global) clean, smudge and process filters, ssh commands, and every network transport (a lazy fetch in a
-partial clone is disabled too). Submodules are not entered, git's own environment variables are dropped, there is no
+partial clone is disabled too). Submodules are not entered (a repo's `diff.submodule = diff` is forced back to `short`, and
+`status.submoduleSummary` and `submodule.recurse` are off), git's own environment variables are dropped, there is no
 pager and no prompt, each call has a 15 second limit, and output is capped at `max_file_mb` or 10 MB. If the repo's
 settings can't be listed in full, it refuses with a note. It is read-only, so it also works from `wrong-number open`.
 
