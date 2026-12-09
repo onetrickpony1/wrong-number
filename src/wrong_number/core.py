@@ -2266,7 +2266,7 @@ class Bridge(NotifyControls):
                 event_id = end["event"]
                 if not event_id and live.segment == end["segment"]:
                     event_id = created  # the first send of this segment landed after the snapshot
-                done = await self._write_progress(live, event_id, end["text"].replace(context.MARK, "", 1))
+                done = await self._write_progress(live, event_id, context.fill(end["text"], ""))
                 if live.progress_event == event_id:
                     live.progress_event = ""
             done_line = (done, end["text"], True)
@@ -2306,7 +2306,7 @@ class Bridge(NotifyControls):
             part = context.context_part(self.cfg, usage)
             if done_line and done_line[0] and part:
                 event_id, line, notice = done_line
-                await self.t.edit(live.chat.room_id, event_id, line.replace(context.MARK, part, 1), notice=notice)
+                await self.t.edit(live.chat.room_id, event_id, context.fill(line, part), notice=notice)
             note, warned = context.warning(self.cfg, usage, live.chat.context_warned)
             if warned != live.chat.context_warned:
                 live.chat.context_warned = warned

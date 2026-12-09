@@ -105,7 +105,7 @@ class NotifyControls:
         extra = "" if self.cfg.show_tools and end.get("text") else end.get("context", "")
         if end["turn_text"]:
             if after > 0 and long_enough and self.buzzes(live.chat, "reply"):
-                preview = render.plain(end["turn_text"][-1], 150)
+                preview = context.clean(render.plain(end["turn_text"][-1], 150))
                 line, notice = f"✓ Done after {_duration(took)}{extra}: {preview}", False
             else:
                 return None
@@ -115,7 +115,7 @@ class NotifyControls:
             notice = not buzz
         else:
             return None
-        event_id = await self.t.send(room, line.replace(context.MARK, "", 1), notice=notice)
+        event_id = await self.t.send(room, context.fill(line, ""), notice=notice)
         return (event_id, line, notice) if extra else None
 
     def notify_line(self, holder: Any) -> str:

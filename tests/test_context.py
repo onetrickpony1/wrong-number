@@ -348,3 +348,53 @@ def test_warning_and_cost_rules():
     assert context.cost_shown("auto", "") is False
     assert context.cost_shown(True, "none") is True and context.cost_shown("never", "apiKeyHelper") is False
     assert context.money(0.0123) == "$0.01" and context.money(0.001) == "<$0.01" and context.money(2.5) == "$2.50"
+
+
+def _bare_session():
+    async def noop(*a):
+        pass
+
+    async def perm(*a):
+        return Decision(False, "no")
+    return ClaudeSession(Handlers(text=noop, tool=noop, permission=perm, busy=noop, session_id=noop, ended=noop),
+                         cwd="/")
+
+
+def test_cost_per_turn_and_folded_results():
+    """Differences of the process total; a turn without a total folds into the next; a resumed process's first
+    turn shows none (from the round 2 review)."""
+    s = _bare_session()
+    s._cost_seen = 0.0
+    s._turn_cost(0.0025)
+    assert abs(s.turn_cost - 0.0025) < 1e-9
+    s._turn_cost(0.0047)
+    assert abs(s.turn_cost - 0.0022) < 1e-9
+    s._turn_cost(None)
+    assert s.turn_cost is None
+    s._turn_cost(0.0054)
+    assert abs(s.turn_cost - 0.0007) < 1e-9
+    s2 = _bare_session()
+    s2._cost_seen = None
+    s2._turn_cost(1.0)
+    assert s2.turn_cost is None
+    s2._turn_cost(1.5)
+    assert abs(s2.turn_cost - 0.5) < 1e-9
+
+
+def test_placeholder_character_in_a_step_line_does_not_take_the_figure():
+    """A Nerd Font glyph (U+E000, the same private use character as context.MARK) in a step above the Done line:
+    the figure still lands at the end of the Done line, and nothing sent carries the character."""
+    from wrong_number.activity import Activity
+
+    a = Activity()
+    a.feed({"type": "assistant", "parent_tool_use_id": None, "message": {"content": [
+        {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": f"echo {context.MARK} glyph"}}]}})
+    template = a.render(done=True, extra=context.MARK + " · $0.01")
+    assert template.count(context.MARK) == 1
+    sent = context.fill(template, "")
+    assert context.MARK not in sent and sent.splitlines()[-1].endswith(", 1 step · $0.01")
+    edited = context.fill(template, " · 42% context")
+    assert edited.splitlines()[-1].endswith(", 1 step · 42% context · $0.01")
+    assert "42%" not in edited.splitlines()[0] and context.MARK not in edited
+    # Without the clean-up the step's own character would come last only by luck: fill takes the last one
+    assert context.fill(f"a{context.MARK}b{context.MARK}", "X") == f"a{context.MARK}bX"

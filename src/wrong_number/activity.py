@@ -12,6 +12,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+from .context import clean
 from .render import one_line, plain, tool_summary
 
 AGENT_TOOLS = ("Agent", "Task")
@@ -282,6 +283,7 @@ class Activity:
             out.append(f"… {self.dropped} earlier step{'s' if self.dropped != 1 else ''}")
         out += self.lines
         out += [self.agents[a].line() for a in self.segment_agents if a in self.agents]
+        out = [clean(line) for line in out]  # the Done line's placeholder (context.MARK) is the only one
         if segment_end:
             return "\n".join(out)
         if done:

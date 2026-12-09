@@ -6,8 +6,21 @@ from __future__ import annotations
 
 from typing import Any
 
-# Where the context figure goes in a Done line: it comes a moment after the line is posted, by an edit
+# Where the context figure goes in a Done line: it comes a moment after the line is posted, by an edit. A private
+# use character, which Nerd Font glyphs also use: it is taken out of the text around it (clean), and only the
+# last one, the one put there, is replaced (fill).
 MARK = "\ue000"
+
+
+def clean(text: str) -> str:
+    """Text from Claude or a tool, without the placeholder character."""
+    return text.replace(MARK, "")
+
+
+def fill(line: str, part: str) -> str:
+    """line with its placeholder (the last MARK) replaced by part."""
+    head, mark, tail = line.rpartition(MARK)
+    return head + part + tail if mark else line
 
 
 def percent(usage: dict[str, Any]) -> int | None:
