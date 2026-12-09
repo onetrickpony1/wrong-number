@@ -377,9 +377,10 @@ class _Tee:
 
 
 ANSWER_GAP = 1.5  # seconds a question is up before a typed answer counts
-# Waits before trying a failed delayed leave again: the next three minute checks, then longer. After the last
-# one the room is given up on (the auto-join helper or you can still leave it).
-LEAVE_RETRY_WAITS = (0, 0, 0, 300, 900, 3600, 3600, 3600, 3600, 3600, 3600)
+# Waits before trying a failed delayed leave again: the next three minute checks, 5 and 15 minutes, hourly for a
+# day, then every 6 hours, so a server down for days is still waited out. After the last one (about 3.5 days)
+# the room is given up on (the auto-join helper or you can still leave it).
+LEAVE_RETRY_WAITS = (0, 0, 0, 300, 900) + (3600,) * 24 + (6 * 3600,) * 10
 
 SessionFactory = Callable[..., ClaudeSession]
 

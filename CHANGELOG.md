@@ -73,7 +73,8 @@
   note saying it is closed and how to resume it. Element Web shows such a chat with a "replaced" banner, and a
   mention badge from the server's default rule for the mark, until the leave. Chats that are already stuck in
   Element X need one "Clear cache" (Settings, Advanced). A leave the server keeps refusing is tried less and less
-  often and given up on after about six hours, instead of a log entry with the full error every minute.
+  often and given up on after about three and a half days, instead of a log entry with the full error every
+  minute.
   After `clear`, the old lobby (and chats closed meanwhile) is marked only once you have joined the new lobby,
   since Element X kept listing it while the new lobby was only an invite. Leaving an old lobby early no longer
   brings back chats that pointed at it after a "Clear cache".

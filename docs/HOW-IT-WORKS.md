@@ -401,10 +401,11 @@ way, its subagents are marked stopped, background ones included.
   phone asleep when the chat closed sees it only when it next syncs, so the bot's marked leave (and with it the
   helper's) waits `close_leave_delay_hours` (72). The rooms waiting are kept in `state.json` as `leave_due` and
   checked every minute, so a restart keeps them. A leave the server keeps refusing is tried at the next three
-  checks, then less and less often, and given up on (one log line) after about six hours. A message or file you
-  send in such a room meanwhile gets "This chat is closed." and how to resume it; nothing reaches Claude. If you
-  leave it yourself, or someone else joins, the bot leaves at once. Rooms you made and invited the bot to, rooms
-  the bot didn't make, and the lobby itself with no new one aren't marked, and are left at once as before.
+  checks, then less and less often (hourly for a day, then every 6 hours), and given up on (one log line) after
+  about three and a half days. A message or file you send in such a room meanwhile gets "This chat is closed."
+  and how to resume it; nothing reaches Claude. If you leave it yourself, or someone else joins, the bot leaves
+  at once. Rooms you made and invited the bot to, rooms the bot didn't make, and the lobby itself with no new one
+  aren't marked, and are left at once as before.
   Element X hides a marked room only when you have joined the room the mark points at (an invite isn't enough),
   and doesn't look again when you join it later. So after `clear`, until you have joined the new lobby (your join
   as the bot sees it, or the server's member list at the minute check), the old lobby and chats closed meanwhile

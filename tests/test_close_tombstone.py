@@ -276,10 +276,11 @@ def test_a_leave_that_keeps_failing_backs_off_and_is_given_up(make_bridge, caplo
         t.leave = broken
         now = 1000.0
         with caplog.at_level(logging.WARNING, logger="wrong_number"):
-            for _ in range(24 * 60):  # a day of minute checks
+            for _ in range(5 * 24 * 60):  # five days of minute checks
                 await b.leave_closed(now=now)
                 now += 60
         assert len(tries) == len(LEAVE_RETRY_WAITS) + 1  # not every minute
+        assert sum(LEAVE_RETRY_WAITS) >= 3 * 86400  # a server down for days is waited out
         assert "!x:test" not in s.leave_due and "!x:test" not in State(s.path).leave_due
         traces = [r for r in caplog.records if r.exc_info]
         assert len(traces) == 1  # the traceback once, then one line per try
