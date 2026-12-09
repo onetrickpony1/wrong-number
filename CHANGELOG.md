@@ -43,6 +43,11 @@
 - **`!mcp`** shows each MCP server (connector) by name with whether it is connected, pending, failed or needs
   signing in, and `!mcp reconnect NAME` retries one. When Claude starts, a chat names the servers that failed or
   need signing in. Server settings, which can hold tokens, are never shown.
+- **Replies tell Claude which message you mean.** Reply to one of Claude's messages, a progress line, a file, a
+  diff or one of your own messages, and Claude gets that message quoted with your text (long ones are shortened
+  in the middle). It works for voice messages sent as replies too, and for messages from before a restart, which
+  are fetched from the server. Messages from anyone else are named but not shown. A reply on the waiting
+  question still answers it, and a voice reply to another message no longer does.
 - **`!effort low|medium|high|xhigh|max`** sets how hard Claude thinks in one chat, saved like `!model`. Claude
   restarts with it once it is idle and the conversation carries on. `!effort` shows it, `!effort default` resets it.
 

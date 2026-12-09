@@ -30,6 +30,15 @@ class FakeTransport:
         self.tombstones: list[tuple[str, str, str]] = []  # (room, replacement room, body)
         self.not_ours: set[str] = set()  # rooms the bot didn't make: tombstone refuses them
         self.event = asyncio.Event()
+        self.server_events: dict[tuple[str, str], dict] = {}  # what get_event finds on the "server"
+        self.fetched: list[tuple[str, str]] = []
+        self.fetch_fails = False
+
+    async def get_event(self, room_id, event_id):
+        self.fetched.append((room_id, event_id))
+        if self.fetch_fails:
+            raise RuntimeError("the server didn't answer")
+        return self.server_events.get((room_id, event_id))
 
     async def send(self, room_id, text, *, notice=False, reply_to=""):
         self.sent.append((room_id, text, notice))

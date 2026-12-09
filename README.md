@@ -25,6 +25,9 @@ Claude:             Fixed: the handler was attached twice. Tests pass. Want me t
   your computer for Claude to open. English voice messages are transcribed on your computer (nothing is sent
   anywhere else), and you see what was heard. Claude sends files back with `wrong-number send`, and images show
   inline.
+- **Reply to point at something.** Reply to one of Claude's messages, a progress line, a file or your own message
+  and write "do this one in TypeScript": Claude gets the message you replied to with your words, so it knows
+  which one you mean.
 - **Permission prompts in the chat.** Tap 👍 or 👎, or reply `yes`, `no` or `always`. A yes with only words such
   as please, thanks, go ahead or do it (`yes please`, `ok go ahead`, `Yep 👍`) is a yes too. Any other reply,
   like `yes but not the lockfile`, is a no, Claude gets your words as the reason, and the prompt is marked that

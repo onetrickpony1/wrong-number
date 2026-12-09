@@ -168,6 +168,26 @@ class MatrixTransport:
             "m.selections": answer_ids, "m.relates_to": relates})) and ok
         return ok
 
+    async def get_event(self, room_id: str, event_id: str) -> dict | None:
+        """A message from the server (the one you replied to, when the bridge doesn't remember it): its sender,
+        msgtype, text (without a reply's quoted fallback) and file name. None when it can't be had."""
+        try:
+            resp = await self.client.room_get_event(room_id, event_id)
+        except Exception:
+            log.debug("fetching %s failed", event_id, exc_info=True)
+            return None
+        source = getattr(getattr(resp, "event", None), "source", None)
+        if not isinstance(source, dict):
+            return None
+        content = source.get("content") if isinstance(source.get("content"), dict) else {}
+        body = content.get("body") if isinstance(content.get("body"), str) else ""
+        relates = content.get("m.relates_to")
+        if isinstance(relates, dict) and _reply_to(relates):
+            body = render.strip_reply_fallback(body)
+        filename = content.get("filename") if isinstance(content.get("filename"), str) else ""
+        return {"sender": str(source.get("sender") or ""), "msgtype": str(content.get("msgtype") or ""),
+                "body": body, "filename": filename}
+
     async def mark_read(self, room_id: str, event_id: str) -> None:
         """A read receipt, so a message the bot handles without replying doesn't look undelivered."""
         try:
@@ -662,7 +682,7 @@ class MatrixTransport:
                 await self.bridge.on_owner_edit(room.room_id, event.sender, new["body"])
             return
         body = event.body
-        reply_to = (relates.get("m.in_reply_to") or {}).get("event_id", "") if isinstance(relates.get("m.in_reply_to"), dict) else ""
+        reply_to = _reply_to(relates)
         if reply_to:
             body = render.strip_reply_fallback(body)
         await self.bridge.on_message(room.room_id, event.sender, body, reply_to=reply_to, event_id=event.event_id)
@@ -818,7 +838,10 @@ class MatrixTransport:
                 raise RuntimeError(f"the download took longer than {DOWNLOAD_TIMEOUT // 60} minutes") from None
 
         mime = info.get("mimetype") or mimetypes.guess_type(name)[0] or ""
-        await self.bridge.on_media(room.room_id, event.sender, kind, fetch, name, mime, caption)
+        relates = content.get("m.relates_to")
+        reply_to = _reply_to(relates) if isinstance(relates, dict) else ""
+        await self.bridge.on_media(room.room_id, event.sender, kind, fetch, name, mime, caption,
+                                   reply_to=reply_to, event_id=event_id)
 
     async def _download_to(self, mxc: str, path: Path, limit: int) -> None:
         import aiohttp
@@ -924,6 +947,13 @@ class MatrixTransport:
 
     async def _on_encrypted(self, room: MatrixRoom, event) -> None:
         await self.bridge.on_encrypted(room.room_id, event.sender)
+
+
+def _reply_to(relates: dict) -> str:
+    """The event a message replies to, from its m.relates_to, or ""."""
+    reply = relates.get("m.in_reply_to")
+    event_id = reply.get("event_id", "") if isinstance(reply, dict) else ""
+    return event_id if isinstance(event_id, str) else ""
 
 
 def _network_error(exc: BaseException) -> bool:

@@ -64,7 +64,7 @@ def real_download(b, cfg, room: str) -> Path:
     class Hand:
         files_folder_name = staticmethod(b.files_folder_name)
 
-        async def on_media(self, room_id, sender, kind, fetch, name, mime, caption):
+        async def on_media(self, room_id, sender, kind, fetch, name, mime, caption, **_kw):
             got["path"] = await fetch("not used")
     tr.bridge = Hand()
     event = SimpleNamespace(sender=cfg.owner, body="a.txt", url="mxc://x/y", event_id="$abcdef",

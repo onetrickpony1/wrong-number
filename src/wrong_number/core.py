@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
-from . import context, polls, render, screenshot, search
+from . import context, polls, quotes, render, screenshot, search
 from .activity import Activity, Subagent
 from .config import Chat, Config, State, chat_files_folder, private_dir, write_new
 from .mirror import project_folder
@@ -181,6 +181,8 @@ class Transport(Protocol):
     # send and send_file return the new event's ID, or "" when it failed
     async def send(self, room_id: str, text: str, *, notice: bool = False, quiet: bool = False) -> str: ...
     # optional: send(..., reply_to=EVENT) posts the message as a reply to that event
+    # optional: async def get_event(self, room_id: str, event_id: str) -> dict | None
+    #   a message from the server, for quoting the one you replied to: {"sender", "msgtype", "body", "filename"}
     async def send_file(self, room_id: str, path: str, caption: str = "", voice_seconds: float | None = None,
                         fileobj: Any = None) -> str: ...
     async def edit(self, room_id: str, event_id: str, text: str, *, notice: bool = True) -> bool: ...
@@ -357,12 +359,15 @@ class _Tee:
             live.prompt_buried = True
         if room_id in self._bridge.feeds:
             self._bridge.feeds[room_id].add("notice" if notice else "message", text, event_id or "")
+        self._bridge.remember(room_id, event_id, quotes.BOT, text)
         return event_id
 
     async def edit(self, room_id: str, event_id: str, text: str, *, notice: bool = True) -> bool:
         ok = await self._inner.edit(room_id, event_id, text, notice=notice)
         if room_id in self._bridge.feeds:
             self._bridge.feeds[room_id].add("edit", text, event_id)
+        if ok:
+            self._bridge.remember(room_id, event_id, quotes.BOT, text)
         return ok
 
     async def send_file(self, room_id: str, path: str, caption: str = "", voice_seconds: float | None = None,
@@ -373,6 +378,8 @@ class _Tee:
             live.prompt_buried = True
         if room_id in self._bridge.feeds:
             self._bridge.feeds[room_id].add("file", f"{os.path.basename(path)}" + (f": {caption}" if caption else ""), event_id or "")
+        what = "a voice message" if voice_seconds is not None else "a file"
+        self._bridge.remember(room_id, event_id, quotes.BOT, quotes.file_text(what, os.path.basename(path), path, caption))
         return event_id
 
 
@@ -417,6 +424,7 @@ class Bridge(NotifyControls):
         self.subchats = SubagentChats(self)  # each subagent's own view-only chat
         self._unreadable_said: dict[tuple[str, str], float] = {}
         self._leave_fails: dict[str, tuple[int, float]] = {}  # closed room -> (failed leaves, next try)
+        self.remembered = quotes.Remembered()  # recent messages in chats, to quote the one you reply to
 
     # entry points called by the transport
 
@@ -447,6 +455,8 @@ class Bridge(NotifyControls):
             return
         if room_id in self.feeds and not (self.feeds[room_id].items and self.feeds[room_id].items[-1][1:3] == ("terminal", text)):
             self.feeds[room_id].add("you", text)
+        if origin != "terminal":
+            self.remember(room_id, event_id, quotes.OWNER, text)
         # These skip the room's queue, so they work while a file is still downloading
         # or a voice message is being transcribed: !stop, and answers to a waiting question.
         chat = self.state.chats.get(room_id)
@@ -508,7 +518,37 @@ class Bridge(NotifyControls):
                 return
             if ESCAPED.match(text):
                 text = text[1:]  # `!!word` sends `!word` to Claude, past the "did you mean"
+            if reply_to and origin != "terminal":
+                text = await self._quoted(room_id, reply_to, text)
             await self._to_claude(live, text, arrived=arrived)
+
+    def remember(self, room_id: str, event_id: str, role: str, text: str) -> None:
+        """Keep a message of a chat (not the lobby, a mirror or a subagent chat) for quoting when you reply to it."""
+        if event_id and room_id in self.state.chats:
+            self.remembered.add(room_id, event_id, role, text)
+
+    async def _quoted(self, room_id: str, reply_to: str, text: str) -> str:
+        """Your text with the message it replies to quoted in front, so Claude knows which one you mean. Looked
+        up among the messages remembered here, then on the server (after a restart, or an older message).
+        Only messages from the bot or you are quoted: anything else is named, not shown."""
+        found = self.remembered.get(room_id, reply_to)
+        if found is not None:
+            return quotes.frame(found[0], found[1], text)
+        fetch = getattr(self.t, "get_event", None)
+        event = None
+        if fetch is not None:
+            try:
+                event = await asyncio.wait_for(fetch(room_id, reply_to), quotes.FETCH_TIMEOUT)
+            except Exception:
+                log.debug("fetching the message replied to failed", exc_info=True)
+        if not isinstance(event, dict):
+            return quotes.frame(None, "", text)
+        sender = event.get("sender")
+        role = quotes.BOT if sender == self.cfg.user_id else quotes.OWNER if sender == self.cfg.owner else quotes.OTHER
+        body = quotes.fetched_text(event) if role != quotes.OTHER else ""
+        if role != quotes.OTHER:
+            self.remembered.add(room_id, reply_to, role, body)
+        return quotes.frame(role, body, text)
 
     async def _answer(self, live: Live, text: str, arrived: float, reply_to: str = "", spoken: bool = False,
                       noted: str | None = None) -> bool:
@@ -595,8 +635,9 @@ class Bridge(NotifyControls):
                 log.debug("adding a reaction failed", exc_info=True)
 
     async def on_media(self, room_id: str, sender: str, kind: str, path: str | Callable[[str], Any],
-                       name: str, mimetype: str, caption: str = "") -> None:
-        """The owner sent a photo, file, video or voice message.
+                       name: str, mimetype: str, caption: str = "", reply_to: str = "", event_id: str = "") -> None:
+        """The owner sent a photo, file, video or voice message. reply_to: the event it replies to, when it is
+        a reply (quoted for Claude). event_id: the message's own ID, so a reply to it can be quoted.
 
         ``kind`` is image, voice, audio, video or file. ``path`` is the saved file,
         or a coroutine function the transport gives to download it: it is called
@@ -641,10 +682,13 @@ class Bridge(NotifyControls):
                 text = await self._transcribe(room_id, path)
                 if text is None:
                     return
-                if await self._answer(live, text, arrived, spoken=True):
+                self.remember(room_id, event_id, quotes.OWNER, quotes.file_text("a voice message", name, path, transcript=text))
+                if await self._answer(live, text, arrived, reply_to, spoken=True):
                     return
-                await self._to_claude(live, f"[Voice message, transcribed on this computer]\n{text}\n\n(The recording is saved at {path})",
-                                      voice=True, arrived=arrived)
+                message = f"[Voice message, transcribed on this computer]\n{text}\n\n(The recording is saved at {path})"
+                if reply_to:
+                    message = await self._quoted(room_id, reply_to, message)
+                await self._to_claude(live, message, voice=True, arrived=arrived)
                 return
             size = os.path.getsize(path)
             sniffed = _sniff_image(path) if kind == "image" else None
@@ -659,6 +703,9 @@ class Bridge(NotifyControls):
             if caption and caption != name:
                 note += ("\nCaption sent with it (the user's words, or the original sender's if the file "
                          f"was forwarded): {json.dumps(caption, ensure_ascii=False)}")
+            self.remember(room_id, event_id, quotes.OWNER, quotes.file_text(f"a {kind}", name, path, caption))
+            if reply_to:
+                note = await self._quoted(room_id, reply_to, note)
             # The image type comes from the file's own bytes: the API refuses an image
             # whose bytes don't match its stated type, which would break the session.
             if sniffed and size <= MAX_INLINE_IMAGE:

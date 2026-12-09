@@ -197,7 +197,7 @@ def test_media_is_downloaded_into_the_chats_folder_when_the_bridge_asks(tr, cfg)
         tr.state.chats["!r:test"] = Chat(room_id="!r:test", name="work", cwd=str(cfg.default_cwd))
         got = {}
 
-        async def on_media(room, sender, kind, fetch, name, mime, caption=""):
+        async def on_media(room, sender, kind, fetch, name, mime, caption="", **_kw):
             got.update(room=room, sender=sender, kind=kind, name=name, mime=mime, path=await fetch("work"))
 
         tr.bridge.on_media = on_media
@@ -217,7 +217,7 @@ def test_media_in_a_room_that_is_not_a_chat_fails_in_the_bridges_fetch(tr, cfg):
     async def go():
         err = {}
 
-        async def on_media(room, sender, kind, fetch, name, mime, caption=""):
+        async def on_media(room, sender, kind, fetch, name, mime, caption="", **_kw):
             try:
                 await fetch("x")
             except RuntimeError as exc:
