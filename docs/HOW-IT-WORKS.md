@@ -289,7 +289,9 @@ itself stops asking. Only these are offered (`render.safe_suggestions`), rebuilt
   backslash or a `VAR=value` in front. No other wildcard is allowed. A rule that names a path (such as
   `Read(//etc/**)`) is dropped when it covers `/`, a drive, your home folder or anything above it, or has `..` in
   it. A wildcard counts from the last whole folder before it, so `//home/me/proj/**` is offered but `//h*/**` is
-  not. On Windows, Claude Code's `/c/Users/me` form and `C:\Users\me` are both read as drive paths for this check.
+  not. On Windows, Claude Code's `/c/Users/me` form, `C:\Users\me` and `/C:/Users/me` are all read as drive paths
+  for this check, letter case is ignored (on macOS too), and a path with a short 8.3 name (`ALICE~1`), a `:` past
+  the drive, or a drive with no folder after it (`C:Users`) is dropped. Extra slashes in front count as one.
   `WebFetch` and `WebSearch` rules may not hold a wildcard, except `domain:*.example.com` (a leading `*.` on a
   domain with two labels or more).
 - `setMode` to `acceptEdits`, and nothing else: never `bypassPermissions`, `plan`, or any other mode. In Claude
@@ -715,7 +717,9 @@ only. It is as safe as running `git status` and `git diff` there yourself, with 
 run programs switched off: hooks, the file system monitor, external diff and textconv programs, the repo's (not your
 global) clean, smudge and process filters, ssh commands, and every network transport (a lazy fetch in a partial clone is
 disabled too). Submodules are not entered (a repo's `diff.submodule = diff` is forced back to `short`, and
-`status.submoduleSummary` and `submodule.recurse` are off), git's own environment variables are dropped, there is no
+`status.submoduleSummary` and `submodule.recurse` are off), git's own environment variables are dropped (except
+`GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM`: your global and system settings are read, so Git for Windows'
+`core.autocrlf` and LFS filter apply), there is no
 pager and no prompt, each call has a 15 second limit, and output is capped at `max_file_mb` or 10 MB. If the repo's
 settings can't be listed in full, it refuses with a note. It is read-only, so it also works from `wrong-number open`.
 

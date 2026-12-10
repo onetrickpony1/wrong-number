@@ -154,6 +154,7 @@ TERMINAL_NOT_ANSWER = ("That came from the computer, so it went to Claude as a m
 
 DIFF_LINES = 30
 GIT_TIMEOUT = 15
+GIT = ("git",)  # the command !diff runs (tests put a stand-in here)
 SECRET_DIRS = (".ssh", ".gnupg", ".config/wrongnumber-secrets", ".config/wrongnumber", ".config/gh",
                ".config/rclone", ".config/continuwuity", ".claude.json", ".netrc", ".git-credentials", ".pgpass",
                ".aws", ".docker/config.json", ".kube", ".local/share/keyrings", ".password-store", ".mozilla",
@@ -187,14 +188,18 @@ def secret_reason(*paths: Path) -> str:
 def _run_vcs(cwd: Path, args: list[str], limit: int,
              extra: list[tuple[str, str]] | None = None) -> tuple[int, str, bool]:
     """Run the version control tool without a shell, a pager, hooks or external diff programs. Returns (exit
-    code, output as text, cut short), reading at most limit bytes and killing it after GIT_TIMEOUT seconds."""
+    code, output as text, cut short), reading at most limit bytes and killing it after GIT_TIMEOUT seconds. The
+    exit code is -1 when it was killed for taking too long (on Windows a killed program exits with 1)."""
     import subprocess
     import threading
 
-    # Its own variables are dropped (they could point it elsewhere), except where your global settings live
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") or k == "GIT_CONFIG_GLOBAL"}
-    env.update(GIT_PAGER="cat", GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0", GIT_CONFIG_NOSYSTEM="1",
-               GIT_NO_LAZY_FETCH="1", LC_ALL="C.UTF-8")
+    # Its own variables are dropped (they could point it elsewhere), except where your global and system settings
+    # live. The system settings are read like your own: Git for Windows keeps core.autocrlf and the LFS filter
+    # there, and without them every checked-out file can look changed.
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith("GIT_") or k in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM")}
+    env.update(GIT_PAGER="cat", GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1",
+               LC_ALL="C.UTF-8")
     # Overrides go in the environment, not on the command line: a key there may hold "=" (a filter name can)
     overrides = [("core.fsmonitor", "false"), ("core.hooksPath", "/dev/null"), ("core.quotepath", "false"),
                  ("core.sshCommand", ""), ("protocol.allow", "never"),
@@ -205,10 +210,16 @@ def _run_vcs(cwd: Path, args: list[str], limit: int,
     for i, (key, value) in enumerate(overrides):
         env[f"GIT_CONFIG_KEY_{i}"] = key
         env[f"GIT_CONFIG_VALUE_{i}"] = value
-    cmd = ["git", "--no-pager", *args]
+    cmd = [*GIT, "--no-pager", *args]
     proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL)
-    timer = threading.Timer(GIT_TIMEOUT, proc.kill)
+    late = threading.Event()
+
+    def stop() -> None:
+        late.set()
+        proc.kill()
+
+    timer = threading.Timer(GIT_TIMEOUT, stop)
     timer.start()
     try:
         data = proc.stdout.read(limit + 1)
@@ -219,7 +230,8 @@ def _run_vcs(cwd: Path, args: list[str], limit: int,
     finally:
         timer.cancel()
         proc.stdout.close()
-    return proc.returncode, data[:limit].decode("utf-8", "replace"), cut
+    code = -1 if late.is_set() and not cut and proc.returncode != 0 else proc.returncode
+    return code, data[:limit].decode("utf-8", "replace"), cut
 
 
 def _git_changes(cwd: Path, limit: int) -> "str | tuple[str, str, str, bool]":

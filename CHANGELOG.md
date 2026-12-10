@@ -195,6 +195,15 @@
   grouped, with a link to the new docs/USAGE.md, which has the detail moved out of the README. The
   `terminal_answers` setting points to the full list of commands that work from `wrong-number open`, and
   `wrong-number chats`, `open --name`, `run -v` and the `auto-join` options are documented (#68).
+- **A folder typed in the wrong letter case is kept as it is really spelled on macOS and Windows.** `new x in
+  ~/apps/site` opened there as typed, so the chat kept `apps/site` for `Apps/Site`. Folders are now shown as
+  `~/Apps/site` with forward slashes on Windows too, which `new NAME in ~/Apps/site` takes back as typed.
+- **"Don't ask again" drops more forms of your home or a whole drive on Windows and macOS.** A rule like
+  `/C:\Users\me/**`, `///c/Users/me/**`, `/users/ME/**` on macOS, a short 8.3 name (`ME~1`), a `:` stream name
+  or a drive with no folder (`C:Users`) could be offered for the session. They are dropped now.
+- **`!diff` on Windows no longer shows every file as changed.** It skipped git's system settings, where Git for
+  Windows keeps `core.autocrlf` and the LFS filter. A git stopped for taking too long on Windows is now reported as
+  that, not as "git failed (exit code 1)".
 
 ## 0.3.0 - 2026-11-28
 

@@ -70,40 +70,50 @@ def split_first_message(text: str) -> tuple[str, str]:
     return straight, ""
 
 
-def short(path: str) -> str:
-    """A path with the home folder shown as ~."""
-    home = str(Path.home())
-    if path == home:
-        return "~"
-    if path.startswith(home.rstrip("/\\") + os.sep):
-        return "~" + path[len(home.rstrip("/\\")):]
+def short(path: str, home: str | None = None, pathmod: Any = os.path) -> str:
+    """A path with the home folder shown as ~, in the same `~/a/b` form on every system: Windows takes it
+    back as typed in `new NAME in ~/a/b`. Other paths are shown as they are."""
+    home = (str(Path.home()) if home is None else home).rstrip("/\\")
+    norm = pathmod.normcase  # on Windows letter case and / or \ don't matter
+    if not home or norm(path.rstrip("/\\")) == norm(home):
+        return "~" if home else path
+    cut = len(home) + 1
+    if len(path) > cut and norm(path[:cut]) == norm(home + pathmod.sep):
+        rest = path[cut:]
+        return "~/" + (rest.replace("\\", "/") if pathmod.sep == "\\" else rest)
     return path
 
 
 def fix_case(path: str) -> str | None:
-    """The folder a typed path means when only its letter case is wrong (`~/apps/site` for `~/Apps/site`),
-    when exactly one folder fits each step. None when there is no such folder."""
+    """The folder a typed path means, each step spelled as the folder list on disk spells it (`~/apps/site`
+    gives `~/Apps/site`). On a disk that ignores letter case (macOS, Windows) the typed path opens too, but the
+    chat would keep a spelling that differs from the real folder's. A step in the wrong case must fit exactly
+    one folder. None when there is no such folder."""
     full = os.path.expanduser(path)
-    if os.path.isdir(full):
-        return full
     if not os.path.isabs(full):
-        return None
+        return full if os.path.isdir(full) else None
     parts = Path(full).parts
     current = parts[0]
     for part in parts[1:]:
         nxt = os.path.join(current, part)
-        if os.path.isdir(nxt):
+        if part in (".", ".."):
             current = nxt
             continue
         try:
             with os.scandir(current) as it:
-                fits = [e.name for _, e in zip(range(ROOT_ENTRIES), it)
-                        if e.name.casefold() == part.casefold() and e.is_dir()]
+                names = [e.name for _, e in zip(range(ROOT_ENTRIES), it)]
         except OSError:
+            names = []
+        if part in names:
+            current = nxt
+            continue
+        fits = [n for n in names if n.casefold() == part.casefold() and os.path.isdir(os.path.join(current, n))]
+        if len(fits) == 1:
+            current = os.path.join(current, fits[0])
+        elif os.path.isdir(nxt):
+            current = nxt  # opens as typed: past the first entries read, or several names differ only in case
+        else:
             return None
-        if len(fits) != 1:
-            return None
-        current = os.path.join(current, fits[0])
     return current if os.path.isdir(current) else None
 
 

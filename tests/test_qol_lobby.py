@@ -321,3 +321,41 @@ def test_linked_root_keeps_its_home_form(make_bridge, tmp_path):
         await b.on_message(chat.room_id, OWNER, "!new more")
         assert "in `~/Apps/proj`" in t.texts(chat.room_id)[-1]
     run(go())
+
+
+def test_home_form_uses_forward_slashes_on_windows():
+    import ntpath
+    import posixpath
+
+    home = r"C:\Users\alice"
+    assert places.short(r"C:\Users\alice\Apps\site", home=home, pathmod=ntpath) == "~/Apps/site"
+    assert places.short(r"c:\users\ALICE\Apps", home=home, pathmod=ntpath) == "~/Apps"
+    assert places.short("C:/Users/alice/Apps", home=home, pathmod=ntpath) == "~/Apps"
+    assert places.short(r"C:\Users\alice", home=home, pathmod=ntpath) == "~"
+    assert places.short(r"C:\Users\alicex\Apps", home=home, pathmod=ntpath) == r"C:\Users\alicex\Apps"
+    assert places.short(r"D:\src", home=home, pathmod=ntpath) == r"D:\src"
+    assert places.short("/home/al/x", home="/home/al", pathmod=posixpath) == "~/x"
+    assert places.short("/home/AL/x", home="/home/al", pathmod=posixpath) == "/home/AL/x"
+
+
+def test_wrong_case_path_takes_the_real_spelling_where_the_disk_ignores_case(tmp_path, monkeypatch):
+    # macOS and Windows open ~/apps/site as typed: the chat must still keep the folder's real spelling
+    (tmp_path / "Apps" / "Site").mkdir(parents=True)
+    real_isdir = os.path.isdir
+
+    def isdir_ignoring_case(p):
+        p = str(p)
+        if not p.startswith(str(tmp_path) + os.sep):
+            return real_isdir(p)
+        current = str(tmp_path)
+        for part in p[len(str(tmp_path)) + 1:].split(os.sep):
+            fits = [n for n in os.listdir(current) if n.casefold() == part.casefold()]
+            if not fits:
+                return False
+            current = os.path.join(current, fits[0])
+        return real_isdir(current)
+
+    monkeypatch.setattr(os.path, "isdir", isdir_ignoring_case)
+    assert places.fix_case(str(tmp_path / "apps" / "site")) == str(tmp_path / "Apps" / "Site")
+    assert places.fix_case(str(tmp_path / "Apps" / "Site")) == str(tmp_path / "Apps" / "Site")
+    assert places.fix_case(str(tmp_path / "apps" / "nope")) is None

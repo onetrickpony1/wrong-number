@@ -133,7 +133,8 @@ def isolated_home(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("WRONG_NUMBER_HOME", str(h / "wrong-number"))
     monkeypatch.setenv("HOME", str(h))
     monkeypatch.setenv("USERPROFILE", str(h))
-    monkeypatch.setenv("APPDATA", str(h / "AppData"))
+    monkeypatch.setenv("APPDATA", str(h / "AppData" / "Roaming"))
+    monkeypatch.setenv("LOCALAPPDATA", str(h / "AppData" / "Local"))
     for var, sub in (("CONFIG", ".config"), ("STATE", ".local/state"), ("DATA", ".local/share"), ("CACHE", ".cache")):
         monkeypatch.setenv(f"XDG_{var}_HOME", str(h / sub))
     return h

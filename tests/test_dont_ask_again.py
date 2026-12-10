@@ -269,3 +269,22 @@ def test_web_rules_without_wide_wildcards():
                     "domain:example.*", "domain:*..com"):
         assert kept_rules("WebFetch", {}, rule("WebFetch", content)) == [], content
         assert kept_rules("WebSearch", {}, rule("WebSearch", content)) == [], content
+
+
+def test_more_windows_forms_of_your_home_or_a_drive_are_too_wide():
+    home = r"C:\Users\alice"
+    for wide in ("/C:\\Users\\alice/**", "//C:/Users/alice/**", "///c/Users/alice/**", "/c:/users/Alice/**",
+                 "C:Users/alice", "c:users", "C:/Users/ALICE~1/**", "C:/Users/alice::$INDEX_ALLOCATION/x/**",
+                 "C:/Users/alice./**", "C:/Users/alice /**", "//?/C:/Users/alice/proj/**", "//./C:/**"):
+        assert render._too_wide(wide, home=home, windows=True), wide
+    for narrow in ("C:/Users/alice/proj/**", "/C:/Users/alice/proj/**", "//c/Users/alice/proj/**"):
+        assert not render._too_wide(narrow, home=home, windows=True), narrow
+
+
+def test_extra_slashes_and_letter_case_on_posix():
+    home = "/Users/alice"
+    for wide in ("///Users/alice/**", "////**", "///Users/*/x"):
+        assert render._too_wide(wide, home=home, windows=False, fold=False), wide
+    # macOS disks ignore letter case: /users/ALICE is your home there
+    assert render._too_wide("//users/ALICE/**", home=home, windows=False, fold=True)
+    assert not render._too_wide("//users/ALICE/proj/**", home=home, windows=False, fold=True)

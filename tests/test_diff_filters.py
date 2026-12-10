@@ -121,9 +121,22 @@ def test_lazy_fetch_ext(tmp_path):
     g(r, "config", "core.repositoryformatversion", "1"); g(r, "config", "extensions.partialClone", "origin")
     g(r, "remote", "add", "origin", f"ext::sh -c touch% {m}")
     g(r, "config", "remote.origin.promisor", "true"); g(r, "config", "protocol.ext.allow", "always")
-    os.remove(r / ".git/objects" / blob[:2] / blob[2:])
+    obj = r / ".git/objects" / blob[:2] / blob[2:]
+    os.chmod(obj, 0o644)  # git writes objects read-only, and Windows won't delete a read-only file
+    os.remove(obj)
     (r / "f.txt").write_text("two\n")
     run(r); assert not m.exists()
+
+def test_system_line_endings_are_kept(tmp_path, monkeypatch):
+    # Git for Windows sets core.autocrlf in its system config: without it a CRLF checkout looks changed
+    sc = tmp_path / "sc"; sc.write_text("[core]\n\tautocrlf = true\n")
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", str(sc))
+    monkeypatch.delenv("GIT_CONFIG_NOSYSTEM", raising=False)
+    r = tmp_path / "repo"; r.mkdir(); g(r, "init", "-q"); g(r, "config", "user.email", "a@b"); g(r, "config", "user.name", "a")
+    (r / "f.txt").write_bytes(b"one\r\ntwo\r\n"); g(r, "add", "."); g(r, "commit", "-qm", "x")
+    time.sleep(1.1); os.utime(r / "f.txt")
+    res = run(r)
+    assert isinstance(res, tuple) and "f.txt" not in res[0], res
 
 def test_lfs_like_global_filter_not_false_diff(tmp_path, monkeypatch):
     # a trusted global filter (like lfs) blanked: does a clean file show as changed?

@@ -320,46 +320,59 @@ def _web_rule_ok(content: str) -> bool:
     return not GLOB.search(domain[2:]) and len(labels) >= 2 and all(labels)
 
 
-def _too_wide(path: str, home: str | None = None, windows: bool | None = None) -> bool:
+def _too_wide(path: str, home: str | None = None, windows: bool | None = None, fold: bool | None = None) -> bool:
     """A folder or path rule that reaches /, a drive, your home or above, or has .. in it. A wildcard counts
     from the last whole folder before it: it is offered only below your home or outside it (//etc/**).
 
-    Claude Code writes Windows paths as /c/Users/me, so on Windows those (and C:\\...) are read as drive paths.
-    home and windows are for tests."""
+    Claude Code writes Windows paths as /c/Users/me, so on Windows those (and C:\\..., /C:/..., //C:\\...) are
+    read as drive paths. Extra slashes in front count as one. Letter case is ignored on Windows and macOS,
+    whose disks ignore it. home, windows and fold are for tests."""
     import os
+    import posixpath
+    import sys
     from pathlib import Path, PurePosixPath, PureWindowsPath
 
     native = windows is None and home is None
     windows = os.name == "nt" if windows is None else windows
+    fold = (windows or sys.platform == "darwin") if fold is None else fold
     home = str(Path.home()) if home is None else home
     text = path.replace("\\", "/") if windows else path
     if ".." in text.split("/"):
         return True
-    if text.startswith("//"):
-        text = text[1:]  # Claude Code's rule syntax for an absolute path
+    if text.startswith("/"):
+        text = "/" + text.lstrip("/")  # //path is Claude Code's rule syntax for an absolute path; /// is the same
     if text == "~" or text.startswith("~/"):
         text = home.replace("\\", "/") + text[1:]
     elif text.startswith("~"):
         return True  # another account's home, ~user
     kind = PureWindowsPath if windows else PurePosixPath
     if windows:
-        drive = re.match(r"^/([A-Za-z])(?=/|$)", text)
+        drive = re.match(r"^/?([A-Za-z]):?(?=/|$)", text) if text.startswith("/") else None
         if drive:
-            text = f"{drive.group(1)}:" + (text[2:] or "/")
+            text = f"{drive.group(1)}:" + (text[drive.end():] or "/")
         elif text.startswith("/"):
             text = PureWindowsPath(home).drive + text  # rooted on the current drive
+        if ":" in text[2:] or re.search(r"~\d", path):
+            return True  # a stream name (x::$DATA) or a short 8.3 name (ALICE~1) can name your home in disguise
+        text = "/".join(p.rstrip(". ") if p not in (".", "..") else p for p in text.split("/"))  # Windows drops them
     parts = text.split("/")
     cut = next((i for i, p in enumerate(parts) if GLOB.search(p)), len(parts))
     base = "/".join(parts[:cut])
     if windows and re.fullmatch(r"[A-Za-z]:", base):
         base += "/"
+    if windows and PureWindowsPath(base or ".").drive and not PureWindowsPath(base).root:
+        return True  # C:folder: relative to whatever folder that drive is in
     if not kind(base or ".").is_absolute():
         return not base.strip("/.")  # "**", "./**": the whole project and more; other relative rules are fine
-    homes = {kind(home)}
-    bases = {kind(os.path.normpath(base) if not windows else base)}
+
+    def norm(p: str) -> Any:
+        return kind(p.casefold() if fold else p)
+
+    homes = {norm(home)}
+    bases = {norm(posixpath.normpath(base) if not windows else base)}
     if native:
-        homes.add(kind(os.path.realpath(home)))
-        bases.add(kind(os.path.realpath(base)))
+        homes.add(norm(os.path.realpath(home)))
+        bases.add(norm(os.path.realpath(base)))
     for p in bases:
         if any(p == h or p in h.parents for h in homes) or p == kind(p.anchor):
             return True
