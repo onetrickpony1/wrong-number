@@ -7,6 +7,8 @@ import re
 import uuid
 from pathlib import Path
 
+import pytest
+
 from wrong_number import places
 
 OWNER = "@me:test"
@@ -364,8 +366,11 @@ def test_wrong_case_path_takes_the_real_spelling_where_the_disk_ignores_case(tmp
 def test_exact_name_past_the_read_limit_is_not_swapped_for_a_case_twin(tmp_path, monkeypatch):
     # A big folder holds both proj and Proj, and only Proj is among the entries read: proj stays proj
     big = tmp_path / "big"
-    for name in ("Proj", "a", "b", "proj"):
-        (big / name).mkdir(parents=True)
+    (big / "Proj").mkdir(parents=True)
+    if (big / "proj").exists():
+        pytest.skip("this disk ignores letter case, so proj and Proj can't both exist")
+    for name in ("a", "b", "proj"):
+        (big / name).mkdir()
     real_scandir = os.scandir
 
     class Listing:
