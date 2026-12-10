@@ -574,6 +574,7 @@ class Bridge(NotifyControls):
         self.session_factory = session_factory
         self.live: dict[str, Live] = {}
         self._tasks: set[asyncio.Task] = set()
+        self._starting: set[asyncio.Task] = set()  # first messages from the lobby on their way to a new claude
         self._inbox: dict[str, asyncio.Lock] = {}
         self.transcriber = transcriber
         self.speaker = speaker
@@ -1531,6 +1532,11 @@ class Bridge(NotifyControls):
     async def shutdown(self) -> None:
         self.trust.end_all()
         self.subchats.shutdown()  # what is still unposted there is noted after the restart (restore)
+        # A claude still being started for a lobby message is let finish starting, so it is stopped below
+        # like the others: cut off halfway, its process could be left behind (and Python 3.11 and 3.12 can hang
+        # cancelling a program that is still starting)
+        if self._starting:
+            await asyncio.wait(list(self._starting), timeout=STOP_CONFIRM)
         # All at once: one after another could outlast the service manager's stop timeout
         await asyncio.gather(*(self._stop_session(live, everything=True) for live in list(self.live.values())),
                              return_exceptions=True)
@@ -1663,7 +1669,11 @@ class Bridge(NotifyControls):
                         live.last_message = (first, False)  # for !retry, as a message sent in the chat
                         await self._to_claude(live, first, arrived=time.monotonic())
 
-            self._spawn(start())
+            task = asyncio.create_task(start())
+            self._tasks.add(task)
+            self._starting.add(task)
+            task.add_done_callback(self._tasks.discard)
+            task.add_done_callback(self._starting.discard)
 
     async def _resume(self, sid: str, args: list[str], cwd: str | None = None, default_name: str = "") -> None:
         """Open a chat on a saved session: a copy when it still runs on the computer."""

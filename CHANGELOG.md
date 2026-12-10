@@ -204,6 +204,8 @@
 - **`!diff` on Windows no longer shows every file as changed.** It skipped git's system settings, where Git for
   Windows keeps `core.autocrlf` and the LFS filter. A git stopped for taking too long on Windows is now reported as
   that, not as "git failed (exit code 1)".
+- **Stopping wrong-number right after `new NAME: message` no longer hangs on Python 3.11 and 3.12.** The Claude
+  being started for that message is let finish starting (up to 10 seconds) and then stopped with the others.
 
 ## 0.3.0 - 2026-11-28
 
