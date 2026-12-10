@@ -240,8 +240,8 @@ async def _run(cfg: Config) -> None:
         await transport.stop_events()  # no new work starts while sessions stop
         for t in tasks + [waiter]:
             t.cancel()
+        control.close()  # no new `notify` connections while sessions stop (the bridge refuses wakes from now on)
         await bridge.shutdown()
-        control.close()
         await control.wait_closed()
         state.control_port = 0
         state.save()

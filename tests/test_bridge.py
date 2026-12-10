@@ -176,3 +176,29 @@ def test_resume_finds_session_folder(make_bridge, tmp_path, monkeypatch):
     (proj / "1234abcd-0000.jsonl").write_text(json.dumps({"cwd": str(tmp_path)}) + "\n")
     assert core.find_session_cwd("1234abcd-0000", tmp_path / "projects") == str(tmp_path)
     assert core.find_session_cwd("missing", tmp_path / "projects") is None
+
+
+def test_shutdown_right_after_a_lobby_message_stops_the_new_claude(make_bridge):
+    # The claude being started for `new: MESSAGE` is let finish starting, then stopped: cancelled halfway, Python
+    # 3.11 and 3.12 hung at the end of asyncio.run and the process could be left behind
+    async def go():
+        b, t, s = make_bridge()
+        await b.on_message(s.lobby, OWNER, "new: hello there")
+        assert b._starting
+        await b.shutdown()
+        assert not b._starting
+        assert all(live.session is None or not live.session.running for live in b.live.values())
+    run(go())
+
+
+def test_a_wake_during_shutdown_starts_no_claude(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        await b.on_message(s.lobby, OWNER, "new pr watch")
+        room = "!room1:test"
+        await b.shutdown()
+        await b.notify("PR watch", "PR #12 is ready", wake=True)
+        assert any(x.endswith("PR #12 is ready") for x in t.texts(room))
+        live = b.live.get(room)
+        assert live is None or live.session is None or not live.session.running
+    run(go())

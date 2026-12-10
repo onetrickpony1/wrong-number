@@ -359,3 +359,27 @@ def test_wrong_case_path_takes_the_real_spelling_where_the_disk_ignores_case(tmp
     assert places.fix_case(str(tmp_path / "apps" / "site")) == str(tmp_path / "Apps" / "Site")
     assert places.fix_case(str(tmp_path / "Apps" / "Site")) == str(tmp_path / "Apps" / "Site")
     assert places.fix_case(str(tmp_path / "apps" / "nope")) is None
+
+
+def test_exact_name_past_the_read_limit_is_not_swapped_for_a_case_twin(tmp_path, monkeypatch):
+    # A big folder holds both proj and Proj, and only Proj is among the entries read: proj stays proj
+    big = tmp_path / "big"
+    for name in ("Proj", "a", "b", "proj"):
+        (big / name).mkdir(parents=True)
+    real_scandir = os.scandir
+
+    class Listing:
+        def __init__(self, path):
+            self.it = real_scandir(path)
+            self.entries = sorted(self.it, key=lambda e: e.name)  # Proj, a, b, proj
+
+        def __enter__(self):
+            return iter(self.entries)
+
+        def __exit__(self, *exc):
+            self.it.close()
+
+    monkeypatch.setattr(places, "ROOT_ENTRIES", 3)
+    monkeypatch.setattr(places.os, "scandir", Listing)
+    assert places.fix_case(str(big / "proj")) == str(big / "proj")
+    assert places.fix_case(str(big / "Proj")) == str(big / "Proj")

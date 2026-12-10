@@ -288,3 +288,13 @@ def test_extra_slashes_and_letter_case_on_posix():
     # macOS disks ignore letter case: /users/ALICE is your home there
     assert render._too_wide("//users/ALICE/**", home=home, windows=False, fold=True)
     assert not render._too_wide("//users/ALICE/proj/**", home=home, windows=False, fold=True)
+    # and may store a name decomposed (NFD): é as e + accent
+    assert render._too_wide("//Users/Ren\u0065\u0301/**", home="/Users/Ren\u00e9", windows=False, fold=True)
+
+
+def test_admin_shares_of_your_home_or_a_drive_are_too_wide():
+    home = r"C:\Users\alice"
+    for wide in ("//localhost/C$/Users/alice/**", r"\\localhost\c$\Users\alice\**", "//host/C$/**",
+                 r"\\127.0.0.1\C$", "//?/UNC/localhost/C$/Users/alice/**"):
+        assert render._too_wide(wide, home=home, windows=True), wide
+    assert not render._too_wide("//localhost/C$/Users/alice/proj/**", home=home, windows=True)

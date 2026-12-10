@@ -199,13 +199,15 @@
   ~/apps/site` opened there as typed, so the chat kept `apps/site` for `Apps/Site`. Folders are now shown as
   `~/Apps/site` with forward slashes on Windows too, which `new NAME in ~/Apps/site` takes back as typed.
 - **"Don't ask again" drops more forms of your home or a whole drive on Windows and macOS.** A rule like
-  `/C:\Users\me/**`, `///c/Users/me/**`, `/users/ME/**` on macOS, a short 8.3 name (`ME~1`), a `:` stream name
-  or a drive with no folder (`C:Users`) could be offered for the session. They are dropped now.
+  `/C:\Users\me/**`, `///c/Users/me/**`, `/users/ME/**` on macOS, a short 8.3 name (`ME~1`), a `:` stream name,
+  an admin share (`\\localhost\C$\Users\me`) or a drive with no folder (`C:Users`) could be offered for the
+  session. They are dropped now.
 - **`!diff` on Windows no longer shows every file as changed.** It skipped git's system settings, where Git for
   Windows keeps `core.autocrlf` and the LFS filter. A git stopped for taking too long on Windows is now reported as
   that, not as "git failed (exit code 1)".
 - **Stopping wrong-number right after `new NAME: message` no longer hangs on Python 3.11 and 3.12.** The Claude
-  being started for that message is let finish starting (up to 10 seconds) and then stopped with the others.
+  being started for that message is let finish starting (up to 10 seconds) and then stopped with the others. A
+  `wrong-number notify --wake` that arrives while wrong-number stops posts its message but starts no Claude.
 
 ## 0.3.0 - 2026-11-28
 

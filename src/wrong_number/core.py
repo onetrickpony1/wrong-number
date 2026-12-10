@@ -575,6 +575,7 @@ class Bridge(NotifyControls):
         self.live: dict[str, Live] = {}
         self._tasks: set[asyncio.Task] = set()
         self._starting: set[asyncio.Task] = set()  # first messages from the lobby on their way to a new claude
+        self.closing = False  # shutdown has begun
         self._inbox: dict[str, asyncio.Lock] = {}
         self.transcriber = transcriber
         self.speaker = speaker
@@ -1393,7 +1394,7 @@ class Bridge(NotifyControls):
         for part in render.split_message(shown):
             if not await self.t.send(room, part, notice=notice):
                 raise RuntimeError("the chat server didn't take the message")
-        if wake and chat and not chat.closed:
+        if wake and chat and not chat.closed and not self.closing:
             if wait_wake:
                 await self._to_claude(self._live(chat), f"[notification] {text}")
             else:
@@ -1530,6 +1531,7 @@ class Bridge(NotifyControls):
         await self.leave_closed()
 
     async def shutdown(self) -> None:
+        self.closing = True  # a `notify --wake` arriving now posts its message but starts no claude
         self.trust.end_all()
         self.subchats.shutdown()  # what is still unposted there is noted after the restart (restore)
         # A claude still being started for a lobby message is let finish starting, so it is stopped below

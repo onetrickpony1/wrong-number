@@ -104,8 +104,8 @@ def fix_case(path: str) -> str | None:
                 names = [e.name for _, e in zip(range(ROOT_ENTRIES), it)]
         except OSError:
             names = []
-        if part in names:
-            current = nxt
+        if part in names or (len(names) >= ROOT_ENTRIES and os.path.isdir(nxt)):
+            current = nxt  # spelled as on disk, or in a folder too big to read in full: kept as typed
             continue
         fits = [n for n in names if n.casefold() == part.casefold() and os.path.isdir(os.path.join(current, n))]
         if len(fits) == 1:

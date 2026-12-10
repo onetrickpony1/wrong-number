@@ -347,7 +347,8 @@ def _too_wide(path: str, home: str | None = None, windows: bool | None = None, f
         return True  # another account's home, ~user
     kind = PureWindowsPath if windows else PurePosixPath
     if windows:
-        drive = re.match(r"^/?([A-Za-z]):?(?=/|$)", text) if text.startswith("/") else None
+        share = re.match(r"^/[^/]+/([A-Za-z])\$(?=/|$)", text)  # \\host\C$\...: a drive's admin share
+        drive = share or (re.match(r"^/?([A-Za-z]):?(?=/|$)", text) if text.startswith("/") else None)
         if drive:
             text = f"{drive.group(1)}:" + (text[drive.end():] or "/")
         elif text.startswith("/"):
@@ -366,7 +367,7 @@ def _too_wide(path: str, home: str | None = None, windows: bool | None = None, f
         return not base.strip("/.")  # "**", "./**": the whole project and more; other relative rules are fine
 
     def norm(p: str) -> Any:
-        return kind(p.casefold() if fold else p)
+        return kind(unicodedata.normalize("NFC", p).casefold() if fold else p)  # macOS may store names as NFD
 
     homes = {norm(home)}
     bases = {norm(posixpath.normpath(base) if not windows else base)}

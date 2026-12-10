@@ -290,7 +290,8 @@ itself stops asking. Only these are offered (`render.safe_suggestions`), rebuilt
   `Read(//etc/**)`) is dropped when it covers `/`, a drive, your home folder or anything above it, or has `..` in
   it. A wildcard counts from the last whole folder before it, so `//home/me/proj/**` is offered but `//h*/**` is
   not. On Windows, Claude Code's `/c/Users/me` form, `C:\Users\me` and `/C:/Users/me` are all read as drive paths
-  for this check, letter case is ignored (on macOS too), and a path with a short 8.3 name (`ALICE~1`), a `:` past
+  for this check, and so is an admin share (`\\host\C$\Users\me`). Letter case is ignored (on macOS too, where
+  names are also compared in one Unicode form), and a path with a short 8.3 name (`ALICE~1`), a `:` past
   the drive, or a drive with no folder after it (`C:Users`) is dropped. Extra slashes in front count as one.
   `WebFetch` and `WebSearch` rules may not hold a wildcard, except `domain:*.example.com` (a leading `*.` on a
   domain with two labels or more).
