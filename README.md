@@ -44,6 +44,8 @@ Claude:             Fixed: the handler was attached twice. Tests pass. Want me t
 - **Tidy by itself.** Each chat gets its own animal picture. By default, quiet chats sleep after 30 minutes
   (`idle_minutes`), past four running chats the quietest idle one sleeps (`max_running`), and chats unused for 3
   days close. A busy chat is never stopped.
+- **Chats that are always open.** A `[[resident]]` table in `config.toml` keeps a chat open in a folder you choose,
+  such as a notes folder. It never closes for being idle, and it can start a fresh conversation each day.
 - **Follows your Claude account.** Sign Claude Code in to another account and open chats move to it, each when
   it is idle.
 - **Only you.** The bot obeys one Matrix account, yours. If anyone else joins a chat's room, the chat is closed.
