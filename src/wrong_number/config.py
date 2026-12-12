@@ -90,6 +90,8 @@ class Config:
     # `new NAME in FOLDER` looks a bare folder name up here: shortcuts first, then the folders inside these
     folders: dict[str, str] = field(default_factory=dict)
     folder_roots: list[str] = field(default_factory=lambda: ["~/Apps", "~/Projects", "~/src", "~/code"])
+    # chats that are always open: [[resident]] tables with name, folder and optionally fresh_daily = "HH:MM"
+    resident: list[dict[str, Any]] = field(default_factory=list)
     extra: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -258,6 +260,8 @@ class Chat:
     voice: bool = False  # !voice on: every reply in this chat is also spoken (not only answers to voice messages)
     name_auto: bool = False  # still called by the automatic "Chat N": takes Claude's session title once it has one
     context_warned: bool = False  # the "context nearly full" note was posted; cleared when it drops below again
+    resident: bool = False  # kept open by a [[resident]] entry in config.toml: never closed for being idle
+    fresh_at: float = 0.0  # when a resident chat last started a fresh session (fresh_daily)
 
 
 @dataclass

@@ -592,6 +592,7 @@ class Bridge(NotifyControls):
         self._leave_fails: dict[str, tuple[int, float]] = {}  # closed room -> (failed leaves, next try)
         self.remembered = quotes.Remembered()  # recent messages in chats, to quote the one you reply to
         self._recent: list[tuple[str, str, str]] = []  # (session ID, folder, title) as `recent` last listed them
+        self._resident_said: dict[str, str] = {}  # resident name -> the last problem posted about it, said once
 
     # entry points called by the transport
 
@@ -1505,7 +1506,8 @@ class Bridge(NotifyControls):
     async def close_idle(self, seconds: float, why: str) -> list[str]:
         """Close every open chat (not the lobby) unused for at least `seconds`. Returns their names."""
         def stale(c: Chat) -> bool:
-            return not c.closed and not self._in_use(c) and time.time() - self._last_used(c) >= seconds
+            return (not c.closed and not c.resident and not self._in_use(c)
+                    and time.time() - self._last_used(c) >= seconds)
 
         closed: list[Chat] = []
         for chat in [c for c in self.state.chats.values() if stale(c)]:
@@ -1529,6 +1531,99 @@ class Bridge(NotifyControls):
                                   notice=True, quiet=True)
         self.subchats.close_done(self.cfg.close_done_subagents_minutes)
         await self.leave_closed()
+
+    # resident chats: always open, from [[resident]] in config.toml
+
+    def residents(self) -> list[tuple[str, str, str]]:
+        """(name, folder, fresh_daily) of each usable [[resident]] entry. A broken entry is logged and skipped."""
+        found: list[tuple[str, str, str]] = []
+        seen: set[str] = set()
+        entries = self.cfg.resident if isinstance(self.cfg.resident, list) else []
+        for entry in entries:
+            name = entry.get("name") if isinstance(entry, dict) else None
+            folder = entry.get("folder") if isinstance(entry, dict) else None
+            fresh = entry.get("fresh_daily", "") if isinstance(entry, dict) else ""
+            if not isinstance(name, str) or not name.strip() or not isinstance(folder, str) or not folder.strip():
+                log.warning("skipping a [[resident]] entry without a name and a folder: %r", entry)
+                continue
+            if not isinstance(fresh, str) or (fresh and _clock(fresh) is None):
+                log.warning("resident %s: fresh_daily must be \"HH:MM\", not %r; ignored", name, fresh)
+                fresh = ""
+            if name.strip().casefold() in seen:
+                continue
+            seen.add(name.strip().casefold())
+            found.append((name.strip(), os.path.expanduser(folder.strip()), fresh))
+        return found
+
+    async def keep_residents(self, now: float | None = None) -> None:
+        """The minute check for resident chats: open any that is missing (at startup, or after it was closed),
+        and start a fresh session in one whose fresh_daily time has passed today."""
+        if not self.state.lobby or self.closing:
+            return
+        now = time.time() if now is None else now
+        wanted = self.residents()
+        names = {name.casefold() for name, _, _ in wanted}
+        for chat in self.state.chats.values():
+            if chat.resident and not chat.closed and chat.name.casefold() not in names:
+                chat.resident = False  # taken out of config.toml: an ordinary chat from now on
+                self._save()
+        for name, folder, fresh in wanted:
+            chat = self.state.find(name)
+            if chat is None:
+                await self._open_resident(name, folder, now)
+                continue
+            if not chat.resident:
+                chat.resident = True  # an open chat with that name becomes the resident one
+                chat.fresh_at = now
+                self._save()
+            if fresh:
+                await self._fresh_resident(chat, fresh, now)
+
+    async def _open_resident(self, name: str, folder: str, now: float) -> None:
+        if not os.path.isdir(folder):
+            await self._resident_problem(name, f"The always-open chat **{name}** can't open: the folder `{folder}` "
+                                               "doesn't exist. Create it, or change `[[resident]]` in config.toml.")
+            return
+        try:
+            room = await self._new_chat(name, folder, raise_errors=True, where=", which stays open")
+        except LookupError as exc:
+            await self._resident_problem(name, f"The always-open chat **{name}** can't open: {exc}")
+            return
+        chat = self.state.chats.get(room)
+        if chat is not None:
+            chat.resident = True
+            chat.fresh_at = now  # it starts fresh: the next fresh_daily is tomorrow's
+            self._save()
+        self._resident_said.pop(name.casefold(), None)
+
+    async def _resident_problem(self, name: str, text: str) -> None:
+        """Said once in the lobby, not every minute; said again only when the problem changes."""
+        if self._resident_said.get(name.casefold()) == text:
+            return
+        self._resident_said[name.casefold()] = text
+        log.warning("%s", text)
+        await self.t.send(self.state.lobby, text, notice=True)
+
+    async def _fresh_resident(self, chat: Chat, fresh: str, now: float) -> None:
+        """Once a day, after the fresh_daily time, the chat's next message starts a new conversation. A chat that is
+        working or waiting for you is left until it isn't, so a fresh start never cuts anything off."""
+        due = _due_today(fresh, now)
+        if due is None or now < due or chat.fresh_at >= due or self._in_use(chat):
+            return
+        chat.fresh_at = now
+        live = self.live.get(chat.room_id)
+        if live is not None:
+            async with live.life_lock:
+                if self._in_use(chat):
+                    chat.fresh_at = 0.0
+                    return
+                if live.session is not None:
+                    await self._stop_session(live, wait_for_start=False)
+        old, chat.session_id, chat.fork = chat.session_id, "", False
+        self._save()
+        if old:
+            await self.t.send(chat.room_id, f"New day, fresh session. Yesterday's is saved: `claude --resume {old}` "
+                              "opens it in a terminal.", notice=True, quiet=True)
 
     async def shutdown(self) -> None:
         self.closing = True  # a `notify --wake` arriving now posts its message but starts no claude
@@ -3109,6 +3204,9 @@ class Bridge(NotifyControls):
                 log.exception("leaving %s failed", chat.room_id)
         if tell_lobby and self.state.lobby:
             await self.t.send(self.state.lobby, f"Closed **{chat.name}**.", notice=True)
+        if chat.resident and self.state.lobby and not self.closing:
+            await self.t.send(self.state.lobby, f"**{chat.name}** is an always-open chat, so a new one opens within a "
+                              "minute. To stop that, take it out of `[[resident]]` in config.toml.", notice=True)
 
     async def archive_room(self, room_id: str) -> bool:
         """The bot leaves a chat you closed, marked as closed. The bot can't change your chat list, so the
@@ -3337,6 +3435,21 @@ def _sniff_image(path: str) -> str | None:
     if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
         return "image/webp"
     return None
+
+
+def _clock(text: str) -> tuple[int, int] | None:
+    """"HH:MM" as (hours, minutes), or None."""
+    m = re.fullmatch(r"([01]?\d|2[0-3]):([0-5]\d)", text.strip())
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def _due_today(clock: str, now: float) -> float | None:
+    """The moment today (on the computer's clock) that `clock` names, as a time.time() value."""
+    hm = _clock(clock)
+    if hm is None:
+        return None
+    t = time.localtime(now)
+    return time.mktime((t.tm_year, t.tm_mon, t.tm_mday, hm[0], hm[1], 0, 0, 0, -1))
 
 
 def _days(days: float) -> str:

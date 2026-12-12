@@ -105,6 +105,10 @@ that took a while buzz, once, when they finish. Mute and quiet hours win over `!
 `!close`, `/exit` or `close NAME` ends a chat. Its session stays on disk: `resume SESSION-ID` in the lobby or
 `claude --resume` in a terminal opens it again. Chats nobody used for 3 days close by themselves.
 
+A chat you want always open, such as one for notes, goes in `config.toml` as a `[[resident]]` table (see
+[CONFIGURATION.md](CONFIGURATION.md#resident-chats)). It never closes for being idle, and if you close it a new one
+opens within a minute.
+
 Element X hides a closed chat at once. The bot leaves the room 72 hours later (`close_leave_delay_hours`), so a
 phone that was asleep still sees the chat close. With the auto-join helper installed (Linux, see
 [SETUP.md](SETUP.md)), you leave with it, and the chat goes from your chat list in every app. Without the helper,

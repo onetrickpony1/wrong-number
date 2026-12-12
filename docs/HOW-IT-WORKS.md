@@ -385,6 +385,28 @@ Lock order: a chat's own lock (starting and stopping it), then the start lock; u
 for another chat's lock, so a message to the chat being put to sleep can't hang both. When Claude stops, any
 way, its subagents are marked stopped, background ones included.
 
+## Resident chats
+
+Each `[[resident]]` table in `config.toml` names a chat that is always open. Once a minute, and when wrong-number
+starts, each one is checked. If no open chat has that name, one is opened in the entry's folder, as `new` would do,
+and marked `resident` in `state.json`. An open chat that already has the name becomes the resident one. If the
+folder doesn't exist, or the room can't be made, the lobby says so once (and again only if the problem changes), and
+the check tries again each minute.
+
+A resident chat is never closed for being idle, by `close_idle_days` or by `close idle`. It still sleeps after
+`idle_minutes` like any chat, and your next message (or `wrong-number notify --wake`) starts it again. If you close
+it, or it is closed because someone else joined or encryption was turned on, the lobby says a new one opens within a
+minute, and the next check opens it. Taking the entry out of `config.toml` makes the chat an ordinary one, which
+then closes like any other.
+
+With `fresh_daily = "HH:MM"`, the first check after that time each day (on the computer's clock) stops the chat's
+Claude and clears its session ID, so your next message starts a new conversation. The old session ID is posted
+quietly in the chat, so `claude --resume` can still open it. A chat that is working, waiting for your answer or
+running background subagents is left until it isn't, so a fresh start never cuts anything off. The time of the last
+fresh start is kept as `fresh_at`, so a restart doesn't start a second one the same day. This suits a chat whose
+memory lives in its folder's files rather than in the conversation, which would otherwise grow until it is
+compacted.
+
 ## Reliability
 
 - Each Matrix event is handled in its own task. A failure is logged and never stops the bridge, and each room's

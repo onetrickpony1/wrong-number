@@ -182,6 +182,10 @@ async def _run(cfg: Config) -> None:
             bridge.subchats.restore()  # subagent chats from before the restart
         except Exception:
             logging.exception("restoring subagent chats failed")
+        try:
+            await bridge.keep_residents()  # always-open chats from [[resident]] in config.toml
+        except Exception:
+            logging.exception("opening resident chats failed")
         last = _time.time()
         last_prune = -1.0
         while True:
@@ -193,6 +197,7 @@ async def _run(cfg: Config) -> None:
                 last = now
                 await bridge.reap_idle()
                 await bridge.close_stale()
+                await bridge.keep_residents()
                 await bridge.check_quiet()  # quiet hours ended: the summary of what happened
                 if now // 3600 != last_prune:
                     last_prune = now // 3600

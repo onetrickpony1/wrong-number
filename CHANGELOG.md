@@ -3,6 +3,10 @@
 ## Unreleased
 
 ### Features
+- **Resident chats.** A `[[resident]]` table in `config.toml` keeps a chat always open in a fixed folder. It is never
+  closed for being idle, and if it is closed a new one opens within a minute. With `fresh_daily = "HH:MM"` it starts
+  a new conversation each day after that time, unless it is working or waiting for you. Made for a chat whose
+  memory lives in files, like a notes folder. Without the table nothing changes.
 - **`!voice on`** speaks every reply in a chat as a voice message, typed questions included, until `!voice off`.
   `!voice` shows which. It is saved per chat, needs the voice extra and `voice_replies`, and from
   `wrong-number open` it only shows. A voice message can't be sent quietly, so a reply spoken only because of

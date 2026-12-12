@@ -50,6 +50,26 @@ Settings are in `config.toml` in wrong-number's config folder:
 | `buzz_after_seconds` | `0` | `0`: every reply from Claude buzzes your phone. Above `0`: replies arrive quietly, and a turn that took at least this many seconds ends with one short message that buzzes. Time spent waiting for your answer to a question doesn't count. Questions always buzz (unless muted or in quiet hours). `!buzz done`, `!buzz all` and `!buzz default` change this per chat |
 | `terminal_answers` | `false` | let lines typed in `wrong-number open` answer questions and run every chat command, as in 0.1.1. **Turning it on lets any Claude session on the computer answer its own questions** (and turn on `!trust` or `bypassPermissions`) through `wrong-number open`, because they run as you and can reach the same control port. Off, terminal lines still go to Claude as messages and only harmless commands run (the list is in [HOW-IT-WORKS.md](HOW-IT-WORKS.md#terminal-and-phone), Terminal and phone) |
 
+## Resident chats
+
+A resident chat is always open in a fixed folder. It is never closed for being idle, and if it is closed it opens
+again within a minute. Add one `[[resident]]` table per chat, at the end of `config.toml`:
+
+```toml
+[[resident]]
+name = "notes"
+folder = "~/Notes"
+fresh_daily = "04:00"
+```
+
+| Key | What it does |
+|---|---|
+| `name` | the chat's name. An open chat with this name becomes the resident one |
+| `folder` | the folder it runs in. It must exist |
+| `fresh_daily` | optional. After this time each day (`"HH:MM"`, the computer's clock) the chat's next message starts a new conversation. A chat that is working or waiting for you is left until it isn't. The old session ID is posted in the chat, so `claude --resume` can still open it |
+
+To stop keeping a chat open, take its table out and restart wrong-number. The chat stays open as an ordinary one.
+
 `!model`, `!mode` and `!effort` settings are kept per chat in `state.json`; `!model` and `!mode` win over `model`
 and `permission_mode`.
 So are `!mute`, `!mute all` and `!buzz`, and the lobby's quiet hours (`quiet 23-08`).

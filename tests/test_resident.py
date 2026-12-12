@@ -1,0 +1,146 @@
+"""Resident chats: [[resident]] in config.toml keeps a chat open in a fixed folder, and can start it afresh each day."""
+
+import asyncio
+import time
+
+from wrong_number.config import Config, load_config, save_config
+from wrong_number.core import _due_today
+
+LOBBY = "!lobby:test"
+DAY = 86400
+
+
+def test_a_resident_chat_opens_in_its_folder_and_is_marked(make_bridge, tmp_path):
+    async def go():
+        b, t, s = make_bridge()
+        (tmp_path / "box").mkdir()
+        b.cfg.resident = [{"name": "black-box", "folder": str(tmp_path / "box")}]
+        await b.keep_residents()
+        chat = s.find("black-box")
+        assert chat is not None and chat.resident and chat.cwd == str(tmp_path / "box")
+        assert any("Opened **black-box**, which stays open" in x for x in t.texts(LOBBY))
+        await b.keep_residents()  # the next minute: still one chat, nothing new said
+        assert sum(1 for c in s.chats.values() if c.name == "black-box") == 1
+        assert sum("Opened **black-box**" in x for x in t.texts(LOBBY)) == 1
+
+    asyncio.run(go())
+
+
+def test_a_resident_chat_is_never_closed_for_being_idle(make_bridge, tmp_path):
+    async def go():
+        b, t, s = make_bridge()
+        b.cfg.resident = [{"name": "box", "folder": str(tmp_path)}]
+        await b.keep_residents()
+        other = await b._new_chat("other", None)
+        for chat in s.chats.values():
+            chat.last_used = time.time() - 30 * DAY
+        await b.close_stale()
+        assert not s.find("box").closed
+        assert s.chats[other].closed
+        await b.close_idle(3600, "Closed from the lobby with `close idle`. ")  # `close idle` leaves it too
+        assert s.find("box") is not None
+
+    asyncio.run(go())
+
+
+def test_a_closed_resident_chat_opens_again_and_the_lobby_says_why(make_bridge, tmp_path):
+    async def go():
+        b, t, s = make_bridge()
+        b.cfg.resident = [{"name": "box", "folder": str(tmp_path)}]
+        await b.keep_residents()
+        first = s.find("box")
+        await b._close(first, leave=True, tell_lobby=True, archive=True)
+        assert any("always-open chat, so a new one opens within a minute" in x for x in t.texts(LOBBY))
+        await b.keep_residents()
+        again = s.find("box")
+        assert again is not None and again.room_id != first.room_id and again.resident
+
+    asyncio.run(go())
+
+
+def test_an_open_chat_with_the_name_becomes_resident_and_leaving_config_makes_it_ordinary(make_bridge, tmp_path):
+    async def go():
+        b, t, s = make_bridge()
+        room = await b._new_chat("Box", None)
+        b.cfg.resident = [{"name": "box", "folder": str(tmp_path)}]
+        await b.keep_residents()
+        assert s.chats[room].resident and len(s.open_chats()) == 1
+        b.cfg.resident = []
+        await b.keep_residents()
+        assert not s.chats[room].resident
+
+    asyncio.run(go())
+
+
+def test_a_missing_folder_is_said_once_and_broken_entries_are_skipped(make_bridge, tmp_path):
+    async def go():
+        b, t, s = make_bridge()
+        b.cfg.resident = [{"name": "box", "folder": str(tmp_path / "nope")}, {"name": "no folder"}, "junk",
+                          {"name": "", "folder": str(tmp_path)}]
+        await b.keep_residents()
+        await b.keep_residents()
+        said = [x for x in t.texts(LOBBY) if "can't open" in x]
+        assert len(said) == 1 and "doesn't exist" in said[0]
+        assert s.open_chats() == []
+        (tmp_path / "nope").mkdir()
+        await b.keep_residents()
+        assert s.find("box") is not None
+
+    asyncio.run(go())
+
+
+def test_fresh_daily_starts_a_new_session_once_a_day_after_its_time(make_bridge, tmp_path):
+    async def go():
+        b, t, s = make_bridge()
+        b.cfg.resident = [{"name": "box", "folder": str(tmp_path), "fresh_daily": "04:00"}]
+        noon = _due_today("12:00", time.time())
+        await b.keep_residents(now=noon - DAY)  # opened yesterday at noon
+        chat = s.find("box")
+        chat.session_id = "11111111-1111-1111-1111-111111111111"
+        await b.keep_residents(now=noon - DAY + 3600)  # yesterday afternoon: today's 04:00 has not come
+        assert chat.session_id
+        await b.keep_residents(now=noon)
+        assert chat.session_id == "" and chat.fresh_at == noon
+        assert any("fresh session" in x and "11111111" in x for x in t.texts(chat.room_id))
+        chat.session_id = "22222222-2222-2222-2222-222222222222"
+        await b.keep_residents(now=noon + 600)  # once a day only
+        assert chat.session_id.startswith("2222")
+
+    asyncio.run(go())
+
+
+def test_fresh_daily_waits_while_the_chat_is_waiting_for_you(make_bridge, tmp_path):
+    async def go():
+        b, t, s = make_bridge()
+        b.cfg.resident = [{"name": "box", "folder": str(tmp_path), "fresh_daily": "04:00"}]
+        noon = _due_today("12:00", time.time())
+        await b.keep_residents(now=noon - DAY)
+        chat = s.find("box")
+        chat.session_id = "11111111-1111-1111-1111-111111111111"
+        live = b._live(chat)
+        live.reply = asyncio.get_running_loop().create_future()  # a question is up
+        await b.keep_residents(now=noon)
+        assert chat.session_id.startswith("1111")
+        live.reply.set_result(None)
+        live.reply = None
+        await b.keep_residents(now=noon + 60)
+        assert chat.session_id == ""
+
+    asyncio.run(go())
+
+
+def test_a_bad_fresh_daily_is_ignored(make_bridge, tmp_path):
+    b, _, _ = make_bridge()
+    b.cfg.resident = [{"name": "box", "folder": str(tmp_path), "fresh_daily": "25:00"}]
+    assert b.residents() == [("box", str(tmp_path), "")]
+
+
+def test_resident_tables_survive_a_config_save(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text('owner = "@me:test"\n\n[[resident]]\nname = "black-box"\nfolder = "~/BlackBox"\n'
+                    'fresh_daily = "04:00"\n', encoding="utf-8")
+    cfg = load_config(path)
+    assert cfg.resident == [{"name": "black-box", "folder": "~/BlackBox", "fresh_daily": "04:00"}]
+    save_config(cfg, path)
+    assert load_config(path).resident == cfg.resident
+    assert Config().resident == []
