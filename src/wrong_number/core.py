@@ -1935,7 +1935,8 @@ class Bridge(NotifyControls):
             return "No open chats. Send `new NAME` to open one."
         lines = ["**Open chats**"]
         for chat in chats:
-            lines.append(f"- **{chat.name}**: {self._status(self.live.get(chat.room_id))}, `{chat.cwd}`")
+            always = ", always open" if chat.resident else ""
+            lines.append(f"- **{chat.name}**: {self._status(self.live.get(chat.room_id))}, `{chat.cwd}`{always}")
         return "\n".join(lines)
 
     @staticmethod

@@ -173,3 +173,17 @@ def test_a_message_waiting_on_a_fresh_start_gets_the_new_conversation(make_bridg
         assert seen == [""]
 
     asyncio.run(go())
+
+
+def test_the_lobby_list_says_which_chats_are_always_open(make_bridge, tmp_path):
+    async def go():
+        b, t, s = make_bridge()
+        b.cfg.resident = [{"name": "box", "folder": str(tmp_path)}]
+        await b.keep_residents()
+        await b._new_chat("other", None)
+        text = b._list_text()
+        box = next(line for line in text.splitlines() if line.startswith("- **box**"))
+        assert box.endswith(f"`{tmp_path}`, always open")
+        assert "other" in text and text.count("always open") == 1
+
+    asyncio.run(go())
