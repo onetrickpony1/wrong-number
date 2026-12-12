@@ -144,3 +144,32 @@ def test_resident_tables_survive_a_config_save(tmp_path):
     save_config(cfg, path)
     assert load_config(path).resident == cfg.resident
     assert Config().resident == []
+
+
+def test_a_message_waiting_on_a_fresh_start_gets_the_new_conversation(make_bridge, tmp_path):
+    """A guard for later changes: a message that arrives during a fresh start must not resume yesterday's session."""
+
+    async def go():
+        b, t, s = make_bridge()
+        b.cfg.resident = [{"name": "box", "folder": str(tmp_path), "fresh_daily": "04:00"}]
+        noon = _due_today("12:00", time.time())
+        await b.keep_residents(now=noon - DAY)
+        chat = s.find("box")
+        chat.session_id = "11111111-1111-1111-1111-111111111111"
+        live = b._live(chat)
+        seen = []
+
+        async def waiting_message():
+            async with live.life_lock:  # what a start for an arriving message does first
+                seen.append(chat.session_id)
+
+        await live.life_lock.acquire()
+        fresh = asyncio.create_task(b.keep_residents(now=noon))
+        await asyncio.sleep(0)
+        message = asyncio.create_task(waiting_message())
+        await asyncio.sleep(0)
+        live.life_lock.release()
+        await asyncio.gather(fresh, message)
+        assert seen == [""]
+
+    asyncio.run(go())

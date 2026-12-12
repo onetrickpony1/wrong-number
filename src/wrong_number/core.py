@@ -1612,14 +1612,19 @@ class Bridge(NotifyControls):
             return
         chat.fresh_at = now
         live = self.live.get(chat.room_id)
-        if live is not None:
+        if live is None:
+            old, chat.session_id, chat.fork = chat.session_id, "", False
+        else:
+            # The ID is cleared before the lock is let go, so a message waiting on the lock starts the new
+            # conversation. (Clearing it just after would work too while nothing awaits in between; this way it
+            # doesn't depend on that.)
             async with live.life_lock:
                 if self._in_use(chat):
                     chat.fresh_at = 0.0
                     return
                 if live.session is not None:
                     await self._stop_session(live, wait_for_start=False)
-        old, chat.session_id, chat.fork = chat.session_id, "", False
+                old, chat.session_id, chat.fork = chat.session_id, "", False
         self._save()
         if old:
             await self.t.send(chat.room_id, f"New day, fresh session. Yesterday's is saved: `claude --resume {old}` "
