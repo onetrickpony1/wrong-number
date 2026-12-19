@@ -32,6 +32,7 @@ def test_photo_reaches_claude_as_an_image(make_bridge, tmp_path):
         await t.wait_for(lambda: any(x.startswith("blocks:image,text|") for x in t.texts(room)))
         reply = [x for x in t.texts(room) if x.startswith("blocks:")][0]
         assert str(img) in reply and "what is this?" in reply
+        assert "The user sent an image." in reply and "a image" not in reply
         await b.shutdown()
     run(go())
 
@@ -45,6 +46,7 @@ def test_other_files_arrive_as_a_saved_path(make_bridge, tmp_path):
         doc.write_bytes(b"%PDF-1.4 test")
         await b.on_media(room, OWNER, "file", str(doc), "report.pdf", "application/pdf")
         await t.wait_for(lambda: any("report.pdf" in x and "echo:" in x for x in t.texts(room)))
+        assert any("The user sent a file." in x for x in t.texts(room))
         await b.shutdown()
     run(go())
 
