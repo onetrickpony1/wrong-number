@@ -238,3 +238,21 @@ def test_a_resident_picture_that_failed_to_set_is_tried_again(make_bridge, tmp_p
         assert len(tries) == seen + 1
 
     asyncio.run(go())
+
+
+def test_a_missing_resident_picture_is_logged_once(make_bridge, tmp_path, caplog):
+    async def go():
+        b, t, s = make_bridge()
+        (tmp_path / "box").mkdir()
+        b.cfg.resident = [{"name": "black-box", "folder": str(tmp_path / "box"),
+                           "picture": str(tmp_path / "missing.png")}]
+        for _ in range(3):
+            await b.keep_residents()
+        assert sum("no picture at" in r.getMessage() for r in caplog.records) == 1
+        b.cfg.resident[0]["picture"] = str(tmp_path / "other.png")  # a different missing path: said again
+        await b.keep_residents()
+        await b.keep_residents()
+        assert sum("no picture at" in r.getMessage() for r in caplog.records) == 2
+
+    caplog.set_level("WARNING")
+    asyncio.run(go())

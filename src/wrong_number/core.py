@@ -594,6 +594,7 @@ class Bridge(NotifyControls):
         self.remembered = quotes.Remembered()  # recent messages in chats, to quote the one you reply to
         self._recent: list[tuple[str, str, str]] = []  # (session ID, folder, title) as `recent` last listed them
         self._resident_said: dict[str, str] = {}  # resident name -> the last problem posted about it, said once
+        self._picture_missing: dict[str, str] = {}  # resident name -> its missing picture's path, logged once
 
     # entry points called by the transport
 
@@ -1596,9 +1597,13 @@ class Bridge(NotifyControls):
                     return ""
                 path = os.path.expanduser(picture.strip())
                 if not os.path.isfile(path):
-                    log.warning("resident %s: no picture at %s; it keeps its usual one", name, path)
+                    if self._picture_missing.get(name.casefold()) != path:  # said once, not every minute
+                        self._picture_missing[name.casefold()] = path
+                        log.warning("resident %s: no picture at %s; it keeps its usual one", name, path)
                     return ""
+                self._picture_missing.pop(name.casefold(), None)
                 return path
+        self._picture_missing.pop(name.casefold(), None)
         return ""
 
     async def _resident_look(self, chat: Chat, name: str) -> None:

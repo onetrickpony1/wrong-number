@@ -95,6 +95,7 @@
 
 ### Fixes
 - A resident chat's own picture that failed to upload is tried again the next minute, instead of never.
+- A resident chat's missing picture file is logged once, not every minute.
 - On Windows, two saves of the state file at once no longer fail with "access denied": the bridge now saves
   one file at a time.
 - `!diff` no longer runs programs from a submodule's own settings when the repo sets `diff.submodule = diff` and a
