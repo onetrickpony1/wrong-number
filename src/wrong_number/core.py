@@ -1575,6 +1575,10 @@ class Bridge(NotifyControls):
             if chat.resident and not chat.closed and chat.name.casefold() not in names:
                 chat.resident = False  # taken out of config.toml: an ordinary chat from now on
                 self._save()
+                if chat.picture_file or chat.picture_stamp:  # with its usual picture again
+                    chat.picture_file, chat.picture_stamp = "", 0.0
+                    self._save()
+                    await self.dress(chat.room_id, chat.name, chat)
         for name, folder, fresh in wanted:
             chat = self.state.find(name)
             if chat is None:

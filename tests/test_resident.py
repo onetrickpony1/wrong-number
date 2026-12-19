@@ -256,3 +256,21 @@ def test_a_missing_resident_picture_is_logged_once(make_bridge, tmp_path, caplog
 
     caplog.set_level("WARNING")
     asyncio.run(go())
+
+
+def test_a_chat_taken_out_of_resident_gets_its_usual_picture_back(make_bridge, tmp_path):
+    async def go():
+        b, t, s = make_bridge()
+        (tmp_path / "box").mkdir()
+        pic = tmp_path / "black-box.png"
+        pic.write_bytes(b"\x89PNG")
+        b.cfg.resident = [{"name": "black-box", "folder": str(tmp_path / "box"), "picture": str(pic)}]
+        await b.keep_residents()
+        chat = s.find("black-box")
+        assert t.looks[-1][2] == "black-box.png"
+        b.cfg.resident = []
+        await b.keep_residents()
+        assert not chat.resident and chat.picture_file == "" and chat.picture_stamp == 0.0
+        assert t.looks[-1][0] == chat.room_id and t.looks[-1][2] == f"{chat.picture:02}.png"
+
+    asyncio.run(go())
