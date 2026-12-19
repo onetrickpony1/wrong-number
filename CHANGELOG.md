@@ -94,6 +94,8 @@
   restarts with it once it is idle and the conversation carries on. `!effort` shows it, `!effort default` resets it.
 
 ### Fixes
+- On Windows, two saves of the state file at once no longer fail with "access denied": the bridge now saves
+  one file at a time.
 - `!diff` no longer runs programs from a submodule's own settings when the repo sets `diff.submodule = diff` and a
   submodule moved to a new commit. Submodule changes always show as a short summary.
 - `!take` on a session that still runs on the computer no longer opens a second mirror chat for the original once

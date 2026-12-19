@@ -11,6 +11,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 import tomllib
 from dataclasses import dataclass, field, fields
@@ -214,7 +215,15 @@ def write_new(path: Path, data: bytes) -> None:
         fh.write(data)
 
 
+_WRITE_LOCK = threading.Lock()  # one swap at a time in this process: on Windows a second os.replace onto the same file fails
+
+
 def _write_private(path: Path, text: str) -> None:
+    with _WRITE_LOCK:
+        _swap_in(path, text)
+
+
+def _swap_in(path: Path, text: str) -> None:
     import tempfile
 
     # A temp file with its own unique name, owner-only from the start (mkstemp uses 0600),
