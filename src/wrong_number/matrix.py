@@ -346,7 +346,12 @@ class MatrixTransport:
                 log.warning("setting the picture of %s failed: %s", room_id, resp)
 
     async def _picture_url(self, picture: Path) -> str:
-        url = self.state.picture_urls.get(picture.name, "")
+        key = picture.name
+        if picture.resolve().parent != Path(__file__).resolve().parent / "pictures":
+            import hashlib  # your own picture: keyed by its contents, so a changed file is uploaded again
+
+            key = f"{hashlib.sha256(picture.read_bytes()).hexdigest()[:16]}-{picture.name}"
+        url = self.state.picture_urls.get(key, "")
         if url:
             return url
         with picture.open("rb") as fh:
@@ -355,7 +360,7 @@ class MatrixTransport:
         if not isinstance(resp, UploadResponse):
             log.warning("upload of the chat picture %s failed: %s", picture.name, resp)
             return ""
-        self.state.picture_urls[picture.name] = resp.content_uri
+        self.state.picture_urls[key] = resp.content_uri
         return resp.content_uri
 
     # nio sends join and leave with no body at all. Some servers (continuwuity,

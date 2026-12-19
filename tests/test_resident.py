@@ -1,6 +1,7 @@
 """Resident chats: [[resident]] in config.toml keeps a chat open in a fixed folder, and can start it afresh each day."""
 
 import asyncio
+import os
 import time
 
 from wrong_number.config import Config, load_config, save_config
@@ -185,5 +186,28 @@ def test_the_lobby_list_says_which_chats_are_always_open(make_bridge, tmp_path):
         box = next(line for line in text.splitlines() if line.startswith("- **box**"))
         assert box.endswith(f"`{tmp_path}`, always open")
         assert "other" in text and text.count("always open") == 1
+
+    asyncio.run(go())
+
+
+def test_a_resident_chat_can_have_its_own_picture(make_bridge, tmp_path):
+    async def go():
+        b, t, s = make_bridge()
+        (tmp_path / "box").mkdir()
+        pic = tmp_path / "black-box.png"
+        pic.write_bytes(b"\x89PNG")
+        b.cfg.resident = [{"name": "black-box", "folder": str(tmp_path / "box"), "picture": str(pic)}]
+        await b.keep_residents()
+        chat = s.find("black-box")
+        assert chat.picture_file == str(pic) and t.looks[-1] == (chat.room_id, "black-box", "black-box.png")
+        seen = len(t.looks)
+        await b.keep_residents()  # the next minute: not dressed again
+        assert len(t.looks) == seen
+        os.utime(pic, (time.time() + 60, time.time() + 60))  # the picture was edited: set again
+        await b.keep_residents()
+        assert len(t.looks) == seen + 1
+        b.cfg.resident[0]["picture"] = str(tmp_path / "missing.png")  # a missing file: back to its usual picture
+        await b.keep_residents()
+        assert chat.picture_file == "" and t.looks[-1][2] != "black-box.png"
 
     asyncio.run(go())

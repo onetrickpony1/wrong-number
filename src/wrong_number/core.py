@@ -1303,6 +1303,9 @@ class Bridge(NotifyControls):
             holder.picture = self._pick_picture()
             self._save()
         path = PICTURES / f"{holder.picture:02}.png" if holder.picture else None
+        own = getattr(holder, "picture_file", "")
+        if own and os.path.isfile(own):
+            path = Path(own)
         try:
             await set_look(room_id, name, path if path and path.is_file() else None)
         except Exception:
@@ -1576,8 +1579,36 @@ class Bridge(NotifyControls):
                 chat.resident = True  # an open chat with that name becomes the resident one
                 chat.fresh_at = now
                 self._save()
+            await self._resident_look(chat, name)
             if fresh:
                 await self._fresh_resident(chat, fresh, now)
+
+    def _resident_picture(self, name: str) -> str:
+        """The [[resident]] entry's own picture (a PNG), expanded; "" when it has none or the file is missing."""
+        for entry in self.cfg.resident if isinstance(self.cfg.resident, list) else []:
+            if isinstance(entry, dict) and str(entry.get("name", "")).strip().casefold() == name.casefold():
+                picture = entry.get("picture", "")
+                if not isinstance(picture, str) or not picture.strip():
+                    return ""
+                path = os.path.expanduser(picture.strip())
+                if not os.path.isfile(path):
+                    log.warning("resident %s: no picture at %s; it keeps its usual one", name, path)
+                    return ""
+                return path
+        return ""
+
+    async def _resident_look(self, chat: Chat, name: str) -> None:
+        """Gives a resident chat its own picture when [[resident]] names one (or a new one), once."""
+        wanted = self._resident_picture(name)
+        try:
+            stamp = os.path.getmtime(wanted) if wanted else 0.0
+        except OSError:
+            stamp = 0.0
+        if wanted == chat.picture_file and stamp == chat.picture_stamp:
+            return
+        chat.picture_file, chat.picture_stamp = wanted, stamp
+        self._save()
+        await self.dress(chat.room_id, chat.name, chat)
 
     async def _open_resident(self, name: str, folder: str, now: float) -> None:
         if not os.path.isdir(folder):
@@ -1594,6 +1625,7 @@ class Bridge(NotifyControls):
             chat.resident = True
             chat.fresh_at = now  # it starts fresh: the next fresh_daily is tomorrow's
             self._save()
+            await self._resident_look(chat, name)
         self._resident_said.pop(name.casefold(), None)
 
     async def _resident_problem(self, name: str, text: str) -> None:

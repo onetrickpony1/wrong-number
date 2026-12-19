@@ -250,6 +250,8 @@ class Chat:
     effort: str = ""  # thinking effort (--effort); empty: Claude Code's default
     fork: bool = False  # the next start copies session_id into a new conversation (--fork-session)
     picture: int = 0  # which of the chat pictures this chat has (0: none yet)
+    picture_file: str = ""  # a resident chat's own picture ([[resident]] picture), used instead of `picture`
+    picture_stamp: float = 0.0  # that file's modified time when it was set, so an edited picture is set again
     mute: str = ""  # "": replies and questions buzz, "replies": only questions do, "all": nothing does
     buzz: str = ""  # "": as buzz_after_seconds says, "done": only turn ends and questions, "all": every reply
     invited: bool = False  # you made the room and invited the bot: closing it never takes it off your list
