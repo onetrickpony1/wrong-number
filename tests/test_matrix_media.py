@@ -377,3 +377,22 @@ def test_failed_upload_posts_nothing_and_returns_empty(tr, tmp_path):
     tr.client.upload = Upl(ok=False).upload
     sent = capture(tr)
     assert run(tr.send_file("!r:test", str(f))) == "" and sent == []
+
+
+def test_set_look_says_when_the_picture_could_not_be_set(tr, tmp_path):
+    pic = tmp_path / "mine.png"
+    pic.write_bytes(b"\x89PNG")
+    put = []
+
+    async def room_put_state(room_id, kind, content, state_key=""):
+        put.append(kind)
+        return nio.RoomPutStateResponse("$e", room_id)
+
+    tr.client.room_put_state = room_put_state
+    tr.client.upload = Upl(ok=False).upload
+    assert run(tr.set_look("!r:test", "box", pic)) is False  # upload failed: the caller tries again later
+    assert put == ["m.room.member"]
+    tr.client.upload = Upl().upload
+    assert run(tr.set_look("!r:test", "box", pic)) is True
+    assert put[1:] == ["m.room.member", "m.room.avatar"]
+    assert run(tr.set_look("!r:test", "box", None)) is True

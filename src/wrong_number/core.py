@@ -352,7 +352,8 @@ class Transport(Protocol):
     async def create_room(self, name: str, topic: str = "") -> str: ...
     # optional: create_room(..., from_invite=True) lets you read it from your invite on
     async def leave(self, room_id: str, reason: str = "") -> None: ...
-    # optional: async def set_look(self, room_id: str, name: str, picture: Path | None) -> None
+    # optional: async def set_look(self, room_id: str, name: str, picture: Path | None) -> bool | None
+    #   (False: the picture couldn't be set, so it is tried again later)
     # optional: async def tombstone(self, room_id: str, replacement: str, body: str) -> bool
     # optional: async def owner_joined(self, room_id: str) -> bool | None  (None: the server couldn't say)
 
@@ -1294,11 +1295,12 @@ class Bridge(NotifyControls):
         self.state.picture_next = (start + step + 1) % count  # all in use: share the next one in turn
         return order[(start + step) % count]
 
-    async def dress(self, room_id: str, name: str, holder: Any) -> None:
-        """Give Claude this chat's name and picture in the room. holder: the Chat or Mirror."""
+    async def dress(self, room_id: str, name: str, holder: Any) -> bool:
+        """Give Claude this chat's name and picture in the room. holder: the Chat or Mirror. False when setting
+        them failed (a failed upload, say), so the caller can try again later."""
         set_look = getattr(self.t, "set_look", None)
         if set_look is None or not self.cfg.chat_pictures:
-            return
+            return True
         if not holder.picture:
             holder.picture = self._pick_picture()
             self._save()
@@ -1307,10 +1309,12 @@ class Bridge(NotifyControls):
         if own and os.path.isfile(own):
             path = Path(own)
         try:
-            await set_look(room_id, name, path if path and path.is_file() else None)
+            ok = await set_look(room_id, name, path if path and path.is_file() else None) is not False
         except Exception:
             log.exception("setting the chat's name and picture failed")
+            ok = False
         self._save()  # keeps the uploaded picture's address
+        return ok
 
     async def dress_all(self) -> None:
         """Chats from before pictures existed get theirs, and the lobby is named Lobby with its bell."""
@@ -1608,7 +1612,9 @@ class Bridge(NotifyControls):
             return
         chat.picture_file, chat.picture_stamp = wanted, stamp
         self._save()
-        await self.dress(chat.room_id, chat.name, chat)
+        if not await self.dress(chat.room_id, chat.name, chat):
+            chat.picture_stamp = -1.0  # not set (a failed upload, say): the next minute tries again
+            self._save()
 
     async def _open_resident(self, name: str, folder: str, now: float) -> None:
         if not os.path.isdir(folder):

@@ -330,20 +330,23 @@ class MatrixTransport:
         if not isinstance(resp, RoomPutStateResponse):
             log.warning("renaming %s failed: %s", room_id, resp)
 
-    async def set_look(self, room_id: str, name: str, picture: Path | None) -> None:
+    async def set_look(self, room_id: str, name: str, picture: Path | None) -> bool:
         """Give Claude this chat's name and picture inside the room (so "typing" shows the chat's
-        name), and give the room the same picture."""
+        name), and give the room the same picture. False when the picture couldn't be set."""
         url = await self._picture_url(picture) if picture else ""
         member: dict = {"membership": "join", "displayname": name}
         if url:
             member["avatar_url"] = url
         resp = await self.client.room_put_state(room_id, "m.room.member", member, state_key=self.cfg.user_id)
-        if not isinstance(resp, RoomPutStateResponse):
+        ok = isinstance(resp, RoomPutStateResponse)
+        if not ok:
             log.warning("setting Claude's name in %s failed: %s", room_id, resp)
         if url:
             resp = await self.client.room_put_state(room_id, "m.room.avatar", {"url": url})
             if not isinstance(resp, RoomPutStateResponse):
                 log.warning("setting the picture of %s failed: %s", room_id, resp)
+                ok = False
+        return ok and (picture is None or bool(url))
 
     async def _picture_url(self, picture: Path) -> str:
         key = picture.name

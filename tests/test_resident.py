@@ -211,3 +211,30 @@ def test_a_resident_chat_can_have_its_own_picture(make_bridge, tmp_path):
         assert chat.picture_file == "" and t.looks[-1][2] != "black-box.png"
 
     asyncio.run(go())
+
+
+def test_a_resident_picture_that_failed_to_set_is_tried_again(make_bridge, tmp_path):
+    async def go():
+        b, t, s = make_bridge()
+        (tmp_path / "box").mkdir()
+        pic = tmp_path / "black-box.png"
+        pic.write_bytes(b"\x89PNG")
+        works = [False]
+        tries = []
+
+        async def set_look(room_id, name, picture):
+            tries.append(picture.name if picture else "")
+            return works[0]  # False: the upload failed
+
+        t.set_look = set_look
+        b.cfg.resident = [{"name": "black-box", "folder": str(tmp_path / "box"), "picture": str(pic)}]
+        await b.keep_residents()
+        assert tries[-1] == "black-box.png"
+        seen = len(tries)
+        works[0] = True
+        await b.keep_residents()  # the next minute: tried again, and set this time
+        assert len(tries) == seen + 1 and tries[-1] == "black-box.png"
+        await b.keep_residents()  # set: left alone from now on
+        assert len(tries) == seen + 1
+
+    asyncio.run(go())
