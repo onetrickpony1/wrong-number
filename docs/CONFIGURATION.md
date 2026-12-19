@@ -67,7 +67,7 @@ fresh_daily = "04:00"
 | `name` | the chat's name. An open chat with this name becomes the resident one |
 | `folder` | the folder it runs in. It must exist |
 | `fresh_daily` | optional. After this time each day (`"HH:MM"`, the computer's clock) the chat's next message starts a new conversation. A chat that is working or waiting for you is left until it isn't. The old session ID is posted in the chat, so `claude --resume` can still open it |
-| `picture` | optional. A PNG (256×256 is best) to use as the chat's picture, and Claude's in it, instead of one from the usual set. Set or change the path, or edit the file, and the chat gets it within a minute. A missing file is logged and the chat keeps its usual picture |
+| `picture` | optional. A PNG (256×256 is best) used as the chat's picture and as Claude's picture in that chat, instead of one from the usual set. Set or change the path, or edit the file, and the chat gets it within a minute. A missing file is logged once and the chat keeps its usual picture |
 
 To stop keeping a chat open, take its table out and restart wrong-number. The chat stays open as an ordinary one.
 
