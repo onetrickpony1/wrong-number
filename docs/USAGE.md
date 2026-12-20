@@ -138,9 +138,15 @@ session on as a normal chat, or `!link` for the Remote Control link that opens i
 wrong-number notify "Nightly build finished"                  # into the lobby
 wrong-number notify --chat "site fixes" "CI is green"         # into one chat
 gh pr checks 12 --watch && wrong-number notify --wake "PR #12 checks passed"
+wrong-number notify --voice --chat butler "Good morning..."    # also as a voice message
 wrong-number send screenshot.png --caption "The new header"   # a file into the chat
 ```
 
 `--wake` also hands the message to Claude, so it can act on it. Inside a chat, Claude already knows about
 `wrong-number notify`: ask it to "tell me when the PR is ready" and it starts a detached watcher that messages
 you, even if the chat has gone to sleep by then. A message for a chat that has closed goes to the lobby.
+
+`--voice` also sends the message as a voice message, read the way spoken replies are, with the same `tts_voice`.
+It needs the voice extra and `voice_replies`; without them, or when the voice can't be made, only the text goes
+(the log says so once). The voice message is made after the text is posted, so `notify` doesn't wait for it. A
+voice message can't be sent quietly, so in quiet hours and under `!mute` only the text goes.
