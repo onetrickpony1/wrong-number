@@ -190,7 +190,8 @@ async def start_control(bridge: "Bridge", state: State):
                 return 400, {"error": "send JSON with a text field"}
             try:
                 # The wake runs on its own: starting Claude can take longer than the client waits
-                room = await bridge.notify(chat, str(body["text"]), bool(body.get("wake")), wait_wake=False)
+                room = await bridge.notify(chat, str(body["text"]), bool(body.get("wake")), wait_wake=False,
+                                          voice=bool(body.get("voice")))
             except LookupError as exc:
                 return 404, {"error": str(exc)}
             except RuntimeError as exc:
@@ -249,8 +250,11 @@ def _request(state: State, path: str, body: dict | None = None, timeout: float =
     return result
 
 
-def send_notify(state: State, text: str, chat: str = "", wake: bool = False) -> dict:
-    return _request(state, "/notify", {"text": text, "chat": chat, "wake": wake})
+def send_notify(state: State, text: str, chat: str = "", wake: bool = False, voice: bool = False) -> dict:
+    body = {"text": text, "chat": chat, "wake": wake}
+    if voice:  # only when asked, so an older bridge sees the same request as before
+        body["voice"] = True
+    return _request(state, "/notify", body)
 
 
 def send_file(state: State, path: str, chat: str = "", caption: str = "") -> dict:
