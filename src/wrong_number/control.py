@@ -1,4 +1,5 @@
-"""The local control port used by ``wrong-number notify``, ``send`` and ``chats``.
+"""The local control port used by ``wrong-number notify``, ``send``, ``fresh``, ``restart``
+and ``chats``.
 
 The bridge listens on 127.0.0.1 only, on a random port, and every request
 needs the token kept in the private state file. The token is new on every
@@ -158,7 +159,7 @@ async def start_control(bridge: "Bridge", state: State):
         data = await asyncio.wait_for(reader.readexactly(length), BODY_TIMEOUT) if length else b""
         if (method, path) == ("GET", "/chats"):
             return 200, [{"name": c.name, "room": c.room_id, "cwd": c.cwd} for c in state.open_chats()]
-        if method != "POST" or path not in ("/notify", "/send", "/open", "/say", "/events"):
+        if method != "POST" or path not in ("/notify", "/send", "/open", "/say", "/events", "/fresh", "/restart"):
             return 404, {"error": "unknown request"}
         try:
             body = json.loads(data)
@@ -185,6 +186,11 @@ async def start_control(bridge: "Bridge", state: State):
                 return 200, {"closed": True, "items": []}
             items = await bridge.feed(room).after(int(body.get("after") or 0), wait=min(float(body.get("wait") or 25), 25))
             return 200, {"closed": False, "items": [list(i) for i in items]}
+        if path in ("/fresh", "/restart"):
+            try:
+                return 200, {"ok": True, "now": await bridge.fresh_from_program(chat, restart=path == "/restart")}
+            except LookupError as exc:
+                return 404, {"error": str(exc)}
         if path == "/notify":
             if "text" not in body:
                 return 400, {"error": "send JSON with a text field"}
@@ -255,6 +261,10 @@ def send_notify(state: State, text: str, chat: str = "", wake: bool = False) -> 
 
 def send_file(state: State, path: str, chat: str = "", caption: str = "") -> dict:
     return _request(state, "/send", {"path": path, "chat": chat, "caption": caption})
+
+
+def start_fresh(state: State, chat: str = "", restart: bool = False) -> dict:
+    return _request(state, "/restart" if restart else "/fresh", {"chat": chat})
 
 
 def list_chats(state: State) -> list[dict]:

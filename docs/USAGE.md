@@ -34,7 +34,8 @@ Send `!help` in a chat for a short list.
 |---|---|
 | `!stop` | interrupts Claude, and answers no to a waiting question |
 | `!retry` | sends your last message to Claude again (after a crash, an error or a `!stop`), voice messages and files too |
-| `!restart` | restarts Claude with the conversation intact |
+| `!restart` | restarts Claude with the conversation intact, so it picks up new tools and MCP servers. Asking Claude to "restart the chat" does the same once its reply is done: it runs `wrong-number restart` |
+| `!fresh` | starts a new conversation in this chat and folder. The old session ID is posted, so `claude --resume` still opens it. If Claude is working or waiting for you, it happens once the reply is done. You can also just ask Claude to start over: it runs `wrong-number fresh` |
 | `/btw QUESTION` | a quick side question, answered without stopping Claude or adding to the conversation |
 | `!agents`, `!agent N` | lists subagents and background tasks, shows what one reported |
 | `!agent N stop` | stops just that subagent or background task (`!stop` in a subagent's own chat does the same) |
@@ -139,8 +140,13 @@ wrong-number notify "Nightly build finished"                  # into the lobby
 wrong-number notify --chat "site fixes" "CI is green"         # into one chat
 gh pr checks 12 --watch && wrong-number notify --wake "PR #12 checks passed"
 wrong-number send screenshot.png --caption "The new header"   # a file into the chat
+wrong-number fresh --chat "site fixes"                        # a new conversation there, once it is idle
+wrong-number restart --chat "site fixes"                      # Claude started again there, conversation intact
 ```
 
 `--wake` also hands the message to Claude, so it can act on it. Inside a chat, Claude already knows about
 `wrong-number notify`: ask it to "tell me when the PR is ready" and it starts a detached watcher that messages
 you, even if the chat has gone to sleep by then. A message for a chat that has closed goes to the lobby.
+Ask it to "start over" or for "a fresh chat" and it runs `wrong-number fresh`: the new conversation starts after
+its reply. Ask it to "restart the chat" or "reload" and it runs `wrong-number restart`, which keeps the
+conversation. When it can't tell which you mean, it restarts.

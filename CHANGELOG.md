@@ -3,6 +3,13 @@
 ## Unreleased
 
 ### Features
+- **`!fresh`** starts a new conversation in a chat, in the same folder, and posts the old session ID so `claude
+  --resume` still opens it. If Claude is working or waiting for you, it happens once the reply is done. Asking
+  Claude in plain words to start over does the same: it runs the new `wrong-number fresh`, and the new
+  conversation starts after its reply. The lobby has no conversation, so it refuses.
+- **Ask Claude to restart the chat.** "Restart the chat" or "reload" in plain words makes Claude run the new
+  `wrong-number restart`: once its reply is done, Claude starts again with the conversation intact, as with
+  `!restart`, so new tools and MCP servers load. When it can't tell a restart from a fresh start, it restarts.
 - **Resident chats.** A `[[resident]]` table in `config.toml` keeps a chat always open in a fixed folder. It is never
   closed for being idle, and if it is closed a new one opens within a minute. With `fresh_daily = "HH:MM"` it starts
   a new conversation each day after that time, unless it is working or waiting for you. Made for a chat whose

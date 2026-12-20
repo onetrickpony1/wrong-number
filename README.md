@@ -100,6 +100,8 @@ From scripts:
 ```
 wrong-number notify --chat "site fixes" "CI is green"
 wrong-number send screenshot.png --caption "The new header"
+wrong-number fresh --chat "site fixes"
+wrong-number restart --chat "site fixes"
 ```
 
 [docs/USAGE.md](docs/USAGE.md) lists every command, in the lobby, in a chat and on the computer.

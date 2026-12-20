@@ -215,6 +215,7 @@ async def _run(cfg: Config) -> None:
             try:
                 await accounts.check()
                 await bridge.apply_account_switch()  # chats still waiting to move over
+                await bridge.apply_fresh()  # chats waiting to start a new conversation once idle
             except Exception:
                 logging.exception("account watch failed")
             await asyncio.sleep(10)
@@ -282,6 +283,27 @@ def cmd_send(args: argparse.Namespace) -> int:
     except (ConnectionError, RuntimeError) as exc:
         print(f"wrong-number send: {exc}", file=sys.stderr)
         return 1
+    return 0
+
+
+def cmd_fresh(args: argparse.Namespace) -> int:
+    """`fresh` and `restart`: a new conversation, or Claude started again on this one, once the reply is done."""
+    from .control import start_fresh
+
+    restart = args.command == "restart"
+    chat = args.chat if args.chat is not None else env("CHAT")
+    try:
+        result = start_fresh(State(), chat=chat, restart=restart)
+    except (ConnectionError, RuntimeError) as exc:
+        print(f"wrong-number {args.command}: {exc}", file=sys.stderr)
+        return 1
+    if restart:
+        print("Restarted: the next message carries on the conversation." if result.get("now")
+              else "Claude restarts once the current reply is done; the conversation carries on.")
+    elif result.get("now"):
+        print("Started a new conversation: the next message begins it.")
+    else:
+        print("The new conversation starts once the current reply is done.")
     return 0
 
 
@@ -423,6 +445,14 @@ def build_parser() -> argparse.ArgumentParser:
     f.add_argument("--chat", help="chat name; default is the chat this command runs in, else the lobby")
     f.add_argument("--caption", help="text to go with the file")
     f.set_defaults(func=cmd_send)
+
+    fr = sub.add_parser("fresh", help="start a new conversation in a chat, once its current reply is done")
+    fr.add_argument("--chat", help="chat name; default is the chat this command runs in")
+    fr.set_defaults(func=cmd_fresh)
+
+    rs = sub.add_parser("restart", help="restart Claude in a chat, conversation intact, once its current reply is done")
+    rs.add_argument("--chat", help="chat name; default is the chat this command runs in")
+    rs.set_defaults(func=cmd_fresh)
 
     o = sub.add_parser("open", help="start (or join) a chat here in the terminal; it shows in your chat app too")
     o.add_argument("folder", nargs="?", help="folder Claude works in; default: this one")

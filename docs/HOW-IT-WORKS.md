@@ -407,6 +407,16 @@ fresh start is kept as `fresh_at`, so a restart doesn't start a second one the s
 memory lives in its folder's files rather than in the conversation, which would otherwise grow until it is
 compacted.
 
+`!fresh` does the same in any chat, resident or not, when you ask. If the chat is in use it sets `fresh_pending` and
+says "Starting fresh once this reply is done."; the fresh start then comes when the turn ends (or the last background
+subagent does), with a check every 10 seconds as well. Claude is told it can run `wrong-number fresh` when you ask
+it in plain words to start over. That reaches the bridge over the control port like `notify`, names the chat from
+`WRONG_NUMBER_CHAT` (or `--chat`), and, as Claude is mid-turn when it runs it, only marks the chat: the turn that
+asked ends as usual and the new conversation starts after it. The lobby has no conversation, so it refuses.
+`wrong-number restart` works the same way with `restart_pending`, and then does what `!restart` does: Claude starts
+again with the conversation intact. Claude is told to restart when you ask to "restart" or "reload" the chat, to
+start fresh when you ask to start over, and to restart when it can't tell.
+
 ## Reliability
 
 - Each Matrix event is handled in its own task. A failure is logged and never stops the bridge, and each room's
@@ -558,7 +568,7 @@ the terminal don't carry your authority:
   `!effort`, `!mcp` and `!voice` on their own (showing them), `!trust off`, and `/btw` side questions.
   `!agents close` is refused. Everything else that changes permissions, settings or the chat (`!trust`,
   `!mode NAME`, `!model NAME`, `!effort LEVEL`, `!mcp reconnect`, `!voice on`, `!mute`, `!unmute`, `!buzz`,
-  `!restart`, `!screen`, `!retry`, `!get`, `!fork`, `!new`, `!close`, `/exit` and the other exit words) is
+  `!restart`, `!fresh`, `!screen`, `!retry`, `!get`, `!fork`, `!new`, `!close`, `/exit` and the other exit words) is
   refused with a note.
 - Plain messages still go to Claude: that is what the terminal is for.
 

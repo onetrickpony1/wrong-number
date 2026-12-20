@@ -53,7 +53,7 @@ You can also invite me to a new unencrypted room from your app: it becomes a new
 CHAT_HELP = """**Chat commands.** Anything else goes to Claude.
 **Control**
 - `!stop` interrupts Claude and says no to a waiting question.
-- `!retry` sends your last message again, `!restart` restarts Claude.
+- `!retry` sends your last message again, `!restart` restarts Claude, `!fresh` starts a new conversation.
 - `/btw QUESTION` asks a side question, also while Claude works.
 - `!agents` lists subagents and background tasks. `!agent N` shows one, `!agent N stop` stops it, `!agents close` closes finished ones.
 - `!fork NAME` opens a chat on a copy of this one, `!new NAME` a fresh one.
@@ -73,12 +73,16 @@ CHAT_HELP = """**Chat commands.** Anything else goes to Claude.
 A typo like `!stpo` gets "did you mean"; `!!word` sends `!word` to Claude. An edited command runs again; other edits don't reach Claude.
 More: https://github.com/onetrickpony1/wrong-number/blob/main/docs/USAGE.md"""
 
+FRESH_NOTE = "Fresh session. The last one is saved: `claude --resume {old}` opens it in a terminal."
+FRESH_DAILY_NOTE = "New day, fresh session. Yesterday's is saved: `claude --resume {old}` opens it in a terminal."
+
 EXIT_WORDS = render.EXIT_WORDS  # Claude Code's own /exit works too
 is_exit = render.is_exit
 
 
 CHAT_COMMANDS = {"stop", "restart", "status", "close", "help", "agents", "agent", "model", "mode", "usage",
-                 "trust", "screen", "effort", "mcp", "context", "diff", "retry", "get", "fork", "new", "voice"}
+                 "trust", "screen", "effort", "mcp", "context", "diff", "retry", "get", "fork", "new", "voice",
+                 "fresh"}
 CHAT_COMMANDS |= NOTIFY_COMMANDS
 LOBBY_COMMANDS = {"new", "resume", "recent", "usage", "list", "ls", "chats", "find", "screen", "clear", "close", "help"}
 LOBBY_COMMANDS |= LOBBY_NOTIFY_COMMANDS
@@ -447,6 +451,8 @@ class Live:
     progress_dirty: bool = False  # changed while an update was pending
     account_pending: bool = False  # the Claude account changed: restart once idle
     effort_pending: bool = False  # !effort changed while Claude worked: restart once idle
+    fresh_pending: bool = False  # !fresh or `wrong-number fresh` while Claude worked: start fresh once idle
+    restart_pending: bool = False  # `wrong-number restart` while Claude worked: restart once idle
     mcp_noted: frozenset = frozenset()  # MCP servers last noted as not working, so a restart doesn't repeat it
     prompt_event: str = ""  # the question waiting for an answer
     prompt_keys: tuple[str, ...] = ()  # the reactions that answer it
@@ -1659,6 +1665,13 @@ class Bridge(NotifyControls):
         if due is None or now < due or chat.fresh_at >= due or self._in_use(chat):
             return
         chat.fresh_at = now
+        if await self._start_fresh(chat, FRESH_DAILY_NOTE) is None:
+            chat.fresh_at = 0.0
+
+    async def _start_fresh(self, chat: Chat, note: str) -> str | None:
+        """Stop the chat's Claude and forget its session ID, so the next message starts a new conversation in the
+        same folder. note, with {old} for the old ID, is posted when there was one. Returns that ID ("" when
+        there was none), or None when the chat turned out to be in use: nothing was done."""
         live = self.live.get(chat.room_id)
         if live is None:
             old, chat.session_id, chat.fork = chat.session_id, "", False
@@ -1668,15 +1681,72 @@ class Bridge(NotifyControls):
             # doesn't depend on that.)
             async with live.life_lock:
                 if self._in_use(chat):
-                    chat.fresh_at = 0.0
-                    return
+                    return None
+                live.fresh_pending = live.restart_pending = False  # a fresh start restarts Claude too
                 if live.session is not None:
                     await self._stop_session(live, wait_for_start=False)
                 old, chat.session_id, chat.fork = chat.session_id, "", False
         self._save()
         if old:
-            await self.t.send(chat.room_id, f"New day, fresh session. Yesterday's is saved: `claude --resume {old}` "
-                              "opens it in a terminal.", notice=True, quiet=True)
+            await self.t.send(chat.room_id, note.format(old=old), notice=True, quiet=True)
+        return old
+
+    async def _fresh(self, live: Live) -> bool:
+        """`!fresh` and `wrong-number fresh`: a new conversation in this chat, now when it is idle, else as soon as
+        it is (see apply_fresh), so the reply under way is never cut off. True when it started now."""
+        room = live.chat.room_id
+        if not self._in_use(live.chat):
+            old = await self._start_fresh(live.chat, FRESH_NOTE)
+            if old is not None:
+                if not old:
+                    await self.t.send(room, "Fresh session: your next message starts a new conversation.",
+                                      notice=True, quiet=True)
+                return True
+        live.fresh_pending = True
+        await self.t.send(room, "Starting fresh once this reply is done.", notice=True, quiet=True)
+        return False
+
+    async def fresh_from_program(self, target: str, restart: bool = False) -> bool:
+        """`wrong-number fresh`, or with restart `wrong-number restart`, run by Claude in its own chat (or with
+        --chat). Mid-turn it only marks the chat, and the turn that asked ends as usual. True when it happened
+        now. Raises LookupError for the lobby or a chat that isn't open."""
+        if not target or target == self.state.lobby:
+            raise LookupError(f"the lobby has no conversation to {'restart' if restart else 'start afresh'}. Run "
+                              "it inside a chat, or name one with --chat")
+        chat = self.state.find(target)
+        if chat is None:
+            raise LookupError(f"no open chat called {target!r}")
+        live = self._live(chat)
+        if not restart:
+            return await self._fresh(live)
+        if not self._in_use(chat):
+            await self._restart_now(live)
+            return True
+        live.restart_pending = True
+        await self.t.send(chat.room_id, "Restarting Claude once this reply is done; the conversation carries on.",
+                          notice=True, quiet=True)
+        return False
+
+    async def _restart_now(self, live: Live) -> None:
+        live.restart_pending = False
+        await self._stop_session(live)
+        await self.t.send(live.chat.room_id, "Restarted. Your next message carries on the conversation.", notice=True)
+
+    async def apply_fresh(self, live: Live | None = None) -> None:
+        """Start the fresh conversations and restarts asked for while a chat was in use, in each chat (or just
+        live) now idle. A fresh start, which also stops Claude, wins over a restart."""
+        for each in [live] if live is not None else list(self.live.values()):
+            if not (each.fresh_pending or each.restart_pending):
+                continue
+            if each.chat.closed:
+                each.fresh_pending = each.restart_pending = False
+            elif self._in_use(each.chat):
+                continue
+            elif each.fresh_pending:
+                if await self._start_fresh(each.chat, FRESH_NOTE) is not None:
+                    each.restart_pending = False
+            else:
+                await self._restart_now(each)
 
     async def shutdown(self) -> None:
         self.closing = True  # a `notify --wake` arriving now posts its message but starts no claude
@@ -1753,6 +1823,9 @@ class Bridge(NotifyControls):
                 return
             await self._close(chat, leave=True, tell_lobby=False, archive=True)
             await self.t.send(self.state.lobby, f"Closed **{chat.name}**.", notice=True)
+        elif cmd == "fresh":
+            await self.t.send(self.state.lobby, "`!fresh` works in a chat: it starts a new conversation there. The "
+                              "lobby has none of its own.", notice=True)
         elif cmd and cmd not in LOBBY_COMMANDS:
             near = near_commands(cmd, LOBBY_COMMANDS)
             rest = text.split(None, 1)[1] if len(near) == 1 and len(words) > 1 else ""
@@ -2044,9 +2117,10 @@ class Bridge(NotifyControls):
                 await self.t.send(room, "Stopping.", notice=True)
             elif not answered:
                 await self.t.send(room, "Nothing is running.", notice=True)
+        elif cmd == "fresh":
+            await self._fresh(live)
         elif cmd == "restart":
-            await self._stop_session(live)
-            await self.t.send(room, "Restarted. Your next message carries on the conversation.", notice=True)
+            await self._restart_now(live)
         elif cmd == "status":
             s = live.session
             sid = (s.session_id if s else live.chat.session_id) or "not started yet"
@@ -2676,6 +2750,9 @@ class Bridge(NotifyControls):
             if live.effort_pending and event.get("type") == "system" and event.get("subtype") in (
                     "task_updated", "task_notification"):
                 self._spawn(self.apply_account_switch())  # a background task ended: restart with the new effort
+            if (live.fresh_pending or live.restart_pending) and event.get("type") == "system" and event.get("subtype") in (
+                    "task_updated", "task_notification"):
+                self._spawn(self.apply_fresh(live))  # a background subagent ended: start fresh once idle
             # Between turns (a background subagent finishing) there is no message to update.
             if changed and self.cfg.show_tools and current() and live.session and live.session.busy:
                 self._schedule_progress(live)
@@ -2709,6 +2786,8 @@ class Bridge(NotifyControls):
                 await self._end_turn(live, end)
                 if live.account_pending or live.effort_pending:
                     self._spawn(self.apply_account_switch())
+                if live.fresh_pending or live.restart_pending:
+                    self._spawn(self.apply_fresh(live))
 
         async def session_id(sid: str) -> None:
             if live.chat.session_id != sid or live.chat.fork:

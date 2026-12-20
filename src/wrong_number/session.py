@@ -31,6 +31,10 @@ SYSTEM_NOTE = (
     "Add --wake to also hand the text to you as a new message, so you can act on it. "
     "To send the user a file, such as a screenshot, chart, PDF or audio, run "
     '`wrong-number send PATH --caption "text"`: images show inline in the chat. '
+    "If the user asks to restart or reload the chat, run `wrong-number restart`: it starts you again with this "
+    "conversation intact, loading new tools and MCP servers. If they ask to start over, for a new conversation "
+    "or a fresh chat, run `wrong-number fresh`. If it is unclear which they mean, restart. Either happens after "
+    "your reply, so finish the reply as usual. "
     "Files and photos the user sends are saved on this computer and their paths are given to you; "
     "voice messages arrive already transcribed. "
     "This chat's process is stopped when the chat is quiet for a while, which also stops "
