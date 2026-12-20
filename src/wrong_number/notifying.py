@@ -234,7 +234,8 @@ class NotifyControls:
 
     def note_away(self, chat: Any, kind: str) -> None:
         """Remember for the summary after quiet hours: kind is "done" (a turn ended), "asked" (a question waits
-        for you), "closed" or "error". Only during quiet hours, and not for a chat on `!mute all`."""
+        for you), "closed", "error" or "notified" (a message from a program). Only during quiet hours, and not for
+        a chat on `!mute all`."""
         if chat is None or not self.quiet_now() or getattr(chat, "mute", "") == "all":
             return
         away = self.state.away
@@ -281,7 +282,7 @@ class NotifyControls:
             if chat is not None and chat.mute == "all":
                 continue  # "nothing here buzzes"
             closed = bool(entry.get("closed")) or chat is None or chat.closed
-            asked, done, errors = (_int0(entry.get(k)) for k in ("asked", "done", "error"))
+            asked, done, errors, notified = (_int0(entry.get(k)) for k in ("asked", "done", "error", "notified"))
             bits = []
             if waiting:
                 when = entry.get("asked_at")
@@ -294,6 +295,8 @@ class NotifyControls:
                 bits.append(_n(done, "turn") + " finished")
             if errors:
                 bits.append("⚠ " + _n(errors, "error"))
+            if notified:
+                bits.append("📣 " + _n(notified, "message") + (" from a program" if notified == 1 else " from programs"))
             if entry.get("closed"):
                 bits.append("closed")
             if not bits:

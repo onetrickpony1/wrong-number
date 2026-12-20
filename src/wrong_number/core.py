@@ -1416,6 +1416,8 @@ class Bridge(NotifyControls):
         for part in render.split_message(shown):
             if not await self.t.send(room, part, notice=notice):
                 raise RuntimeError("the chat server didn't take the message")
+        if notice and chat is not None:
+            self.note_away(chat, "notified")  # quiet hours: the summary afterwards says it came
         if voice and not notice:
             if self.speaker is None:
                 self._voice_notify_trouble("a notify asked for a voice message, but the voice extra isn't installed "

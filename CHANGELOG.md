@@ -104,6 +104,8 @@
   restarts with it once it is idle and the conversation carries on. `!effort` shows it, `!effort default` resets it.
 
 ### Fixes
+- A `wrong-number notify` into a chat during quiet hours is now in the summary when they end, so a message that
+  came silently at night isn't missed.
 - A resident chat's own picture that failed to upload is tried again the next minute, instead of never.
 - A resident chat's missing picture file is logged once, not every minute.
 - A chat taken out of `[[resident]]` gets its usual picture back instead of keeping the resident one.

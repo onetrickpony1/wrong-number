@@ -279,3 +279,24 @@ def test_more_counts_chats_not_events(make_bridge, monkeypatch):
         b.note_away(s.chats[f"!c{notifying.AWAY_CHATS}:t"], "done")
     more = notifying.AWAY_CHATS + 1 - notifying.AWAY_LINES
     assert b.away_text().splitlines()[-1].startswith(f"- and {more} more")
+
+
+def test_messages_from_programs_in_quiet_hours_are_in_the_summary(make_bridge, monkeypatch):
+    now = clock(monkeypatch, on=True)
+
+    async def go():
+        b, t, s = make_bridge()
+        s.quiet = "23:00-08:00"
+        await b.check_quiet()
+        await b.on_message(s.lobby, OWNER, "new butler")
+        room = "!room1:test"
+        await b.notify(room, "📧 Important, to me: Bank: card blocked.")
+        await b.notify(room, "⏰ Pills")
+        await b.notify("", "backup done")  # the lobby: seen there anyway
+        now["on"] = False
+        await b.check_quiet()
+        text = next(x for r, x, n in t.sent if r == s.lobby and "While it was quiet" in x)
+        assert any("[butler](https://matrix.to/#/!room1:test)" in x and "2 messages from programs" in x
+                   for x in text.split("\n"))
+        await b.shutdown()
+    run(go())
