@@ -263,7 +263,7 @@ def cmd_notify(args: argparse.Namespace) -> int:
         return 2
     chat = args.chat if args.chat is not None else env("CHAT")
     try:
-        send_notify(State(), text.strip(), chat=chat, wake=args.wake)
+        send_notify(State(), text.strip(), chat=chat, wake=args.wake, voice=args.voice)
     except (ConnectionError, RuntimeError) as exc:
         print(f"wrong-number notify: {exc}", file=sys.stderr)
         return 1
@@ -438,6 +438,8 @@ def build_parser() -> argparse.ArgumentParser:
     n.add_argument("text", nargs="*", help="message text; read from standard input when left out")
     n.add_argument("--chat", help="chat name; default is the chat this command runs in, else the lobby")
     n.add_argument("--wake", action="store_true", help="also hand the message to Claude in that chat")
+    n.add_argument("--voice", action="store_true",
+                   help="also send it as a voice message, read like a spoken reply (needs the voice extra)")
     n.set_defaults(func=cmd_notify)
 
     f = sub.add_parser("send", help="post a file (an image shows inline) into a chat")

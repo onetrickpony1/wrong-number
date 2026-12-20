@@ -790,7 +790,10 @@ seconds, and it takes at most 16 at once. `wrong-number notify` reads both, chec
 bridge is running (so the token never goes to a program sitting on an old port), and posts the message, always
 straight to 127.0.0.1 and never through an HTTP proxy. Sessions get the variable `WRONG_NUMBER_CHAT` set
 to their own room, so `wrong-number notify` run by Claude goes into its own chat by default. With `--wake`, the text
-is also sent to Claude as a message starting with `[notification]`.
+is also sent to Claude as a message starting with `[notification]`. With `--voice` (`"voice": true` in the
+request) the bridge also reads the text aloud with the same `Speaker` and text cleaning as spoken replies, in a
+background task once the text is posted, and sends it as a voice message. Without a voice, or if making it fails,
+the text stands alone and a warning is logged once. It is left out when the message doesn't buzz.
 
 A message for a chat that has closed since (a watcher can outlive its chat, which closes after `close_idle_days`)
 goes to the lobby instead, naming the chat and giving `resume SESSION-ID` to open it again. `--wake` never starts

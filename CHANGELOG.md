@@ -19,6 +19,9 @@
   `!voice` shows which. It is saved per chat, needs the voice extra and `voice_replies`, and from
   `wrong-number open` it only shows. A voice message can't be sent quietly, so a reply spoken only because of
   `!voice on` is skipped in quiet hours and under `!mute`; `buzz_after_seconds` doesn't hold it back.
+- **`wrong-number notify --voice`** also sends the message as a voice message, read like a spoken reply, for a
+  morning brief you can listen to. Without the voice extra, or if the voice can't be made, only the text goes and
+  the log says so once. In quiet hours and under `!mute` only the text goes.
 - **A chat called `Chat N` gets a title** after its first reply, made from your first message, with a quiet note, so
   you can find it later in your chat list and in `find`. By default (`auto_title = "model"`) that costs one tiny
   request to Claude's small Haiku model per new chat, with no tools and no saved session; if it fails or takes

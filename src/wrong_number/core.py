@@ -586,6 +586,7 @@ class Bridge(NotifyControls):
         self._inbox: dict[str, asyncio.Lock] = {}
         self.transcriber = transcriber
         self.speaker = speaker
+        self._voice_notify_warned = False  # notify --voice without a voice: said once in the log
         self.usage: dict[str, Any] = {}
         self._start_lock = asyncio.Lock()
         self.answer_gap = ANSWER_GAP
@@ -1385,8 +1386,13 @@ class Bridge(NotifyControls):
         await self.t.send(old, "Moved to a new, empty lobby. " + self._closing_note(), notice=True)
         await self.archive_room(old)
 
-    async def notify(self, target: str, text: str, wake: bool = False, wait_wake: bool = True) -> str:
+    async def notify(self, target: str, text: str, wake: bool = False, wait_wake: bool = True,
+                     voice: bool = False) -> str:
         """Post a message from outside (the notify command). Returns the room used.
+
+        With ``voice`` the text is also sent as a voice message, read like a spoken reply. It is made in the
+        background, so the caller isn't kept waiting, and left out when it can't be made or when the message
+        doesn't buzz (quiet hours, !mute), as a voice message can't be sent quietly.
 
         A message for a chat that has closed since (a detached watcher outliving its chat) goes to the lobby,
         saying which chat it was for and how to open it again. Raises LookupError for a chat never known."""
@@ -1410,12 +1416,41 @@ class Bridge(NotifyControls):
         for part in render.split_message(shown):
             if not await self.t.send(room, part, notice=notice):
                 raise RuntimeError("the chat server didn't take the message")
+        if voice and not notice:
+            if self.speaker is None:
+                self._voice_notify_trouble("a notify asked for a voice message, but the voice extra isn't installed "
+                                           "or voice_replies is off: sent the text alone")
+            else:
+                self._spawn(self._speak_notify(room, text))
         if wake and chat and not chat.closed and not self.closing:
             if wait_wake:
                 await self._to_claude(self._live(chat), f"[notification] {text}")
             else:
                 self._spawn(self._to_claude(self._live(chat), f"[notification] {text}"))
         return room
+
+    async def _speak_notify(self, room: str, text: str) -> None:
+        """The voice message for ``notify --voice``, made like a spoken reply. The text is already in the chat."""
+        from .speech import speakable
+
+        spoken = await asyncio.to_thread(speakable, text)
+        if not spoken:
+            return
+        path = self._outgoing(None, "message.ogg")
+        try:
+            seconds = await self.speaker.speak(spoken, path)
+            event_id = await self.t.send_file(room, str(path), "", voice_seconds=seconds)
+            self.remember(room, event_id, quotes.BOT, quotes.file_text("a voice message", path.name, transcript=text))
+        except Exception:
+            self._voice_notify_trouble("a notify's voice message couldn't be made: sent the text alone", exc_info=True)
+
+    def _voice_notify_trouble(self, message: str, exc_info: bool = False) -> None:
+        """Warn once that a notify's voice message was left out; after that only in the debug log."""
+        if self._voice_notify_warned:
+            log.debug(message, exc_info=exc_info)
+            return
+        self._voice_notify_warned = True
+        log.warning(message, exc_info=exc_info)
 
     def _closed_chat(self, target: str) -> Chat | None:
         """A closed chat by room ID or name (the newest of that name), for a notify that came too late."""
@@ -2504,7 +2539,7 @@ class Bridge(NotifyControls):
         await self.t.send(room, f"{head}\n\n{body[:1500]}\n\n[The full text is in the attached file]")
         await self.t.send_file(room, str(path))
 
-    def _outgoing(self, live: Live, name: str) -> Path:
+    def _outgoing(self, live: Live | None, name: str) -> Path:
         from datetime import datetime
 
         folder = self._files_folder() / "outgoing"
