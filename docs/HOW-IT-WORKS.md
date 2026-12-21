@@ -418,6 +418,13 @@ asked ends as usual and the new conversation starts after it. The lobby has no c
 again with the conversation intact. Claude is told to restart when you ask to "restart" or "reload" the chat, to
 start fresh when you ask to start over, and to restart when it can't tell.
 
+A resident chat's own commands (`own_commands.py`) take the same path: in use, the command waits in `own_pending`
+and `apply_fresh` runs it once the chat is idle, before any fresh start. It runs holding the chat's `life_lock` with
+Claude stopped, so a message sent meanwhile waits and then resumes the conversation from whatever the program left on
+disk. If the program deleted the transcript, the session ID is dropped and the next message starts a new
+conversation. The time you sent the command comes from the Matrix event, so "the last 10 minutes" means the same
+after a wait or an outage.
+
 ## Reliability
 
 - Each Matrix event is handled in its own task. A failure is logged and never stops the bridge, and each room's

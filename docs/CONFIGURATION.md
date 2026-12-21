@@ -69,6 +69,21 @@ fresh_daily = "04:00"
 | `fresh_daily` | optional. After this time each day (`"HH:MM"`, the computer's clock) the chat's next message starts a new conversation. A chat that is working or waiting for you is left until it isn't. The old session ID is posted in the chat, so `claude --resume` can still open it. `!fresh` starts one at any time, in any chat |
 | `picture` | optional. A PNG (256×256 is best) used as the chat's picture and as Claude's picture in that chat, instead of one from the usual set. Set or change the path, or edit the file, and the chat gets it within a minute. A missing file is logged once and the chat keeps its usual picture |
 
+A resident chat can have commands of its own, each a word and the program it runs on this computer:
+
+```toml
+[resident.commands]
+forget = "~/.local/bin/black-box forget"
+```
+
+`!forget 10 minutes` in that chat then runs `black-box forget 10 minutes` in the chat's folder and posts what it
+prints. Put the table right after its `[[resident]]` table. Claude is stopped first (after the reply under way, if
+there is one) and carries on with your next message, so the program may change the conversation's own files. Nothing
+goes through a shell. Only messages from your phone run it: not edits, and not lines typed in `wrong-number open`. A
+built-in command can't be replaced. The program gets `WRONG_NUMBER_CHAT` (the room), `WRONG_NUMBER_ASKED_AT` (when
+you sent it, in seconds since 1970) and `WRONG_NUMBER_FILES` (the folder with the files you sent in the chat), and
+15 minutes.
+
 To stop keeping a chat open, take its table out and restart wrong-number. The chat stays open as an ordinary one.
 
 `!model`, `!mode` and `!effort` settings are kept per chat in `state.json`; `!model` and `!mode` win over `model`

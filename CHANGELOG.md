@@ -3,6 +3,10 @@
 ## Unreleased
 
 ### Features
+- **Commands of your own in a resident chat.** A `commands` table under `[[resident]]` maps a word to a program:
+  `forget = "~/.local/bin/black-box forget"` makes `!forget 10 minutes` run it and post what it prints. Claude is
+  stopped first, after any reply under way, and carries on with your next message. Only messages from your phone run
+  them, and nothing goes through a shell. `!help` in the chat lists them.
 - **`!fresh`** starts a new conversation in a chat, in the same folder, and posts the old session ID so `claude
   --resume` still opens it. If Claude is working or waiting for you, it happens once the reply is done. Asking
   Claude in plain words to start over does the same: it runs the new `wrong-number fresh`, and the new

@@ -1,0 +1,82 @@
+"""A resident chat's own commands: `commands` in its [[resident]] table maps a word to a program on this computer.
+
+    [resident.commands]
+    forget = "~/.local/bin/black-box forget"
+
+Then `!forget 10 minutes` in that chat runs `black-box forget 10 minutes` and posts what it prints. Claude is
+stopped first and carries on with your next message, so the program may change what Claude keeps between messages:
+its transcript, or files it has open. No shell is involved: what you type can only be arguments.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import re
+import shlex
+import signal
+import subprocess
+import sys
+from typing import Any
+
+log = logging.getLogger(__name__)
+
+TIMEOUT = 15 * 60  # seconds
+OUTPUT_MAX = 6000  # characters posted
+WORD = re.compile(r"[a-z][a-z0-9_-]{0,30}")
+
+
+def commands_of(entry: Any) -> dict[str, list[str]]:
+    """word -> program and first arguments, from one [[resident]] table. What isn't usable is logged and left out."""
+    table = entry.get("commands") if isinstance(entry, dict) else None
+    if not isinstance(table, dict):
+        return {}
+    found: dict[str, list[str]] = {}
+    for word, line in table.items():
+        try:
+            argv = shlex.split(line) if isinstance(line, str) else []
+        except ValueError:
+            argv = []
+        if not argv or not WORD.fullmatch(word.casefold()):
+            log.warning("skipping the chat command %r: it must be a word and the program it runs", word)
+            continue
+        found[word.casefold()] = [os.path.expanduser(argv[0]), *argv[1:]]
+    return found
+
+
+async def run(argv: list[str], cwd: str, env: dict[str, str], timeout: float = TIMEOUT) -> str:
+    """Runs the program and returns what to post: what it printed, or why it failed."""
+    name = os.path.basename(argv[0])
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *argv, cwd=cwd, env={**os.environ, **env}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, start_new_session=sys.platform != "win32")
+    except OSError as exc:
+        return f"⚠️ `{name}` couldn't be started: {exc.strerror or type(exc).__name__}. Nothing was done."
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(), timeout)
+    except asyncio.TimeoutError:
+        _kill(proc)
+        await proc.wait()
+        return f"⚠️ `{name}` took longer than {round(timeout / 60)} minutes, so I stopped it. It may be half done."
+    except BaseException:  # wrong-number is closing
+        _kill(proc)
+        raise
+    text = out.decode("utf-8", "replace").strip()
+    if not text and proc.returncode:
+        why = err.decode("utf-8", "replace").strip().splitlines()[-1:]
+        text = f"⚠️ `{name}` failed (exit code {proc.returncode})" + (f": {why[0]}" if why else ".")
+    if len(text) > OUTPUT_MAX:
+        text = text[:OUTPUT_MAX].rstrip() + "\n… (cut here)"
+    return text or "Done."
+
+
+def _kill(proc: asyncio.subprocess.Process) -> None:
+    try:
+        if sys.platform == "win32":
+            proc.kill()
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass

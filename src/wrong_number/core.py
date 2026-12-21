@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
-from . import context, places, polls, quotes, registry, render, screenshot, search, titles
+from . import context, own_commands, places, polls, quotes, registry, render, screenshot, search, titles
 from .activity import Activity, Subagent
 from .config import Chat, Config, State, chat_files_folder, private_dir, safe_name, write_new
 from .mirror import project_folder
@@ -453,6 +453,7 @@ class Live:
     effort_pending: bool = False  # !effort changed while Claude worked: restart once idle
     fresh_pending: bool = False  # !fresh or `wrong-number fresh` while Claude worked: start fresh once idle
     restart_pending: bool = False  # `wrong-number restart` while Claude worked: restart once idle
+    own_pending: list[tuple[list[str], float]] = field(default_factory=list)  # own commands sent while Claude worked
     mcp_noted: frozenset = frozenset()  # MCP servers last noted as not working, so a restart doesn't repeat it
     prompt_event: str = ""  # the question waiting for an answer
     prompt_keys: tuple[str, ...] = ()  # the reactions that answer it
@@ -606,9 +607,9 @@ class Bridge(NotifyControls):
     # entry points called by the transport
 
     async def on_message(self, room_id: str, sender: str, text: str, reply_to: str = "",
-                         origin: str = "", event_id: str = "") -> None:
+                         origin: str = "", event_id: str = "", sent: float = 0.0) -> None:
         """A text message. reply_to: the event it replies to, when it is a reply. event_id: the message's
-        own ID, so an answer to `/btw` can reply to it.
+        own ID, so an answer to `/btw` can reply to it. sent: when you sent it (0: just now).
 
         origin "terminal": a line typed in `wrong-number open`, which reached the bridge through the
         local control port. Any program running as you can send those, Claude sessions included, so
@@ -616,6 +617,7 @@ class Bridge(NotifyControls):
         if sender != self.cfg.owner:
             return
         arrived = time.monotonic()
+        sent = min(sent or time.time(), time.time())
         text = text.strip()
         if not text:
             return
@@ -651,26 +653,28 @@ class Bridge(NotifyControls):
                 # A side question: never an answer to a waiting question, never queued behind the turn
                 self._spawn(self.side_question(live, question, event_id))
                 return
-            if word and word not in CHAT_COMMANDS and word in chat_words():
+            own = self.own_commands(chat)
+            known = word in CHAT_COMMANDS or word in own
+            if word and not known and word in chat_words():
                 # `!exit now`: a command word, but not one that takes anything after it
                 await self.t.send(room_id, f"`!{word}` takes nothing after it, so Claude didn't get that. Send "
                                   f"`!{word}` on its own to end this chat, or start with `!!` to send it to Claude.",
                                   notice=True, quiet=True)
                 return
-            if word and word not in CHAT_COMMANDS and not ESCAPED.match(text):
-                near = near_commands(word, chat_words())
+            if word and not known and not ESCAPED.match(text):
+                near = near_commands(word, chat_words() | own.keys())
                 if near:
                     # A mistyped command: never a prompt or an answer, and never run on a guess
                     await self.t.send(room_id, f"`!{render.plain(word, 40)}` isn't a command, so Claude didn't get "
                                       f"it. Did you mean {_or_list([f'`!{n}`' for n in near])}? To send it to Claude "
                                       "as it is, start it with `!!`.", notice=True, quiet=True)
                     return
-            if terminal and word in CHAT_COMMANDS and not terminal_may(word, [] if word == "close" else parts[1:]):
+            if terminal and known and not terminal_may(word, [] if word == "close" else parts[1:]):
                 await self.t.send(room_id, f"`{render.plain(text, 60)}` {TERMINAL_REFUSED}", notice=True, quiet=True)
                 return
-            if terminal and word not in CHAT_COMMANDS and live.waiting:
+            if terminal and not known and live.waiting:
                 await self.t.send(room_id, TERMINAL_NOT_ANSWER, notice=True, quiet=True)
-            elif not terminal and word not in CHAT_COMMANDS:
+            elif not terminal and not known:
                 if live.waiting and reply_to and reply_to != live.prompt_event:
                     noted = live.prompt_event
                 if await self._answer(live, text, arrived, reply_to):
@@ -690,6 +694,10 @@ class Bridge(NotifyControls):
                 if terminal and not terminal_may(word, [] if word == "close" else parts[1:]):
                     return  # refused above
                 await self._chat_command(live, word, [] if word == "close" else parts[1:])
+                return
+            if word in self.own_commands(chat):
+                if not terminal:  # refused above
+                    await self._own_command(live, word, parts[1:], sent)
                 return
             if not terminal and await self._answer(live, text, arrived, reply_to, noted=noted):
                 return
@@ -1099,10 +1107,14 @@ class Bridge(NotifyControls):
             parts = text[1:].split() if text.startswith("!") and not ESCAPED.match(text) else []
             word = "close" if is_exit(text) else parts[0].casefold() if parts else ""
             # `!btw` is not replayed: a side question reaches Claude
+            own = self.own_commands(chat)
+            if word in own:
+                await self.t.send(room_id, f"Edits don't run `!{word}`. Send it as a new message.", notice=True, quiet=True)
+                return
             if word in CHAT_NO_EDIT_COMMANDS:
                 await self.t.send(room_id, CHAT_EDIT_NOTE, notice=True, quiet=True)
                 return
-            if word and (word in CHAT_COMMANDS or near_commands(word, chat_words())):
+            if word and (word in CHAT_COMMANDS or near_commands(word, chat_words() | own.keys())):
                 await self.on_message(room_id, sender, text)
                 return
         elif not (self.subchats.by_room(room_id) or (self.mirrors is not None and self.mirrors.by_room(room_id))):
@@ -1695,6 +1707,45 @@ class Bridge(NotifyControls):
         log.warning("%s", text)
         await self.t.send(self.state.lobby, text, notice=True)
 
+    def own_commands(self, chat: Chat) -> dict[str, list[str]]:
+        """The commands a resident chat has of its own: word -> the program it runs. Built-in ones win."""
+        for entry in self.cfg.resident if chat.resident and isinstance(self.cfg.resident, list) else []:
+            if isinstance(entry, dict) and str(entry.get("name", "")).strip().casefold() == chat.name.casefold():
+                return {w: argv for w, argv in own_commands.commands_of(entry).items() if w not in chat_words()}
+        return {}
+
+    async def _own_command(self, live: Live, word: str, args: list[str], sent: float) -> None:
+        """`!word` from the chat's own commands: now when the chat is idle, else as soon as it is (see
+        apply_fresh). The program is told when you sent it, for one that counts back from then."""
+        argv = [*self.own_commands(live.chat)[word], *args]
+        if self._in_use(live.chat) or not await self._run_own(live, argv, sent):
+            live.own_pending.append((argv, sent))
+            await self.t.send(live.chat.room_id, f"`!{word}` runs once this reply is done.", notice=True, quiet=True)
+
+    async def _run_own(self, live: Live, argv: list[str], sent: float) -> bool:
+        """Runs it with the chat's Claude stopped: messages sent meanwhile wait, and start Claude again after.
+        False when the chat turned out to be in use: nothing was done."""
+        chat = live.chat
+        async with live.life_lock:
+            if self._in_use(chat):
+                return False
+            if live.session is not None:
+                await self._stop_session(live, wait_for_start=False)
+            had = await asyncio.to_thread(_transcript, chat) if chat.session_id else None
+            await self._set_typing(live, True)
+            try:
+                said = await own_commands.run(argv, chat.cwd, {
+                    "WRONG_NUMBER_CHAT": chat.room_id, "WRONG_NUMBER_ASKED_AT": f"{sent:.3f}",
+                    "WRONG_NUMBER_FILES": str(self._files_folder() / self.files_folder_name(chat))})
+            finally:
+                await self._set_typing(live, False)
+            if had is not None and not had.exists():
+                chat.session_id, chat.fork = "", False  # the program deleted the conversation: a new one starts
+            live.last_message = None  # not sent again by !retry: it may be what was just removed
+            self._save()
+        await self.t.send(chat.room_id, said, notice=True)
+        return True
+
     async def _fresh_resident(self, chat: Chat, fresh: str, now: float) -> None:
         """Once a day, after the fresh_daily time, the chat's next message starts a new conversation. A chat that is
         working or waiting for you is left until it isn't, so a fresh start never cuts anything off."""
@@ -1770,9 +1821,14 @@ class Bridge(NotifyControls):
         await self.t.send(live.chat.room_id, "Restarted. Your next message carries on the conversation.", notice=True)
 
     async def apply_fresh(self, live: Live | None = None) -> None:
-        """Start the fresh conversations and restarts asked for while a chat was in use, in each chat (or just
-        live) now idle. A fresh start, which also stops Claude, wins over a restart."""
+        """Run the chat's own commands, and start the fresh conversations and restarts, asked for while a chat was
+        in use, in each chat (or just live) now idle. A fresh start, which also stops Claude, wins over a restart."""
         for each in [live] if live is not None else list(self.live.values()):
+            while each.own_pending and not each.chat.closed and not self._in_use(each.chat):
+                waiting = each.own_pending.pop(0)  # taken out first: this can be called again while it runs
+                if not await self._run_own(each, *waiting):
+                    each.own_pending.insert(0, waiting)
+                    break
             if not (each.fresh_pending or each.restart_pending):
                 continue
             if each.chat.closed:
@@ -2250,7 +2306,8 @@ class Bridge(NotifyControls):
             await self._get(live, args)
         else:
             trusted = self.trust.status(room)
-            await self.t.send(room, CHAT_HELP + "\n\n" + self.notify_line(live.chat)
+            own = ", ".join(f"`!{w}`" for w in self.own_commands(live.chat))
+            await self.t.send(room, CHAT_HELP + (f"\n**This chat's own**: {own}" if own else "") + "\n\n" + self.notify_line(live.chat)
                               + (f"\n{trusted}" if trusted else ""), notice=True)
 
     async def _voice_command(self, live: Live, args: list[str]) -> None:
@@ -2787,7 +2844,7 @@ class Bridge(NotifyControls):
             if live.effort_pending and event.get("type") == "system" and event.get("subtype") in (
                     "task_updated", "task_notification"):
                 self._spawn(self.apply_account_switch())  # a background task ended: restart with the new effort
-            if (live.fresh_pending or live.restart_pending) and event.get("type") == "system" and event.get("subtype") in (
+            if (live.fresh_pending or live.restart_pending or live.own_pending) and event.get("type") == "system" and event.get("subtype") in (
                     "task_updated", "task_notification"):
                 self._spawn(self.apply_fresh(live))  # a background subagent ended: start fresh once idle
             # Between turns (a background subagent finishing) there is no message to update.
@@ -2823,7 +2880,7 @@ class Bridge(NotifyControls):
                 await self._end_turn(live, end)
                 if live.account_pending or live.effort_pending:
                     self._spawn(self.apply_account_switch())
-                if live.fresh_pending or live.restart_pending:
+                if live.fresh_pending or live.restart_pending or live.own_pending:
                     self._spawn(self.apply_fresh(live))
 
         async def session_id(sid: str) -> None:

@@ -1,0 +1,130 @@
+"""A resident chat's own commands: `!word` runs a program with Claude stopped, only for you and only in that chat."""
+import asyncio
+import json
+import sys
+import time
+
+import pytest
+
+from wrong_number import core, own_commands
+from wrong_number.config import Config, load_config, save_config
+
+OWNER = "@me:test"
+PROGRAM = """
+import json, os, sys
+print("ran", json.dumps(sys.argv[1:]))
+json.dump({k: v for k, v in os.environ.items() if k.startswith("WRONG_NUMBER_")}, open("env.json", "w"))
+if "wipe" in sys.argv:
+    os.unlink(os.environ["TRANSCRIPT"])
+"""
+
+
+async def opened(make_bridge, tmp_path, monkeypatch):
+    """A resident chat "box" with `!tidy`, whose Claude has answered once."""
+    (tmp_path / "tidy.py").write_text(PROGRAM)
+    b, t, s = make_bridge()
+    b.cfg.resident = [{"name": "box", "folder": str(tmp_path), "commands": {
+        "tidy": f"{sys.executable} {tmp_path / 'tidy.py'} first", "stop": "false"}}]
+    await b.keep_residents()
+    room = s.find("box").room_id
+    await b.on_message(room, OWNER, "hello")
+    await t.wait_for(lambda: "echo:hello" in t.texts(room))
+    await t.until(lambda: s.chats[room].session_id and not b.live[room].session.busy)
+    transcript = tmp_path / "transcript.jsonl"
+    transcript.write_text("{}")
+    monkeypatch.setenv("TRANSCRIPT", str(transcript))
+    monkeypatch.setattr(core, "_transcript", lambda chat: transcript)
+    return b, t, s, room
+
+
+def ran(t, room):
+    return [x for x in t.texts(room) if x.startswith("ran ")]
+
+
+def test_it_runs_with_claude_stopped_and_the_conversation_carries_on(make_bridge, tmp_path, monkeypatch):
+    async def go():
+        b, t, s, room = await opened(make_bridge, tmp_path, monkeypatch)
+        session, old = b.live[room].session, s.chats[room].session_id
+        await b.on_message(room, OWNER, "!Tidy 10 minutes; $(rm x)", sent=time.time() - 30)
+        assert ran(t, room) == ['ran ["first", "10", "minutes;", "$(rm", "x)"]']  # arguments, never a shell
+        assert not session.running and s.chats[room].session_id == old
+        env = json.loads((tmp_path / "env.json").read_text())
+        assert env["WRONG_NUMBER_CHAT"] == room and 25 < time.time() - float(env["WRONG_NUMBER_ASKED_AT"]) < 60
+        assert env["WRONG_NUMBER_FILES"].startswith(str(b.cfg.files))
+        await b.on_message(room, OWNER, "again")
+        await t.wait_for(lambda: "resumed echo:again" in t.texts(room))
+        assert "echo:!Tidy" not in " ".join(t.texts(room))
+        await b.shutdown()
+    asyncio.run(go())
+
+
+def test_a_conversation_the_program_deleted_starts_anew(make_bridge, tmp_path, monkeypatch):
+    async def go():
+        b, t, s, room = await opened(make_bridge, tmp_path, monkeypatch)
+        await b.on_message(room, OWNER, "!tidy wipe")
+        assert ran(t, room) and s.chats[room].session_id == ""
+        await b.on_message(room, OWNER, "!retry")
+        assert not any(x == "echo:hello" for x in t.texts(room)[-1:])
+        await b.shutdown()
+    asyncio.run(go())
+
+
+def test_while_claude_works_it_waits_for_the_reply(make_bridge, tmp_path, monkeypatch):
+    async def go():
+        b, t, s, room = await opened(make_bridge, tmp_path, monkeypatch)
+        await b.on_message(room, OWNER, "hold")
+        await t.until(lambda: b.live[room].session and b.live[room].session.busy)
+        await b.on_message(room, OWNER, "!tidy")
+        assert t.texts(room)[-1] == "`!tidy` runs once this reply is done." and not ran(t, room)
+        await b.on_message(room, OWNER, "release")
+        await t.wait_for(lambda: ran(t, room))
+        assert "held done" in t.texts(room) and len(ran(t, room)) == 1 and not b.live[room].own_pending
+        await b.shutdown()
+    asyncio.run(go())
+
+
+def test_edits_typos_the_computer_and_other_chats_dont_run_it(make_bridge, tmp_path, monkeypatch):
+    async def go():
+        b, t, s, room = await opened(make_bridge, tmp_path, monkeypatch)
+        await b.on_owner_edit(room, OWNER, "!tidy")
+        assert "Edits don't run `!tidy`" in t.texts(room)[-1]
+        await b.on_message(room, OWNER, "!tidi")
+        assert "`!tidy`" in t.texts(room)[-1] and "Did you mean" in t.texts(room)[-1]
+        await b.on_message(room, OWNER, "!tidy", origin="terminal")
+        assert "came from the computer" in t.texts(room)[-1]
+        await b.on_message(room, "@someone:test", "!tidy")
+        await b.on_message(room, OWNER, "!help")
+        assert "**This chat's own**: `!tidy`\n" in t.texts(room)[-1]
+        await b.on_message(s.lobby, OWNER, "new other")
+        other = s.find("other").room_id
+        await b.on_message(other, OWNER, "!tidy up")
+        await t.wait_for(lambda: "echo:!tidy up" in t.texts(other))
+        assert not ran(t, room) and not ran(t, other)
+        await b.on_message(room, OWNER, "!stop")  # a built-in command can't be replaced
+        assert t.texts(room)[-1] == "Nothing is running."
+        await b.shutdown()
+    asyncio.run(go())
+
+
+def test_a_program_that_fails_or_hangs_says_so(tmp_path):
+    def said(*argv, **kw):
+        return asyncio.run(own_commands.run(list(argv), str(tmp_path), {}, **kw))
+    assert "couldn't be started" in said("/no/such/program")
+    code = "import sys; print('bad day', file=sys.stderr); sys.exit(3)"
+    assert "exit code 3" in said(sys.executable, "-c", code) and "bad day" in said(sys.executable, "-c", code)
+    assert "stopped it" in said(sys.executable, "-c", "import time; time.sleep(30)", timeout=0.3)
+    assert said(sys.executable, "-c", "print('x' * 9000)").endswith("(cut here)")
+    assert said(sys.executable, "-c", "") == "Done."
+
+
+@pytest.mark.parametrize("table", [None, [], {"two words": "x"}, {"x": ""}, {"x": 3}, {"x": "'open"}])
+def test_a_broken_table_is_left_out(table):
+    assert own_commands.commands_of({"commands": table}) == {}
+
+
+def test_the_table_survives_saving_the_config(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text('[[resident]]\nname = "box"\nfolder = "~/x"\n[resident.commands]\nforget = "~/bin/b forget"\n')
+    save_config(load_config(path), path)
+    cfg = load_config(path)
+    assert isinstance(cfg, Config) and own_commands.commands_of(cfg.resident[0])["forget"][1:] == ["forget"]

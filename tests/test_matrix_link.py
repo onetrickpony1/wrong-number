@@ -24,7 +24,7 @@ class _Bridge:
     def __init__(self):
         self.calls = []
 
-    async def on_message(self, room, sender, text, reply_to="", event_id=""):
+    async def on_message(self, room, sender, text, reply_to="", event_id="", sent=0.0):
         self.calls.append(("msg", room, text))
 
     async def on_sync_gap(self, room):
@@ -293,7 +293,7 @@ def test_live_events_are_not_held_behind_a_slow_skipped_one(cfg, tmp_path):
         order = []
         on_message = tr.bridge.on_message
 
-        async def handle(room, sender, text, reply_to="", event_id=""):
+        async def handle(room, sender, text, reply_to="", event_id="", sent=0.0):
             order.append(text)
             if text == "msg 2":
                 await slow.wait()  # a skipped file still downloading, say

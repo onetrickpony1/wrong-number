@@ -693,7 +693,8 @@ class MatrixTransport:
         reply_to = _reply_to(relates)
         if reply_to:
             body = render.strip_reply_fallback(body)
-        await self.bridge.on_message(room.room_id, event.sender, body, reply_to=reply_to, event_id=event.event_id)
+        await self.bridge.on_message(room.room_id, event.sender, body, reply_to=reply_to, event_id=event.event_id,
+                                     sent=(getattr(event, "server_timestamp", 0) or 0) / 1000)
 
     async def _on_bot_message(self, room: MatrixRoom, event) -> None:
         """A message or edit from the bot's own account that the bridge didn't send: someone used its token."""

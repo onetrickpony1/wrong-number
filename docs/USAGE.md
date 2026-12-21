@@ -36,6 +36,7 @@ Send `!help` in a chat for a short list.
 | `!retry` | sends your last message to Claude again (after a crash, an error or a `!stop`), voice messages and files too |
 | `!restart` | restarts Claude with the conversation intact, so it picks up new tools and MCP servers. Asking Claude to "restart the chat" does the same once its reply is done: it runs `wrong-number restart` |
 | `!fresh` | starts a new conversation in this chat and folder. The old session ID is posted, so `claude --resume` still opens it. If Claude is working or waiting for you, it happens once the reply is done. You can also just ask Claude to start over: it runs `wrong-number fresh` |
+| `!WORD` of your own | a [resident chat](CONFIGURATION.md) can have commands that run a program on your computer; `!help` there lists them |
 | `/btw QUESTION` | a quick side question, answered without stopping Claude or adding to the conversation |
 | `!agents`, `!agent N` | lists subagents and background tasks, shows what one reported |
 | `!agent N stop` | stops just that subagent or background task (`!stop` in a subagent's own chat does the same) |
