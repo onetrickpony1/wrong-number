@@ -68,8 +68,9 @@ CHAT_HELP = """**Chat commands.** Anything else goes to Claude.
 - `!screen` or `!screen window` sends a screenshot.
 **Notifications**
 - `!mute`, `!mute all`, `!unmute`: replies, or everything, stop buzzing.
-- `!buzz done`, `!buzz all`, `!buzz default`: what buzzes here.
-- `!voice on`, `!voice off`: speak every reply here.
+- `!buzz done|all|default`: what buzzes here.
+- `!steps off [2h]`, `!steps on`: hide Claude's steps.
+- `!voice on|off`: speak every reply here.
 A typo like `!stpo` gets "did you mean"; `!!word` sends `!word` to Claude. An edited command runs again; other edits don't reach Claude.
 More: https://github.com/onetrickpony1/wrong-number/blob/main/docs/USAGE.md"""
 
@@ -2219,7 +2220,7 @@ class Bridge(NotifyControls):
             sid = (s.session_id if s else live.chat.session_id) or "not started yet"
             trusted = self.trust.status(room)
             await self.t.send(room, f"`{live.chat.cwd}`, session `{sid}`, {self._status(live)}.\n"
-                              + self.notify_line(live.chat) + (f"\n{trusted}" if trusted else ""), notice=True)
+                              + "\n".join(x for x in (self.notify_line(live.chat), self.steps_line(live.chat), trusted) if x), notice=True)
         elif cmd == "close":
             await self._close(live.chat, leave=True, tell_lobby=True, archive=True)
         elif cmd == "agents" and args and args[0].casefold() == "close":
@@ -2307,8 +2308,8 @@ class Bridge(NotifyControls):
         else:
             trusted = self.trust.status(room)
             own = ", ".join(f"`!{w}`" for w in self.own_commands(live.chat))
-            await self.t.send(room, CHAT_HELP + (f"\n**This chat's own**: {own}" if own else "") + "\n\n" + self.notify_line(live.chat)
-                              + (f"\n{trusted}" if trusted else ""), notice=True)
+            await self.t.send(room, CHAT_HELP + (f"\n**This chat's own**: {own}" if own else "") + "\n\n"
+                              + "\n".join(x for x in (self.notify_line(live.chat), self.steps_line(live.chat), trusted) if x), notice=True)
 
     async def _voice_command(self, live: Live, args: list[str]) -> None:
         """`!voice` shows, `!voice on` / `!voice off` sets whether every reply in this chat is also spoken."""
@@ -2576,10 +2577,11 @@ class Bridge(NotifyControls):
             return
         if sid:
             # A copy keeps this chat's settings: model, effort (one still waiting for the turn to end too, as it
-            # is already the chat's), permission mode, buzz, mute and voice
+            # is already the chat's), permission mode, buzz, mute, steps and voice
             copy = self.state.chats[new_room]
             copy.model, copy.effort, copy.mode = chat.model, chat.effort, chat.mode
             copy.buzz, copy.mute, copy.voice = chat.buzz, chat.mute, chat.voice
+            copy.steps, copy.steps_end = chat.steps, chat.steps_end
             self._save()
         if sid:
             await self.t.send(room, f"Opened **{name}**: a copy of this conversation that carries on separately. "
@@ -2848,7 +2850,7 @@ class Bridge(NotifyControls):
                     "task_updated", "task_notification"):
                 self._spawn(self.apply_fresh(live))  # a background subagent ended: start fresh once idle
             # Between turns (a background subagent finishing) there is no message to update.
-            if changed and self.cfg.show_tools and current() and live.session and live.session.busy:
+            if changed and self.shows_steps(live.chat) and current() and live.session and live.session.busy:
                 self._schedule_progress(live)
 
         async def permission(name: str, tool_input: dict[str, Any], req: dict[str, Any]) -> Decision:
@@ -3144,6 +3146,8 @@ class Bridge(NotifyControls):
             async with live.progress_lock:
                 if gen != live.turn_gen or not live.activity.has_progress():
                     return ""  # the turn this was for is over
+                if not live.progress_event and not self.shows_steps(live.chat):
+                    return ""  # hidden meanwhile
                 live.progress_writing = True
                 try:
                     segment = live.segment
@@ -3207,6 +3211,8 @@ class Bridge(NotifyControls):
             # No new message just to repeat agent lines already shown above Claude's text
             "text": live.activity.render(done=True, extra=suffix) if has else "",
             "context": suffix,
+            # A progress message already up when `!steps off` came is still closed with its Done line
+            "show": self.shows_steps(live.chat) or bool(live.progress_event),
             "session": live.session,
             "tools": live.activity.turn_tools,
             "turn_text": list(live.turn_text),
@@ -3220,7 +3226,7 @@ class Bridge(NotifyControls):
     async def _end_turn(self, live: Live, end: dict[str, Any]) -> None:
         """Claude finished: close the progress message, tell the phone, answer a voice message by voice."""
         done_line: tuple[str, str, bool] | None = None
-        if self.cfg.show_tools and end["text"]:
+        if end["show"] and end["text"]:
             created = await self._settle_progress(live, end["task"])
             async with live.progress_lock:
                 event_id = end["event"]
@@ -3231,7 +3237,7 @@ class Bridge(NotifyControls):
                     live.progress_event = ""
             done_line = (done, end["text"], True)
         note = await self.finish_note(live, end)  # "✓ Done.", and the buzz for a long turn (notifying.py)
-        if not (self.cfg.show_tools and end["text"]):
+        if not (end["show"] and end["text"]):
             done_line = note
         session = end["session"]
         if session is not None and session.fetch_context and not session.context_refused:

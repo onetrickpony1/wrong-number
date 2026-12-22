@@ -23,7 +23,7 @@ Settings are in `config.toml` in wrong-number's config folder:
 | `extra_args` | `[]` | more arguments for every `claude` run, such as `["--add-dir", "/data"]` |
 | `idle_minutes` | `30` | quiet chats are stopped after this long. `0` keeps them running |
 | `max_running` | `4` | sessions running at once before the quietest idle one is put to sleep. Busy chats are never stopped, so more can run while all are busy |
-| `show_tools` | `true` | show Claude's steps and subagents in a progress message |
+| `show_tools` | `true` | show Claude's steps and subagents in a progress message. `!steps off` and `!steps on` change it for one chat |
 | `show_context` | `true` | end the `✓ Done` line with how full Claude's context is, like `· 42% context`. wrong-number asks Claude Code after each turn, which costs no tokens, and adds the figure a moment after the line appears |
 | `show_cost` | `auto` | end the `✓ Done` line with what the turn cost, like `· $0.03`. `auto`: only when Claude Code uses an API key (API billing). On a subscription Claude Code still reports a list-price figure that isn't what you pay, so it is hidden. `always` or `never` decide for you |
 | `context_warn_percent` | `80` | when the context gets this full, one quiet note says how full it is and where auto-compact starts, so you can `/compact` at a moment you choose. It comes again only after the context drops back below this (a compaction), also across restarts. `0`: never |
@@ -88,7 +88,7 @@ To stop keeping a chat open, take its table out and restart wrong-number. The ch
 
 `!model`, `!mode` and `!effort` settings are kept per chat in `state.json`; `!model` and `!mode` win over `model`
 and `permission_mode`.
-So are `!mute`, `!mute all` and `!buzz`, and the lobby's quiet hours (`quiet 23-08`).
+So are `!mute`, `!mute all`, `!buzz` and `!steps`, and the lobby's quiet hours (`quiet 23-08`).
 
 Your normal Claude Code settings still apply on top: permission rules in `~/.claude/settings.json` decide what is
 allowed without asking, exactly as in a terminal.

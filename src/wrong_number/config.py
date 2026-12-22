@@ -262,6 +262,8 @@ class Chat:
     picture_file: str = ""  # a resident chat's own picture ([[resident]] picture), used instead of `picture`
     picture_stamp: float = 0.0  # that file's modified time when it was set, so an edited picture is set again
     mute: str = ""  # "": replies and questions buzz, "replies": only questions do, "all": nothing does
+    steps: str = ""  # !steps: "off" hides Claude's steps in this chat, "on" shows them, "": as show_tools says
+    steps_end: float = 0.0  # when that ends (wall clock; 0: not until you change it)
     buzz: str = ""  # "": as buzz_after_seconds says, "done": only turn ends and questions, "all": every reply
     invited: bool = False  # you made the room and invited the bot: closing it never takes it off your list
     subagents: int = 0  # subagents numbered so far, so numbers (and subagent chat names) go on after a restart
@@ -290,6 +292,8 @@ class Mirror:
     picture: int = 0
     title_kind: str = ""  # where the name came from: "custom" (/rename), "ai" (Claude's own) or "" (the session list)
     mute: str = ""  # as Chat.mute
+    steps: str = ""  # as Chat.steps
+    steps_end: float = 0.0
     remote_id: str = ""  # the Remote Control session (bridgeSessionId), when it is on
     waiting_event: str = ""  # the "waiting for you" message still up, if any
     waiting_key: str = ""  # which wait it was posted for, so one wait is posted once

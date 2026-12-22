@@ -18,6 +18,9 @@ message is sent as a notice whenever it shouldn't buzz. Three things decide:
   every reply buzzes, whatever ``buzz_after_seconds`` says. ``!buzz default``
   goes back to the config. Mute and quiet hours win over all three.
 
+``!steps off [2h]`` hides the message with Claude's steps in one chat, until ``!steps on`` or for that long. Questions
+and permission prompts still come.
+
 When quiet hours end (or ``quiet off``), one message in the lobby that buzzes
 sums up what happened in each chat meanwhile: turns finished, questions
 waiting for you, chats closed, errors. It is kept in state.json until it is
@@ -38,7 +41,13 @@ from . import context, render
 from .activity import _duration
 
 MUTE_WORDS = {"": "", "replies": "replies", "all": "all", "everything": "all"}
-NOTIFY_COMMANDS = {"mute", "unmute", "buzz"}
+NOTIFY_COMMANDS = {"mute", "unmute", "buzz", "steps"}
+STEPS_WORDS = {"off": "off", "hide": "off", "on": "on", "show": "on", "unhide": "on"}
+STEPS_USE = ("Use `!steps off` (hides Claude's steps in this chat), `!steps off 2h` (for a while: `30m`, `2h`, `3d`) or "
+             "`!steps on`.")
+STEPS_MOST = 365 * 86400  # seconds
+_SPAN = re.compile(r"(\d+(?:\.\d+)?) ?(m|mins?|minutes?|h|hrs?|hours?|d|days?|w|weeks?)")
+_UNIT = {"m": 60, "h": 3600, "d": 86400, "w": 7 * 86400}
 LOBBY_NOTIFY_COMMANDS = {"quiet", "status"}  # the lobby words lobby_more answers
 BUZZ_WORDS = {"done": "done", "end": "done", "all": "all", "every": "all", "default": "", "reset": "", "off": ""}
 AWAY_LINES = 8  # chats listed in the summary after quiet hours; the rest are counted
@@ -72,6 +81,19 @@ def in_quiet(window: str, now: datetime | None = None) -> bool:
     start, end = int(m[1]) * 60 + int(m[2]), int(m[3]) * 60 + int(m[4])
     t = now.hour * 60 + now.minute
     return start <= t < end if start < end else (t >= start or t < end)
+
+
+def parse_span(text: str) -> float | None:
+    """Seconds in "30m", "2 hours" or "3d"; None when it isn't a length of time."""
+    m = _SPAN.fullmatch(text.strip().casefold())
+    seconds = float(m[1]) * _UNIT[m[2][0]] if m else 0
+    return seconds if 0 < seconds <= STEPS_MOST else None
+
+
+def _until(end: float) -> str:
+    """"15:40", or "Fri 25 Dec 15:40" on another day."""
+    at = datetime.fromtimestamp(end)
+    return f"{at:%H:%M}" if at.date() == datetime.now().date() else f"{at:%a} {at.day} {at:%b} {at:%H:%M}"
 
 
 def mute_words(mute: str) -> str:
@@ -139,7 +161,7 @@ class NotifyControls:
         working = took - end.get("waited", 0.0)
         long_enough = mode == "done" or after <= 0 or working >= after
         # Context use and cost, unless the progress message's Done line already shows them
-        extra = "" if self.cfg.show_tools and end.get("text") else end.get("context", "")
+        extra = "" if end.get("show") and end.get("text") else end.get("context", "")
         if end["turn_text"]:
             if at_end and long_enough and self.buzzes(live.chat, "reply"):
                 preview = context.clean(render.plain(end["turn_text"][-1], 150))
@@ -154,6 +176,43 @@ class NotifyControls:
             return None
         event_id = await self.t.send(room, context.fill(line, ""), notice=notice)
         return (event_id, line, notice) if extra else None
+
+    # Claude's steps
+
+    def shows_steps(self, holder: Any) -> bool:
+        """Whether Claude's steps are shown in a chat: `!steps` there, else show_tools."""
+        until = holder.steps_end
+        if holder.steps not in ("on", "off") or (until and time.time() >= until):
+            return self.cfg.show_tools
+        return holder.steps == "on"
+
+    def steps_line(self, holder: Any) -> str:
+        """For !status and !help, "" when it is as the config says."""
+        shown = self.shows_steps(holder)
+        if shown == self.cfg.show_tools:
+            return ""
+        end = f" until {_until(holder.steps_end)}" if holder.steps_end else ""
+        return (f"Claude's steps are {'shown' if shown else 'hidden'} here{end}. "
+                f"`!steps {'off' if shown else 'on'}` {'hides' if shown else 'shows'} them.")
+
+    def set_steps(self, holder: Any, args: list[str]) -> str:
+        """!steps [on|off] [for how long] on a Chat or Mirror. Returns the reply."""
+        words = [a.casefold() for a in args]
+        if not words:
+            return self.steps_line(holder) or (
+                f"Claude's steps are {'shown' if self.cfg.show_tools else 'hidden'} here. " + STEPS_USE)
+        level = STEPS_WORDS.get(words[0])
+        span = " ".join(w for w in words[1:] if w != "for")
+        seconds = parse_span(span) if span else 0.0
+        if level is None or seconds is None:
+            return STEPS_USE
+        holder.steps, holder.steps_end = level, time.time() + seconds if seconds else 0.0
+        self._save()
+        how_long = f" until {_until(holder.steps_end)}" if seconds else ""
+        if level == "on":
+            return f"Claude's steps are shown here{how_long or ' again'}."
+        return (f"Claude's steps are hidden here{how_long}. Replies and questions still come. "
+                "`!steps on` shows them again.")
 
     def notify_line(self, holder: Any) -> str:
         """How notifications stand in a chat, for its help and !status."""
@@ -221,9 +280,12 @@ class NotifyControls:
         return msg
 
     async def notify_command(self, live: Any, cmd: str, args: list[str]) -> bool:
-        """!mute, !unmute and !buzz in a chat. Returns False for other commands."""
+        """!mute, !unmute, !buzz and !steps in a chat. Returns False for other commands."""
         if cmd not in NOTIFY_COMMANDS:
             return False
+        if cmd == "steps":
+            await self.t.send(live.chat.room_id, self.set_steps(live.chat, args), notice=True)
+            return True
         if cmd == "buzz":
             await self.t.send(live.chat.room_id, self.set_buzz(live.chat, args), notice=True)
             return True
@@ -403,6 +465,8 @@ class NotifyControls:
             bits.append(f"mode {render.plain(chat.mode, 20)}")
         if chat.mute:
             bits.append("🔕 muted" if chat.mute == "replies" else "🔕 all muted")
+        if self.cfg.show_tools and not self.shows_steps(chat):
+            bits.append("steps hidden")
         return f"**{render.plain(chat.name, 60)}**: {state}" + "".join(f" · {b}" for b in bits)
 
     def _mirror_status(self, mirror: Any) -> str:
@@ -419,4 +483,6 @@ class NotifyControls:
         bits = ["Remote Control on"] if mirror.remote_id else []
         if mirror.mute:
             bits.append("🔕 muted" if mirror.mute == "replies" else "🔕 all muted")
+        if self.cfg.show_tools and not self.shows_steps(mirror):
+            bits.append("steps hidden")
         return f"🖥 **{render.plain(mirror.name, 60)}**: {state}" + "".join(f" · {b}" for b in bits)

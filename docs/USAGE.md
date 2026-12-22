@@ -54,6 +54,7 @@ Send `!help` in a chat for a short list.
 | `!screen`, `!screen window` | sends a screenshot of the whole screen, or of the active window |
 | `!mute`, `!mute all`, `!unmute` | replies stop buzzing (questions still do), nothing buzzes, back to normal |
 | `!buzz done`, `!buzz all`, `!buzz default` | only the end of each turn buzzes (and questions), every reply buzzes, as the config says; `!buzz` shows it |
+| `!steps off`, `!steps off 2h`, `!steps on` | hides the messages with Claude's steps in this chat until you turn them on again, or for that long (`30m`, `2h`, `3d`). Replies, questions and permission prompts still come. Works in mirror chats too; `!steps` shows it |
 | `!voice on`, `!voice off`, `!voice` | speaks every reply in this chat as a voice message, stops, or shows which |
 | `!status` | shows the folder, session ID and state |
 | `!close` | ends the chat (`/exit` works too); see Closing a chat |

@@ -330,7 +330,7 @@ class Mirrors:
 
     async def _flush(self, mirror: Mirror) -> None:
         steps = self._steps.pop(mirror.session_id, [])
-        if steps:
+        if steps and self.bridge.shows_steps(mirror):
             dropped = len(steps) - MAX_STEP_LINES
             lines = ([f"… {dropped} more steps"] if dropped > 0 else []) + steps[-MAX_STEP_LINES:]
             await self._say(mirror, "\n".join(render.reveal(line) for line in lines))
@@ -447,6 +447,8 @@ class Mirrors:
         elif parts and parts[0] in ("mute", "unmute"):
             # Only the "waiting for you" alerts ever buzz here, so `!mute` silences them as `!mute all` does
             await self._say(mirror, self.bridge.set_mute(mirror, ["all"], unmute=parts[0] == "unmute"))
+        elif parts and parts[0] == "steps":
+            await self._say(mirror, self.bridge.set_steps(mirror, parts[1:]))
         elif word == "!close" or word in EXIT_WORDS:
             self.state.dismiss(mirror.session_id)  # or the next poll would open a new chat for it
             await self._remove(mirror, "Closed. The session itself carries on on the computer, and it won't get "
@@ -455,7 +457,8 @@ class Mirrors:
         else:
             await self._say(mirror, "This chat only shows a session running on your computer: messages here can't "
                             "reach it. Send `!take` to carry the conversation on here, or `!close` to close this chat. "
-                            "`!link` shows how to open it in the Claude app, and `!mute all` stops its alerts buzzing.")
+                            "`!link` shows how to open it in the Claude app, `!mute all` stops its alerts buzzing and `!steps off` hides "
+                            "the steps.")
         return True
 
     async def on_left(self, room_id: str) -> bool:

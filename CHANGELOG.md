@@ -3,6 +3,9 @@
 ## Unreleased
 
 ### Features
+- **`!steps off`** hides the messages with Claude's steps in one chat, until `!steps on`, or for a while: `!steps off
+  2h`. Replies, questions and permission prompts still come. Other chats go on as `show_tools` says. It works in mirror
+  chats too.
 - **Commands of your own in a resident chat.** A `commands` table under `[[resident]]` maps a word to a program:
   `forget = "~/.local/bin/black-box forget"` makes `!forget 10 minutes` run it and post what it prints. Claude is
   stopped first, after any reply under way, and carries on with your next message. Only messages from your phone run

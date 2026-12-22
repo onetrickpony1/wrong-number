@@ -42,6 +42,9 @@ Claude's questions, Claude stopping, a mirror chat's "waiting for you", `wrong-n
 - In quiet hours (`quiet 23-08` in the lobby, on the computer's clock, across midnight too) nothing buzzes.
 - `!mute all` in a chat: nothing in it buzzes.
 - `!mute`: replies don't buzz, questions do.
+- `!steps off [2h]` hides the progress message in one chat or mirror chat (`Chat.steps`, `steps_end`; `shows_steps`
+  decides, falling back to `show_tools`). One already up is still closed with its Done line. A turn without any text
+  then ends with "✓ Done.", as with `show_tools = false`.
 - Otherwise replies and questions buzz, as before.
 
 With `buzz_after_seconds` above 0, Claude's text during a turn is sent quietly, because only the end of the turn says
@@ -548,7 +551,7 @@ The lobby's `recent` lists the 10 newest session files in `~/.claude/projects` (
 chains left out; at most 60 files are opened, each only at its start and its last 4 MB for the title), numbered,
 with whether a chat is open on each and whether Claude Code's `~/.claude/sessions` lists it as running. `resume N`
 opens number N from the last list shown, by the same rules as `resume ID`. `!fork NAME` in a chat opens a new chat
-that resumes this chat's session with `--fork-session`, with this chat's model, effort, mode, buzz, mute and
+that resumes this chat's session with `--fork-session`, with this chat's model, effort, mode, buzz, mute, steps and
 voice settings; `!new NAME` opens a fresh chat in the same folder. Until the fork's first message it holds the
 original's session ID, but it doesn't count as that session's open chat for `resume` and `recent`. Both
 change the chat list, so lines typed in `wrong-number open` can't run them.
@@ -575,7 +578,7 @@ the terminal don't carry your authority:
   `!agent N stop` (it only stops things), `!usage`, `!context`, `!diff` (read-only), `!model`, `!mode`,
   `!effort`, `!mcp` and `!voice` on their own (showing them), `!trust off`, and `/btw` side questions.
   `!agents close` is refused. Everything else that changes permissions, settings or the chat (`!trust`,
-  `!mode NAME`, `!model NAME`, `!effort LEVEL`, `!mcp reconnect`, `!voice on`, `!mute`, `!unmute`, `!buzz`,
+  `!mode NAME`, `!model NAME`, `!effort LEVEL`, `!mcp reconnect`, `!voice on`, `!mute`, `!unmute`, `!buzz`, `!steps`,
   `!restart`, `!fresh`, `!screen`, `!retry`, `!get`, `!fork`, `!new`, `!close`, `/exit` and the other exit words) is
   refused with a note.
 - Plain messages still go to Claude: that is what the terminal is for.
