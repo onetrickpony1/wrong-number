@@ -708,13 +708,13 @@ Then:
 - **Voice messages** (recorded in the app) are transcribed with faster-whisper on this computer. The text is posted back
   to you (`🎤 ...`) and sent to Claude. If a question is waiting, the transcript answers it, so you can say "yes" or
   "no". The speech model loads on the first voice message and unloads after 10 quiet minutes.
-- **Spoken replies.** When a turn was started by a voice message, its reply is also read out with Kokoro or
-  Piper (`tts_voice`) and sent back as a voice message. `speakable()` makes each line, list item and heading a
-  sentence, says symbols, units, times and paths in words, and leaves code blocks, links and big tables to the
-  chat. The voice pauses at a semicolon or colon, longer after each sentence and longest after each paragraph. `!voice on` saves `voice` in the
-  chat's entry in `state.json`, and then every turn's reply is spoken, not only those started by a voice message.
-  It needs the voice extra and `voice_replies`; `!voice off` ends it. Mirror and subagent chats don't take it, and
-  lines typed in `wrong-number open` can only show it.
+- **Spoken replies.** When a turn was started by a voice message, its reply is also read out with Kokoro or Piper
+  (`tts_voice`) and sent back as a voice message. `speakable()` makes each line, list item and heading a sentence,
+  says symbols, units, times and paths in words, and leaves code blocks, links and big tables to the chat. The voice
+  pauses at a semicolon or colon, longer after each sentence and longest after each paragraph. `!voice on` saves
+  `voice` in the chat's entry in `state.json`, and then every turn's reply is spoken, not only those started by a
+  voice message. It needs the voice extra and `voice_replies`; `!voice off` ends it. Mirror and subagent chats don't
+  take it, and lines typed in `wrong-number open` can only show it.
 - **A title for a chat.** A chat opened by plain `new` (or an invite with no room name) is called `Chat N` and has
   `name_auto` set; its Claude is started without `--name`, because `claude -p` writes that name as the session's title
   and never makes a title of its own. After the first turn ends, `titles.py` makes one from the first message
