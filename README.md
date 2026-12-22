@@ -38,7 +38,8 @@ Claude:             Fixed: the handler was attached twice. Tests pass. Want me t
 - **See your other sessions.** Claude sessions you start on the computer each get a read-only chat that buzzes
   you when they stop at a question. `!take` carries one on in the chat.
 - **Messages from scripts.** `wrong-number notify "PR #12 is ready"` posts into a chat from any script, cron job
-  or Claude itself, and `--wake` hands it to Claude to act on.
+  or Claude itself, and `--wake` hands it to Claude to act on. In a resident chat it can carry reactions to tap, and
+  your tap runs a program.
 - **No invites to accept (Linux, optional).** An auto-join helper, running as its own system user, accepts the
   bot's invites for you and takes closed chats off your list. See [SETUP.md](docs/SETUP.md).
 - **Tidy by itself.** Each chat gets its own animal picture. By default, quiet chats sleep after 30 minutes

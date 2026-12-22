@@ -25,6 +25,7 @@ from .activity import Activity, Subagent
 from .config import Chat, Config, State, chat_files_folder, private_dir, safe_name, write_new
 from .mirror import project_folder
 from .notifying import LOBBY_NOTIFY_COMMANDS, NOTIFY_COMMANDS, NotifyControls
+from .posts import Posts
 from .session import ClaudeSession, Decision, Handlers
 from .subchats import SubagentChats
 from .trust import Trust
@@ -569,7 +570,7 @@ LEAVE_RETRY_WAITS = (0, 0, 0, 300, 900) + (3600,) * 24 + (6 * 3600,) * 10
 SessionFactory = Callable[..., ClaudeSession]
 
 
-class Bridge(NotifyControls):
+class Bridge(NotifyControls, Posts):
     def __init__(
         self,
         cfg: Config,
@@ -607,6 +608,7 @@ class Bridge(NotifyControls):
         self.remembered = quotes.Remembered()  # recent messages in chats, to quote the one you reply to
         self._recent: list[tuple[str, str, str]] = []  # (session ID, folder, title) as `recent` last listed them
         self._resident_said: dict[str, str] = {}  # resident name -> the last problem posted about it, said once
+        self._init_posts()
         self._picture_missing: dict[str, str] = {}  # resident name -> its missing picture's path, logged once
 
     # entry points called by the transport
@@ -985,12 +987,15 @@ class Bridge(NotifyControls):
         if live.waiting:
             await self._refuse(live, Tampered(GAP_NOTE, GAP_MARK))
 
-    async def on_reaction(self, room_id: str, sender: str, event_id: str, key: str) -> None:
-        """A reaction: answers a waiting question when it is on that question."""
+    async def on_reaction(self, room_id: str, sender: str, event_id: str, key: str, reaction: str = "",
+                          sent: float = 0.0) -> None:
+        """A reaction: answers a waiting question when it is on that question, and runs the chat's program when it is
+        on a program's post that offered it (posts.py). reaction: its own event ID. sent: when you tapped."""
         if sender != self.cfg.owner:
             return
         live = self.live.get(room_id)
         if live is None or not live.waiting or event_id != live.prompt_event:
+            self._tapped(room_id, event_id, key, reaction, sent)
             return
         if not any(render.same_emoji(key, k) for k in live.prompt_keys):
             return  # only the reactions offered on that question count
@@ -1138,7 +1143,12 @@ class Bridge(NotifyControls):
         return render.usage_text(self.usage)
 
     async def send_file(self, target: str, path: str, caption: str = "") -> str:
-        """Post a file from this computer into a chat (the send command)."""
+        """Post a file from this computer into a chat (the send command). Returns the room."""
+        return (await self.post_file(target, path, caption))["room"]
+
+    async def post_file(self, target: str, path: str, caption: str = "", react: list[str] | None = None,
+                        fallback: str = "") -> dict[str, Any]:
+        """send_file, with reactions to tap under it. Returns room, post (its event ID) and reactions, as post does."""
         chat = self.state.find(target) if target else None
         if target and chat is None:
             raise LookupError(f"no open chat called {target!r}")
@@ -1181,11 +1191,19 @@ class Bridge(NotifyControls):
             if st.st_size > self.cfg.max_file_mb * 1024 * 1024:
                 raise PermissionError(f"the file is over the {self.cfg.max_file_mb} MB limit (max_file_mb)")
             room = chat.room_id if chat else self.state.lobby
-            if not await self.t.send_file(room, str(real), caption, fileobj=fh):
+            keys = react if react and self.on_reaction_of(chat) else []
+            if react and not keys:
+                caption = fallback or caption
+            event_id = await self.t.send_file(room, str(real), caption, fileobj=fh)
+            if not event_id:
                 raise RuntimeError("the chat server didn't take the file")
         finally:
             fh.close()
-        return room
+        if keys and not await self._put_reactions(room, event_id, keys):
+            keys = []
+            if fallback:  # a caption isn't edited: the words that go without reactions follow it
+                await self.t.send(room, fallback, notice=True, reply_to=event_id)
+        return {"room": room, "post": event_id, "reactions": keys}
 
     async def on_invite(self, room_id: str, sender: str, room_name: str, register: bool = True) -> bool:
         """The owner invited the bot to a new room. Returns True to join it.
@@ -1405,7 +1423,14 @@ class Bridge(NotifyControls):
 
     async def notify(self, target: str, text: str, wake: bool = False, wait_wake: bool = True,
                      voice: bool = False) -> str:
-        """Post a message from outside (the notify command). Returns the room used.
+        """Post a message from outside (the notify command). Returns the room used."""
+        return (await self.post(target, text, wake, wait_wake, voice))["room"]
+
+    async def post(self, target: str, text: str, wake: bool = False, wait_wake: bool = True, voice: bool = False,
+                   react: list[str] | None = None, fallback: str = "") -> dict[str, Any]:
+        """A message from outside, and reactions under it for you to tap (react; see posts.py). Returns the room used,
+        post (the message's event ID; the last one's when it was long) and reactions, those that are there: all that
+        were asked for or none. With none, the message reads as fallback says, when that is given.
 
         With ``voice`` the text is also sent as a voice message, read like a spoken reply. It is made in the
         background, so the caller isn't kept waiting, and left out when it can't be made or when the message
@@ -1418,21 +1443,29 @@ class Bridge(NotifyControls):
         if target and chat is None and gone is None:
             raise LookupError(f"no open chat called {target!r}")
         room = chat.room_id if chat else self.state.lobby
+        keys = react if react and self.on_reaction_of(chat) else []
+        if react and not keys:
+            text = fallback or text
         # Marked as coming from a program, so it can't pass as one of wrong-number's own questions
-        shown = f"📣 **Message from a program on your computer**\n\n{text}"
+        head = "📣 **Message from a program on your computer**\n\n"
         if gone is not None:
             again = (f"`resume {gone.session_id}` opens it again here" if gone.session_id
                      else "`claude --resume` can open it in a terminal")
             woke = " It asked to wake that chat's Claude, so Claude hasn't seen it." if wake else ""
-            shown = (f"📣 **Message from a program on your computer** for **{render.plain(gone.name, 100)}**, "
-                     f"a chat that has closed.{woke} {again}.\n\n{text}")
+            head = (f"📣 **Message from a program on your computer** for **{render.plain(gone.name, 100)}**, "
+                    f"a chat that has closed.{woke} {again}.\n\n")
         live = self.live.get(room)
-        if live and live.waiting:
-            shown += "\n\n_A question above is still waiting for your answer._"
+        foot = "\n\n_A question above is still waiting for your answer._" if live and live.waiting else ""
         notice = not self.buzzes(chat, "question")
-        for part in render.split_message(shown):
-            if not await self.t.send(room, part, notice=notice):
+        event_id = ""
+        for part in render.split_message(head + text + foot):
+            event_id = await self.t.send(room, part, notice=notice)
+            if not event_id:
                 raise RuntimeError("the chat server didn't take the message")
+        if keys and not await self._put_reactions(room, event_id, keys):
+            keys = []
+            if fallback:
+                await self.t.edit(room, event_id, render.split_message(head + fallback + foot)[-1], notice=notice)
         if notice and chat is not None:
             self.note_away(chat, "notified")  # quiet hours: the summary afterwards says it came
         if voice and not notice:
@@ -1446,7 +1479,7 @@ class Bridge(NotifyControls):
                 await self._to_claude(self._live(chat), f"[notification] {text}")
             else:
                 self._spawn(self._to_claude(self._live(chat), f"[notification] {text}"))
-        return room
+        return {"room": room, "post": event_id, "reactions": keys}
 
     async def _speak_notify(self, room: str, text: str) -> None:
         """The voice message for ``notify --voice``, made like a spoken reply. The text is already in the chat."""

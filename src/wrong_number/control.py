@@ -1,4 +1,4 @@
-"""The local control port used by ``wrong-number notify``, ``send``, ``fresh``, ``restart``
+"""The local control port used by ``wrong-number notify``, ``send``, ``react``, ``fresh``, ``restart``
 and ``chats``.
 
 The bridge listens on 127.0.0.1 only, on a random port, and every request
@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .config import State, config_dir, private_dir
+from .posts import clean
 
 if TYPE_CHECKING:  # pragma: no cover
     from .core import Bridge
@@ -159,7 +160,8 @@ async def start_control(bridge: "Bridge", state: State):
         data = await asyncio.wait_for(reader.readexactly(length), BODY_TIMEOUT) if length else b""
         if (method, path) == ("GET", "/chats"):
             return 200, [{"name": c.name, "room": c.room_id, "cwd": c.cwd} for c in state.open_chats()]
-        if method != "POST" or path not in ("/notify", "/send", "/open", "/say", "/events", "/fresh", "/restart"):
+        if method != "POST" or path not in ("/notify", "/send", "/open", "/say", "/events", "/fresh", "/restart",
+                                           "/post", "/react"):
             return 404, {"error": "unknown request"}
         try:
             body = json.loads(data)
@@ -191,6 +193,38 @@ async def start_control(bridge: "Bridge", state: State):
                 return 200, {"ok": True, "now": await bridge.fresh_from_program(chat, restart=path == "/restart")}
             except LookupError as exc:
                 return 404, {"error": str(exc)}
+        if path == "/react":
+            try:
+                await bridge.set_reactions(str(body.get("post") or ""), clean(body.get("reactions")))
+            except LookupError as exc:
+                return 404, {"error": str(exc)}
+            except ValueError as exc:
+                return 400, {"error": str(exc)}
+            except RuntimeError as exc:
+                return 502, {"error": str(exc)}
+            return 200, {"ok": True}
+        if path == "/post":
+            # /notify and /send with reactions. A path of its own: an older bridge refuses it, rather than post
+            # without them
+            try:
+                react = clean(body.get("react") or [])
+                more = {"react": react, "fallback": str(body.get("fallback") or "")}
+                if "path" in body:
+                    made = await bridge.post_file(chat, str(body["path"]), str(body.get("caption") or ""), **more)
+                elif "text" in body:
+                    made = await bridge.post(chat, str(body["text"]), bool(body.get("wake")), wait_wake=False,
+                                             voice=bool(body.get("voice")), **more)
+                else:
+                    return 400, {"error": "send JSON with a text or a path field"}
+            except (LookupError, FileNotFoundError) as exc:
+                return 404, {"error": str(exc)}
+            except PermissionError as exc:
+                return 403, {"error": str(exc)}
+            except ValueError as exc:
+                return 400, {"error": str(exc)}
+            except RuntimeError as exc:
+                return 502, {"error": str(exc)}
+            return 200, {"ok": True, **made}
         if path == "/notify":
             if "text" not in body:
                 return 400, {"error": "send JSON with a text field"}
@@ -224,6 +258,14 @@ async def start_control(bridge: "Bridge", state: State):
 # client
 
 
+class TooOld(RuntimeError):
+    """The wrong-number that is running doesn't know this request: it was updated but not restarted."""
+
+
+class UnknownPost(LookupError):
+    pass
+
+
 def _request(state: State, path: str, body: dict | None = None, timeout: float = 15):
     if not state.control_port or not state.control_token or not bridge_running():
         raise ConnectionError(NOT_RUNNING)
@@ -251,20 +293,35 @@ def _request(state: State, path: str, body: dict | None = None, timeout: float =
         result = json.loads(raw)
     except ValueError:
         raise RuntimeError(f"unexpected answer from wrong_number (HTTP {resp.status})") from None
+    if resp.status == 404 and isinstance(result, dict) and result.get("error") == "unknown request":
+        raise TooOld("the wrong-number that is running is older and can't do --react, --json or react yet: restart it")
+    if resp.status == 404 and path == "/react":
+        raise UnknownPost(result.get("error", "no such post"))
     if resp.status != 200:
         raise RuntimeError(result.get("error", f"HTTP {resp.status}") if isinstance(result, dict) else f"HTTP {resp.status}")
     return result
 
 
-def send_notify(state: State, text: str, chat: str = "", wake: bool = False, voice: bool = False) -> dict:
+def send_notify(state: State, text: str, chat: str = "", wake: bool = False, voice: bool = False,
+                react: list[str] | None = None, fallback: str = "", details: bool = False) -> dict:
     body = {"text": text, "chat": chat, "wake": wake}
     if voice:  # only when asked, so an older bridge sees the same request as before
         body["voice"] = True
+    if react or details:
+        return _request(state, "/post", {**body, "react": react or [], "fallback": fallback}, timeout=30)
     return _request(state, "/notify", body)
 
 
-def send_file(state: State, path: str, chat: str = "", caption: str = "") -> dict:
+def send_file(state: State, path: str, chat: str = "", caption: str = "", react: list[str] | None = None,
+              fallback: str = "", details: bool = False) -> dict:
+    if react or details:
+        return _request(state, "/post", {"path": path, "chat": chat, "caption": caption, "react": react or [],
+                                         "fallback": fallback}, timeout=30)
     return _request(state, "/send", {"path": path, "chat": chat, "caption": caption})
+
+
+def set_reactions(state: State, post: str, reactions: list[str]) -> dict:
+    return _request(state, "/react", {"post": post, "reactions": reactions}, timeout=30)
 
 
 def start_fresh(state: State, chat: str = "", restart: bool = False) -> dict:

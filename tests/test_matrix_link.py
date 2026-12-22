@@ -39,8 +39,11 @@ class _Bridge:
     async def on_impostor_post(self, room, what="message"):
         self.calls.append(("post", room, what))
 
-    async def on_reaction(self, room, sender, event_id, key):
-        pass
+    async def on_unreact(self, room, sender, reaction):
+        self.calls.append(("unreact", room, sender, reaction))
+
+    async def on_reaction(self, room, sender, event_id, key, **more):
+        self.calls.append(("reaction", room, sender, event_id, key, more))
 
     async def on_owner_left(self, room):
         pass

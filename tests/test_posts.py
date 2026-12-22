@@ -1,0 +1,270 @@
+"""Reactions under a program's post: the owner's tap runs the chat's program, and the program can change them later."""
+import asyncio
+import json
+import subprocess
+import sys
+import time
+from types import SimpleNamespace
+
+import nio
+import pytest
+
+from wrong_number import control
+from wrong_number.config import State
+from wrong_number.matrix import MatrixTransport
+from wrong_number.posts import MOST
+
+OWNER = "@me:test"
+PROGRAM = """
+import json, os, sys, time
+with open("taps", "a") as fh:
+    fh.write(json.dumps([*sys.argv[1:], os.environ["WRONG_NUMBER_CHAT"], os.environ["WRONG_NUMBER_ASKED_AT"]]) + "\\n")
+if os.path.exists("slow"):
+    time.sleep(30)
+if os.path.exists("say"):
+    print(open("say").read())
+if os.path.exists("fail"):
+    sys.exit("it broke")
+"""
+
+
+async def opened(make_bridge, tmp_path, **entry):
+    (tmp_path / "tapped.py").write_text(PROGRAM)
+    b, t, s = make_bridge()
+    b.cfg.resident = [{"name": "box", "folder": str(tmp_path),
+                       "on_reaction": f"{sys.executable} {tmp_path / 'tapped.py'} tapped", **entry}]
+    await b.keep_residents()
+    return b, t, s, s.find("box").room_id
+
+
+def taps(tmp_path):
+    file = tmp_path / "taps"
+    return [json.loads(line) for line in file.read_text().splitlines()] if file.exists() else []
+
+
+async def idle(b, t):
+    await t.until(lambda: not b.state.taps_waiting and not b._tasks)
+
+
+def test_the_owners_tap_runs_the_program_and_taking_it_back_does_too(make_bridge, tmp_path):
+    async def go():
+        b, t, s, room = await opened(make_bridge, tmp_path)
+        made = await b.post("box", "Water the plants", react=["✅", "💤"], fallback="Water the plants. Done?")
+        post = made["post"]
+        assert made == {"room": room, "post": post, "reactions": ["✅", "💤"]}
+        assert t.reactions == [(room, post, "✅"), (room, post, "💤")]
+        assert t.texts(room)[-1].endswith("\n\nWater the plants") and not t.edits
+        said = len(t.sent)
+        await b.on_reaction(room, "@other:test", post, "✅", reaction="$x")  # somebody else
+        await b.on_reaction(room, OWNER, post, "❤️", reaction="$y")  # not one that was offered
+        await b.on_reaction(room, OWNER, "$elsewhere", "✅", reaction="$z")
+        await b.on_reaction("!other:test", OWNER, post, "✅", reaction="$z2")
+        await b.on_reaction(room, OWNER, post, "✅", reaction="$r1", sent=1000.5)
+        await b.on_reaction(room, OWNER, post, "✅", reaction="$r1", sent=1000.5)  # brought twice by the sync
+        await b.on_unreact(room, "@other:test", "$r1")
+        await b.on_unreact(room, OWNER, "$r1")
+        await b.on_unreact(room, OWNER, "$r1")
+        await idle(b, t)
+        assert [x[:5] for x in taps(tmp_path)] == [["tapped", "added", "✅", post, room], ["tapped", "removed", "✅", post, room]]
+        assert taps(tmp_path)[0][5] == "1000.500"
+        assert len(t.sent) == said  # the program printed nothing, so nothing is posted
+    asyncio.run(go())
+
+
+def test_what_the_program_prints_is_a_reply_and_a_failure_is_said(make_bridge, tmp_path):
+    async def go():
+        b, t, s, room = await opened(make_bridge, tmp_path)
+        post = (await b.post("box", "Book it?", react=["👍"]))["post"]
+        (tmp_path / "say").write_text("Too late for that.")
+        await b.on_reaction(room, OWNER, post, "👍🏽", reaction="$r1")  # with a skin tone
+        await idle(b, t)
+        assert taps(tmp_path)[0][2] == "👍" and t.texts(room)[-1] == "Too late for that."
+        assert t.replies[-1][2] == post
+        (tmp_path / "say").unlink()
+        (tmp_path / "fail").touch()
+        await b.on_unreact(room, OWNER, "$r1")
+        await idle(b, t)
+        assert "failed (exit code 1): it broke" in t.texts(room)[-1] and t.replies[-1][2] == post
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("why", ["no program", "refused", "lobby"])
+def test_without_reactions_the_message_has_its_other_words(make_bridge, tmp_path, why):
+    async def go():
+        b, t, s, room = await opened(make_bridge, tmp_path, **({"on_reaction": ""} if why == "no program" else {}))
+        t.refused = {"👎"} if why == "refused" else set()
+        made = await b.post("" if why == "lobby" else "box", "Add it?", react=["👍", "👎"], fallback="Add it? (yes / no)")
+        assert made["reactions"] == [] and made["post"] not in s.posts
+        if why == "refused":  # one of them was up already: it goes again, and the text is changed where it stands
+            assert t.unreacted == ["$react1"] and t.edits[-1][1] == made["post"]
+            assert t.edits[-1][2].endswith("\n\nAdd it? (yes / no)") and len(t.texts(room)) == 2
+        else:
+            assert not t.reactions and t.texts()[-1].endswith("\n\nAdd it? (yes / no)")
+    asyncio.run(go())
+
+
+def test_a_file_can_have_them_too(make_bridge, tmp_path):
+    async def go():
+        b, t, s, room = await opened(make_bridge, tmp_path)
+        (tmp_path / "p.png").write_bytes(b"x")
+        made = await b.post_file("box", str(tmp_path / "p.png"), "Book it?", react=["👍"], fallback="Book it? (yes)")
+        assert made["reactions"] == ["👍"] and t.files[-1][2] == "Book it?" and t.reactions[-1][1] == made["post"]
+        t.refused = {"👍"}
+        await b.post_file("box", str(tmp_path / "p.png"), "Book it?", react=["👍"], fallback="Book it? (yes)")
+        assert t.texts(room)[-1] == "Book it? (yes)"
+        b.cfg.resident[0]["on_reaction"] = ""
+        await b.post_file("box", str(tmp_path / "p.png"), "Book it?", react=["👍"], fallback="Book it? (yes)")
+        assert t.files[-1][2] == "Book it? (yes)"
+    asyncio.run(go())
+
+
+def test_reactions_are_changed_later_and_the_old_ones_still_count(make_bridge, tmp_path):
+    async def go():
+        b, t, s, room = await opened(make_bridge, tmp_path)
+        post = (await b.post("box", "Add it?", react=["👍", "👎"]))["post"]
+        await b.on_reaction(room, OWNER, post, "👍", reaction="$mine")
+        await b.set_reactions(post, ["✅"])
+        assert t.unreacted == ["$react1", "$react2"] and t.reactions[-1] == (room, post, "✅")
+        before = list(t.reactions)
+        await b.set_reactions(post, ["✅"])  # as it is already: nothing is sent
+        assert t.reactions == before
+        again = State(s.path)  # after a restart
+        assert again.posts[post]["ours"] == {"✅": "$react3"} and again.posts[post]["taps"] == {"$mine": "👍"}
+        await b.on_reaction(room, OWNER, post, "✅", reaction="$m2")  # a mark, never offered
+        await b.on_unreact(room, OWNER, "$mine")
+        await idle(b, t)
+        assert [x[1:3] for x in taps(tmp_path)] == [["added", "👍"], ["removed", "👍"]]
+        with pytest.raises(LookupError):
+            await b.set_reactions("$never", ["✅"])
+        t.refused = {"⌛"}
+        with pytest.raises(RuntimeError):
+            await b.set_reactions(post, ["⌛"])
+    asyncio.run(go())
+
+
+def test_a_tap_cut_off_by_a_restart_is_handed_over_again(make_bridge, tmp_path):
+    async def go():
+        b, t, s, room = await opened(make_bridge, tmp_path)
+        post = (await b.post("box", "Add it?", react=["👍"]))["post"]
+        (tmp_path / "slow").touch()
+        await b.on_reaction(room, OWNER, post, "👍", reaction="$r")
+        await t.until(lambda: len(taps(tmp_path)) == 1)
+        for task in list(b._tasks):
+            task.cancel()
+        await asyncio.gather(*b._tasks, return_exceptions=True)
+        assert len(State(s.path).taps_waiting) == 1
+        (tmp_path / "slow").unlink()
+        b.resume_taps()
+        await idle(b, t)
+        assert len(taps(tmp_path)) == 2 and State(s.path).taps_waiting == []
+    asyncio.run(go())
+
+
+def test_old_posts_are_forgotten_and_a_broken_state_is_read(make_bridge, tmp_path):
+    async def go():
+        b, t, s, room = await opened(make_bridge, tmp_path)
+        for n in range(MOST + 5):
+            s.posts[f"$old{n}"] = {"room": room, "at": time.time(), "keys": ["✅"], "ours": {}, "taps": {}}
+        s.posts["$ancient"] = {"room": room, "at": 1.0, "keys": ["✅"], "ours": {}, "taps": {}}
+        await b.post("box", "New", react=["✅"])
+        assert len(s.posts) == MOST and "$ancient" not in s.posts
+        data = json.loads(s.path.read_text())
+        data.update(posts={"$a": "x", "$b": {"room": 1}}, taps_waiting=["x", {"room": "r"}])
+        s.path.write_text(json.dumps(data))
+        assert State(s.path).posts == {} and State(s.path).taps_waiting == []
+        data.pop("posts"), data.pop("taps_waiting")  # from before this
+        s.path.write_text(json.dumps(data))
+        assert State(s.path).posts == {} and State(s.path).chats
+    asyncio.run(go())
+
+
+def test_the_command_line_from_end_to_end(make_bridge, tmp_path):
+    def wn(*args):
+        ran = subprocess.run([sys.executable, "-m", "wrong_number", *args], capture_output=True, text=True, timeout=60)
+        return ran.returncode, ran.stdout, ran.stderr
+
+    async def go():
+        b, t, s, room = await opened(make_bridge, tmp_path)
+        s.path = State().path
+        server = await control.start_control(b, s)
+        lock = control.acquire_run_lock()
+        try:
+            code, out, _ = await asyncio.to_thread(
+                wn, "notify", "--chat", "box", "--react", "👍", "--react", "👎", "--fallback", "Add it? (yes / no)",
+                "--json", "Add it?")
+            made = json.loads(out)
+            assert code == 0 and made["reactions"] == ["👍", "👎"] and made["room"] == room
+            assert (await asyncio.to_thread(wn, "react", made["post"], "✅"))[:2] == (0, "")
+            assert t.reactions[-1] == (room, made["post"], "✅")
+            assert (await asyncio.to_thread(wn, "react", made["post"]))[0] == 0 and t.unreacted[-1] == "$react3"
+            code, _, err = await asyncio.to_thread(wn, "react", "$never", "✅")
+            assert code == 2 and "no such post" in err
+            assert await asyncio.to_thread(wn, "notify", "--chat", "box", "Plain") == (0, "", "")
+            code, _, err = await asyncio.to_thread(wn, "notify", "--chat", "box", "--react", " ", "x")
+            assert code == 1 and "reactions" in err
+        finally:
+            server.close()
+            lock.close()
+    asyncio.run(go())
+
+
+def test_a_bridge_from_before_this_refuses_rather_than_post_without_them(monkeypatch, capsys):
+    from wrong_number import cli
+
+    class Old:
+        status = 404
+
+        def __init__(self, *a, **k): pass
+        def request(self, method, path, **k): assert path in ("/post", "/react")
+        def getresponse(self): return self
+        def read(self): return b'{"error": "unknown request"}'
+        def close(self): pass
+
+    monkeypatch.setattr(control, "bridge_running", lambda: True)
+    monkeypatch.setattr(control.http.client, "HTTPConnection", Old)
+    monkeypatch.setattr(cli, "State", lambda: SimpleNamespace(control_port=1, control_token="x"))
+    assert cli.main(["notify", "--chat", "box", "--react", "👍", "Add it?"]) == 2
+    assert "--react" in capsys.readouterr().err
+    assert cli.main(["react", "$x", "✅"]) == 2
+
+
+def test_matrix_takes_its_reactions_away_and_reports_the_owners(cfg, tmp_path):
+    def event(kind, sender, **source):
+        return nio.Event.parse_event({"event_id": source.pop("event_id", "$e"), "sender": sender, "type": kind,
+                                      "origin_server_ts": 5000, **source})
+
+    async def go():
+        tr = MatrixTransport(cfg, State(tmp_path / "state.json"))
+        calls = []
+
+        async def on_reaction(*args, **more):
+            calls.append((*args, more))
+
+        async def on_unreact(*args):
+            calls.append(("unreact", *args))
+
+        async def on_tampered(*args):
+            calls.append(("tampered", *args))
+
+        tr.bridge = SimpleNamespace(on_reaction=on_reaction, on_unreact=on_unreact, on_tampered=on_tampered)
+        room = SimpleNamespace(room_id="!r:test")
+        tap = {"m.relates_to": {"rel_type": "m.annotation", "event_id": "$post", "key": "✅"}}
+        await tr._on_reaction(room, event("m.reaction", OWNER, event_id="$tap", content=tap))
+        assert calls.pop() == ("!r:test", OWNER, "$post", "✅", {"reaction": "$tap", "sent": 5.0})
+        await tr._on_redaction(room, event("m.room.redaction", OWNER, redacts="$tap", content={}))
+        assert calls[0] == ("unreact", "!r:test", OWNER, "$tap")
+        calls.clear()
+        bad = SimpleNamespace(source={"type": "m.room.redaction", "sender": OWNER, "content": {"redacts": "$tap"}})
+        await tr._on_bad_event(room, bad)  # newer rooms
+        assert calls[0] == ("unreact", "!r:test", OWNER, "$tap")
+        calls.clear()
+
+        async def room_redact(room_id, event_id):
+            return nio.RoomRedactResponse("$gone", room_id) if event_id == "$r" else nio.RoomRedactError("no")
+
+        tr.client.room_redact = room_redact
+        assert await tr.unreact("!r:test", "$r") and not await tr.unreact("!r:test", "$other")
+        await tr._on_redaction(room, event("m.room.redaction", "@bot:test", event_id="$gone", redacts="$r", content={}))
+        assert calls == []  # its own
+        await tr.client.close()
+    asyncio.run(go())

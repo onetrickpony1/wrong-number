@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import getpass
+import json
 import logging
 import os
 import shutil
@@ -184,6 +185,7 @@ async def _run(cfg: Config) -> None:
             logging.exception("restoring subagent chats failed")
         try:
             await bridge.keep_residents()  # always-open chats from [[resident]] in config.toml
+            bridge.resume_taps()  # taps on programs' posts that weren't handed over before the restart
         except Exception:
             logging.exception("opening resident chats failed")
         last = _time.time()
@@ -255,7 +257,7 @@ async def _run(cfg: Config) -> None:
 
 
 def cmd_notify(args: argparse.Namespace) -> int:
-    from .control import send_notify
+    from .control import TooOld, send_notify
 
     text = " ".join(args.text) if args.text else sys.stdin.read()
     if not text.strip():
@@ -263,15 +265,38 @@ def cmd_notify(args: argparse.Namespace) -> int:
         return 2
     chat = args.chat if args.chat is not None else env("CHAT")
     try:
-        send_notify(State(), text.strip(), chat=chat, wake=args.wake, voice=args.voice)
+        made = send_notify(State(), text.strip(), chat=chat, wake=args.wake, voice=args.voice, **_reactions(args))
+    except TooOld as exc:
+        print(f"wrong-number notify: {exc}", file=sys.stderr)
+        return 2
     except (ConnectionError, RuntimeError) as exc:
         print(f"wrong-number notify: {exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps({k: made.get(k) for k in ("room", "post", "reactions")}, ensure_ascii=False))
+    return 0
+
+
+def _reactions(args: argparse.Namespace) -> dict:
+    return {"react": args.react or [], "fallback": args.fallback or "", "details": args.json}
+
+
+def cmd_react(args: argparse.Namespace) -> int:
+    from .control import TooOld, set_reactions
+
+    try:
+        set_reactions(State(), args.post, args.reactions)
+    except (TooOld, LookupError, ValueError) as exc:  # trying again won't help
+        print(f"wrong-number react: {exc}", file=sys.stderr)
+        return 2
+    except (ConnectionError, RuntimeError) as exc:
+        print(f"wrong-number react: {exc}", file=sys.stderr)
         return 1
     return 0
 
 
 def cmd_send(args: argparse.Namespace) -> int:
-    from .control import send_file
+    from .control import TooOld, send_file
 
     path = os.path.abspath(os.path.expanduser(args.path))
     if not os.path.isfile(path):
@@ -279,10 +304,15 @@ def cmd_send(args: argparse.Namespace) -> int:
         return 2
     chat = args.chat if args.chat is not None else env("CHAT")
     try:
-        send_file(State(), path, chat=chat, caption=args.caption or "")
+        made = send_file(State(), path, chat=chat, caption=args.caption or "", **_reactions(args))
+    except TooOld as exc:
+        print(f"wrong-number send: {exc}", file=sys.stderr)
+        return 2
     except (ConnectionError, RuntimeError) as exc:
         print(f"wrong-number send: {exc}", file=sys.stderr)
         return 1
+    if args.json:
+        print(json.dumps({k: made.get(k) for k in ("room", "post", "reactions")}, ensure_ascii=False))
     return 0
 
 
@@ -418,6 +448,15 @@ def cmd_auto_join(args: argparse.Namespace) -> int:
     return autojoin.status()
 
 
+def _reaction_options(p: argparse.ArgumentParser, words: str) -> None:
+    p.add_argument("--react", action="append", metavar="EMOJI",
+                   help="put this reaction under it for you to tap; may be given several times. A tap runs the chat's "
+                   "on_reaction program (config.toml)")
+    p.add_argument("--fallback", metavar="TEXT", help=f"the {words} to use when the reactions can't be there")
+    p.add_argument("--json", action="store_true",
+                   help="print what was posted as JSON: room, post (its ID) and reactions (those that are there)")
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="wrong-number", description="Talk to Claude Code sessions on this computer through Matrix chats.")
     p.add_argument("--version", action="version", version=f"wrong-number {__version__}")
@@ -440,13 +479,20 @@ def build_parser() -> argparse.ArgumentParser:
     n.add_argument("--wake", action="store_true", help="also hand the message to Claude in that chat")
     n.add_argument("--voice", action="store_true",
                    help="also send it as a voice message, read like a spoken reply (needs the voice extra)")
+    _reaction_options(n, "text")
     n.set_defaults(func=cmd_notify)
 
     f = sub.add_parser("send", help="post a file (an image shows inline) into a chat")
     f.add_argument("path")
     f.add_argument("--chat", help="chat name; default is the chat this command runs in, else the lobby")
     f.add_argument("--caption", help="text to go with the file")
+    _reaction_options(f, "caption")
     f.set_defaults(func=cmd_send)
+
+    rc = sub.add_parser("react", help="change the reactions under a message posted with --react")
+    rc.add_argument("post", help="its ID, as --json gave it")
+    rc.add_argument("reactions", nargs="*", help="what is there from now on, such as ✅; none takes them all away")
+    rc.set_defaults(func=cmd_react)
 
     fr = sub.add_parser("fresh", help="start a new conversation in a chat, once its current reply is done")
     fr.add_argument("--chat", help="chat name; default is the chat this command runs in")

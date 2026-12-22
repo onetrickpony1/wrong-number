@@ -3,6 +3,11 @@
 ## Unreleased
 
 ### Features
+- **Programs can ask with a tap.** `wrong-number notify --react 👍 --react 👎 "Add it?"` puts those reactions under the
+  message, and your tap on one runs the program set as `on_reaction` in the chat's `[[resident]]` table. Taking your
+  reaction away runs it too, so a tap can be undone. `wrong-number react POST ✅` changes the reactions later, to show
+  how it ended. `--json` gives a program the ID of its message, and `--fallback` the words to use where the reactions
+  can't be. `send` takes the same options. Only your own taps count. Without `on_reaction` nothing changes.
 - **`!help` says what you can just say.** "Start a fresh chat", "restart the chat" and "send me that file" are next to the
   commands they stand for. A resident chat can have a `help` file, which `!help` shows first.
 - **`!steps off`** hides the messages with Claude's steps in one chat, until `!steps on`, or for a while: `!steps off

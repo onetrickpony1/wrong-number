@@ -20,6 +20,7 @@ from pathlib import Path
 
 from nio import (
     RoomPutStateResponse,
+    RoomRedactResponse,
     Api,
     AsyncClient,
     AsyncClientConfig,
@@ -195,8 +196,22 @@ class MatrixTransport:
         except Exception:
             log.debug("read receipt failed", exc_info=True)
 
-    async def react(self, room_id: str, event_id: str, key: str) -> None:
-        await self._room_send(room_id, "m.reaction", {"m.relates_to": {"rel_type": "m.annotation", "event_id": event_id, "key": key}})
+    async def react(self, room_id: str, event_id: str, key: str) -> str:
+        """Returns the reaction's own event ID, "" when it failed."""
+        return await self._room_send(room_id, "m.reaction", {"m.relates_to": {"rel_type": "m.annotation", "event_id": event_id, "key": key}})
+
+    async def unreact(self, room_id: str, reaction_id: str) -> bool:
+        """Take one of the bot's own reactions away."""
+        try:
+            resp = await self.client.room_redact(room_id, reaction_id)
+        except Exception:
+            log.exception("taking a reaction away in %s failed", room_id)
+            return False
+        if not isinstance(resp, RoomRedactResponse):
+            log.warning("taking a reaction away in %s failed: %s", room_id, resp)
+            return False
+        self._own_events.append(resp.event_id)
+        return True
 
     async def _room_send(self, room_id: str, kind: str, content: dict) -> str:
         # Our own transaction ID comes back with the event in the sync (to this device only), so the
@@ -227,7 +242,7 @@ class MatrixTransport:
         source = getattr(event, "source", None) or {}
         kind = source.get("type")
         if kind == "m.room.redaction":
-            return False  # the bridge never deletes anything, so only an event ID it got back could match
+            return False  # the bridge only takes its own reactions away, and knows those by the event ID it got back
         unsigned = source.get("unsigned") or {}
         tx_id = unsigned.get("transaction_id") if isinstance(unsigned, dict) else None
         tx_id = tx_id or getattr(event, "transaction_id", None)
@@ -708,9 +723,12 @@ class MatrixTransport:
             await self.bridge.on_impostor_post(room.room_id)
 
     async def _on_redaction(self, room: MatrixRoom, event: RedactionEvent) -> None:
-        """A message deleted. The bridge never deletes its own, so deleting the waiting question is tampering."""
+        """A message deleted, or a reaction taken away. The bridge never deletes its own messages, so deleting the
+        waiting question is tampering."""
         if self._ours(event, room.room_id):
             return
+        if event.sender == self.cfg.owner:
+            await self.bridge.on_unreact(room.room_id, event.sender, event.redacts or "")
         await self.bridge.on_tampered(room.room_id, event.redacts or "", "redaction")
 
     async def _on_bad_event(self, room: MatrixRoom, event) -> None:
@@ -722,6 +740,8 @@ class MatrixTransport:
             return
         if source.get("type") == "m.room.redaction":
             target = source.get("redacts") or content.get("redacts") or ""
+            if source.get("sender") == self.cfg.owner:
+                await self.bridge.on_unreact(room.room_id, self.cfg.owner, str(target))
             await self.bridge.on_tampered(room.room_id, str(target), "redaction")
         elif source.get("sender") == self.cfg.user_id and "state_key" not in source:
             relates = content.get("m.relates_to") or {}
@@ -799,7 +819,9 @@ class MatrixTransport:
 
     async def _on_reaction(self, room: MatrixRoom, event: ReactionEvent) -> None:
         if event.sender != self.cfg.user_id:
-            await self.bridge.on_reaction(room.room_id, event.sender, event.reacts_to, event.key)
+            await self.bridge.on_reaction(room.room_id, event.sender, event.reacts_to, event.key,
+                                          reaction=event.event_id,
+                                          sent=(getattr(event, "server_timestamp", 0) or 0) / 1000)
         elif not self._ours(event, room.room_id):
             await self.bridge.on_impostor_post(room.room_id, "reaction")  # someone else used the bot's token
 

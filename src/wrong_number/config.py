@@ -348,6 +348,10 @@ class State:
         # sessions whose mirror chat you closed while they ran -> when last seen running (time.time())
         self.dismissed: dict[str, float] = {}
         self.subrooms: dict[str, SubRoom] = {}  # subagent chats, by room ID
+        # posts of programs with reactions to tap, oldest first (posts.py): event ID -> room, at (time.time()), keys
+        # (those offered), ours (reaction -> its event) and taps (your reactions' events -> which)
+        self.posts: dict[str, dict[str, Any]] = {}
+        self.taps_waiting: list[dict[str, Any]] = []  # your taps not handed to the chat's program yet
         self.leave_due: dict[str, float] = {}  # closed rooms the bot leaves later -> when (time.time())
         # closed rooms in leave_due -> the room their m.room.tombstone points at ("": marked, target unknown).
         # A room in leave_due but not here isn't marked yet: it waits for you to join the lobby (lobby_joined).
@@ -384,6 +388,16 @@ class State:
                     self.dismissed[str(sid)] = float(seen)
                 except (TypeError, ValueError):
                     continue
+        posts = data.pop("posts", {})
+        for post, entry in posts.items() if isinstance(posts, dict) else []:
+            if (isinstance(entry, dict) and isinstance(entry.get("room"), str) and isinstance(entry.get("keys"), list)
+                    and isinstance(entry.get("at"), (int, float)) and isinstance(entry.get("ours"), dict)
+                    and isinstance(entry.get("taps"), dict)):
+                self.posts[post] = entry
+        waiting = data.pop("taps_waiting", [])
+        self.taps_waiting = [t for t in waiting if isinstance(t, dict) and isinstance(t.get("sent"), (int, float))
+                             and all(isinstance(t.get(k), str) for k in ("room", "post", "key", "change"))
+                             ] if isinstance(waiting, list) else []
         due = data.pop("leave_due", {})
         if isinstance(due, dict):
             for room, when in due.items():
@@ -491,6 +505,8 @@ class State:
             chats=self._entries("chats", self.chats),
             mirrors=self._entries("mirrors", self.mirrors),
             subagent_rooms=self._entries("subagent_rooms", self.subrooms),
+            posts=self.posts,
+            taps_waiting=self.taps_waiting,
             leave_due=self.leave_due,
             replaced_by=self.replaced_by,
             lobby_joined=self.lobby_joined,

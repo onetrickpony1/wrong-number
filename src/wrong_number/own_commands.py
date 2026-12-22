@@ -27,6 +27,19 @@ OUTPUT_MAX = 6000  # characters posted
 WORD = re.compile(r"[a-z][a-z0-9_-]{0,30}")
 
 
+def program_of(line: Any, what: str = "") -> list[str]:
+    """A program and its first arguments, from a line in config.toml. [] when there is none or it isn't usable."""
+    try:
+        argv = shlex.split(line) if isinstance(line, str) else []
+    except ValueError:
+        argv = []
+    if not argv:
+        if line and what:
+            log.warning("skipping %s: it must be the program it runs", what)
+        return []
+    return [os.path.expanduser(argv[0]), *argv[1:]]
+
+
 def commands_of(entry: Any) -> dict[str, list[str]]:
     """word -> program and first arguments, from one [[resident]] table. What isn't usable is logged and left out."""
     table = entry.get("commands") if isinstance(entry, dict) else None
@@ -34,19 +47,18 @@ def commands_of(entry: Any) -> dict[str, list[str]]:
         return {}
     found: dict[str, list[str]] = {}
     for word, line in table.items():
-        try:
-            argv = shlex.split(line) if isinstance(line, str) else []
-        except ValueError:
-            argv = []
+        argv = program_of(line)
         if not argv or not WORD.fullmatch(word.casefold()):
             log.warning("skipping the chat command %r: it must be a word and the program it runs", word)
             continue
-        found[word.casefold()] = [os.path.expanduser(argv[0]), *argv[1:]]
+        found[word.casefold()] = argv
     return found
 
 
-async def run(argv: list[str], cwd: str, env: dict[str, str], timeout: float = TIMEOUT) -> str:
-    """Runs the program and returns what to post: what it printed, or why it failed."""
+async def run(argv: list[str], cwd: str, env: dict[str, str], timeout: float = TIMEOUT,
+              silent: bool = False) -> str:
+    """Runs the program and returns what to post: what it printed, or why it failed. silent: "" when it went well and
+    printed nothing, not "Done."."""
     name = os.path.basename(argv[0])
     try:
         proc = await asyncio.create_subprocess_exec(
@@ -69,7 +81,7 @@ async def run(argv: list[str], cwd: str, env: dict[str, str], timeout: float = T
         text = f"⚠️ `{name}` failed (exit code {proc.returncode})" + (f": {why[0]}" if why else ".")
     if len(text) > OUTPUT_MAX:
         text = text[:OUTPUT_MAX].rstrip() + "\n… (cut here)"
-    return text or "Done."
+    return text or ("" if silent else "Done.")
 
 
 def _kill(proc: asyncio.subprocess.Process) -> None:

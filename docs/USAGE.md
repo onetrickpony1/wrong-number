@@ -155,6 +155,21 @@ Ask it to "start over" or for "a fresh chat" and it runs `wrong-number fresh`: t
 its reply. Ask it to "restart the chat" or "reload" and it runs `wrong-number restart`, which keeps the
 conversation. When it can't tell which you mean, it restarts.
 
+`--react EMOJI` puts a reaction under the message for you to tap, in a chat that has an `on_reaction` program (see
+[CONFIGURATION.md](CONFIGURATION.md)):
+
+```
+wrong-number notify --chat box --react ✅ --react 💤 --json --fallback "Water the plants. Done or later?" "Water the plants"
+{"room": "!abc:example.org", "post": "$xyz", "reactions": ["✅", "💤"]}
+wrong-number react '$xyz' ✅      # only ✅ is left under it; with no emoji, nothing is
+```
+
+`--json` prints the message's ID, and the reactions that are really there: all of them, or none. With none the
+message reads as `--fallback` says. That happens in the lobby, in a chat without `on_reaction` and when the chat server
+refuses a reaction. `send` takes the same three options, with the caption as its text. `react` works for 90 days, for
+the last 500 such messages, and ends with exit code 2 when it doesn't know the message. When the wrong-number that is
+running is from before this, `notify --react` posts nothing and ends with exit code 2.
+
 `--voice` also sends the message as a voice message, read the way spoken replies are, with the same `tts_voice`.
 It needs the voice extra and `voice_replies`; without them, or when the voice can't be made, only the text goes
 (the log says so once). The voice message is made after the text is posted, so `notify` doesn't wait for it. A

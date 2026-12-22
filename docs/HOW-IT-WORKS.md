@@ -601,7 +601,8 @@ your own account count.
 What it could try is to make the waiting question look harmless (an edit), or take it away, so that your yes
 answers the real request. That is caught: the bridge keeps the IDs of the messages and edits it sends itself (and,
 until the ID comes back, the transaction ID together with the room and event type, since the same token can
-reuse a transaction ID for another kind of event; a deletion never counts as the bridge's, as it deletes nothing),
+reuse a transaction ID for another kind of event; a deletion only counts as the bridge's by its own event ID, and
+the bridge deletes nothing but its own reactions),
 and when an edit or deletion it didn't make touches the waiting question, or a file posted
 with it, the request is answered no, the question is marked "■ Changed after it was asked, so I said no." and the
 chat gets the notice "Someone changed this question after it was asked, so I said no. Ask Claude again." A message
@@ -812,6 +813,20 @@ a closed chat's Claude; the lobby message says Claude hasn't seen it. The contro
 `200 {"ok": true, "room": ROOM}` with the room it was posted in (the lobby here), `404` for a chat it never knew,
 and `502` when the chat server didn't take the message.
 
+**Reactions to tap** (`posts.py`). `notify --react` and `send --react` go to a request of their own, `/post`, which a
+bridge from before them answers with `404`: a program then knows, instead of having posted a question without its
+reactions. The bridge notes the post in `state.json` (`posts`: its room, the reactions offered, the event IDs of its own
+reactions and of yours) before it adds the first one, so a quick tap counts. If the server refuses one, those already
+up are taken away and the text is edited to the fallback; after a file, whose caption isn't edited, the fallback
+follows as a quiet reply.
+
+A reaction first counts for a waiting question of Claude's, as always. Otherwise it counts when you sent it, on such a
+post, with one of the reactions offered. It goes into `taps_waiting` in `state.json` and stays there until the chat's
+`on_reaction` program has ended, so a restart in between doesn't lose it. A reaction you take away reaches the bridge as
+a deletion of that reaction's event, which is why your reactions' event IDs are kept. `/react` (`wrong-number react`)
+makes the bot's own reactions under a post exactly the ones given, by adding what is missing and deleting the others. It
+never changes which reactions count as a tap.
+
 ## Code map
 
 - `cli.py`: the commands
@@ -841,5 +856,6 @@ and `502` when the chat server didn't take the message.
 - `registry.py`: reading Claude Code's running-session files (`~/.claude/sessions`)
 - `places.py`: the lobby's folder lookup for `new NAME in FOLDER` (shortcuts, `folder_roots`, letter case), the
   `: MESSAGE` split and curly quotes, and the session list for `recent`
+- `posts.py`: reactions under programs' posts, and the program your tap runs
 - `notifying.py`: what buzzes (mute, quiet hours, long turns) and the lobby's `status`
 - `config.py`: settings and state files

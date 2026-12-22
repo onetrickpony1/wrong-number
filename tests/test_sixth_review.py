@@ -187,7 +187,10 @@ class _Recorder:
     async def on_sync_gap(self, room):
         self.calls.append(("gap", room))
 
-    async def on_reaction(self, room, sender, event_id, key):
+    async def on_unreact(self, room, sender, reaction):
+        pass
+
+    async def on_reaction(self, room, sender, event_id, key, **more):
         self.calls.append(("reaction", room, sender))
 
 

@@ -19,6 +19,8 @@ class FakeTransport:
         self.files: list[tuple[str, str, str]] = []
         self.edits: list[tuple[str, str, str]] = []
         self.reactions: list[tuple[str, str, str]] = []
+        self.unreacted: list[str] = []  # the reactions' event IDs
+        self.refused: set[str] = set()  # reactions the "server" doesn't take
         self.archived: list[str] = []
         self.renamed: list[tuple[str, str]] = []
         self.looks: list[tuple[str, str, str]] = []  # (room, Claude's name there, picture file)
@@ -67,7 +69,14 @@ class FakeTransport:
         return True
 
     async def react(self, room_id, event_id, key):
+        if key in self.refused:
+            return ""
         self.reactions.append((room_id, event_id, key))
+        return f"$react{len(self.reactions)}"
+
+    async def unreact(self, room_id, reaction_id):
+        self.unreacted.append(reaction_id)
+        return True
 
     async def send_file(self, room_id, path, caption="", voice_seconds=None, fileobj=None):
         self.files.append((room_id, path, caption))

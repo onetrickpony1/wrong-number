@@ -68,6 +68,7 @@ fresh_daily = "04:00"
 | `folder` | the folder it runs in. It must exist |
 | `fresh_daily` | optional. After this time each day (`"HH:MM"`, the computer's clock) the chat's next message starts a new conversation. A chat that is working or waiting for you is left until it isn't. The old session ID is posted in the chat, so `claude --resume` can still open it. `!fresh` starts one at any time, in any chat |
 | `picture` | optional. A PNG (256×256 is best) used as the chat's picture and as Claude's picture in that chat, instead of one from the usual set. Set or change the path, or edit the file, and the chat gets it within a minute. A missing file is logged once and the chat keeps its usual picture |
+| `on_reaction` | optional. The program to run when you tap a reaction under a message that a program posted with `--react` (below) |
 | `help` | optional. A text file (Markdown) with what this chat is for and what to say in it. `!help` shows it first, before the chat commands. It is read each time, so edits show at once |
 
 A resident chat can have commands of its own, each a word and the program it runs on this computer:
@@ -84,6 +85,20 @@ goes through a shell. Only messages from your phone run it: not edits, and not l
 built-in command can't be replaced. The program gets `WRONG_NUMBER_CHAT` (the room), `WRONG_NUMBER_ASKED_AT` (when
 you sent it, in seconds since 1970) and `WRONG_NUMBER_FILES` (the folder with the files you sent in the chat), and
 15 minutes.
+
+A program can post a message with reactions to tap (`wrong-number notify --react`, see [USAGE.md](USAGE.md)). Your tap
+then runs the chat's `on_reaction` program in the chat's folder:
+
+```toml
+on_reaction = "~/.local/bin/black-box tapped"
+```
+
+It gets three more arguments: `added`, or `removed` when you took your reaction away, the emoji, and the ID of the
+message. `WRONG_NUMBER_CHAT` and `WRONG_NUMBER_ASKED_AT` are set as for a command, and it has 5 minutes. What it prints
+is posted as a reply to that message, and so is a failure; when it prints nothing, nothing is posted. Claude isn't
+stopped for it. Taps are handed over in order, one at a time, and one that was cut off by a restart is handed over
+again, so the program must be able to take the same tap twice. Put the line in the `[[resident]]` table itself, above
+`[resident.commands]`.
 
 To stop keeping a chat open, take its table out and restart wrong-number. The chat stays open as an ordinary one.
 
