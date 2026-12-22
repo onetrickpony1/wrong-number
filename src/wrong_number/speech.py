@@ -29,6 +29,7 @@ MAX_READ = 20000  # characters of a reply looked at, and of one line, so odd tex
 MAX_LINE = 2000
 SENTENCE_PAUSE = 0.4  # seconds of silence after each sentence, list item and heading
 PARAGRAPH_PAUSE = 0.8  # and after each paragraph
+CLAUSE_PAUSE = 0.3  # and at a semicolon or a colon inside a sentence: the voices themselves run on over those
 PIPER_LENGTH_SCALE = 1.1  # Piper reads at about 165 words a minute by itself, too fast to follow
 KOKORO_SPEED = 1.1  # about 150 words a minute, sentence by sentence
 _KOKORO_VOICE = re.compile(r"[a-z][fm]_[a-z]+")
@@ -49,12 +50,15 @@ _SAYINGS = [  # pattern, words, and whether the case matters
     (r"\bOK\b", "okay", True),
     (r"\bPR\b", "pull request", True),
     (r"\bPRs\b", "pull requests", True),
+    (r"\bapprox\.(?=\W|$)", "about", False),
+    (r"\bincl\.(?=\W|$)", "including", False),
+    (r"\bexcl\.(?=\W|$)", "excluding", False),
 ]
 _SYMBOLS = {  # in order: the longer ones first
     "→": " to ", "⇒": " to ", "->": " to ", "=>": " to ", "←": " from ", "<-": " from ",
     "↔": " and ", "≈": " about ", "~": " about ", "≥": " at least ", ">=": " at least ",
     "≤": " at most ", "<=": " at most ", "≠": " is not ", "!=": " is not ", "==": " equals ", "×": " times ",
-    "&": " and ", "+": " plus ", "=": " equals ", "…": ".", "—": ", ", "–": ", ", "%": " percent",
+    "&": " and ", "+": " plus ", "=": " equals ", "…": ".", " · ": "; ", " • ": "; ", "—": ", ", "–": ", ", "%": " percent",
     "°C": " degrees Celsius", "°F": " degrees Fahrenheit", "°": " degrees", "©": " copyright ", "™": "", "®": "",
     "✓": " done, ", "✔": " done, ", "✅": " done, ", "✗": " failed, ", "✘": " failed, ", "❌": " failed, ",
 }
@@ -121,6 +125,58 @@ _PER = {"s": "second", "sec": "second", "ms": "millisecond", "min": "minute", "h
 _PER_UNIT = re.compile(r"/(" + "|".join(sorted(map(re.escape, _PER), key=len, reverse=True)) + r")\b")
 
 
+_DAYS = {"mon": "Monday", "tue": "Tuesday", "tues": "Tuesday", "wed": "Wednesday", "weds": "Wednesday",
+         "thu": "Thursday", "thur": "Thursday", "thurs": "Thursday", "fri": "Friday", "sat": "Saturday", "sun": "Sunday"}
+_DAY = r"(?:Mon|Tues?|Weds?|Thu(?:rs?)?|Fri|Sat|Sun)"
+# Sat and Sun are words too ("the Sun is up", "Sat down"): days only where no other word goes on from them
+_SHORT_DAY = re.compile(r"\b(?:(Mon|Tues?|Weds?|Thu(?:rs?)?|Fri)|(?<!\b[Tt]he )(Sat|Sun)(?=\W*$|[^\w\s]|\s+(?:\W|\d|[A-Z]|"
+                        r"(?:at|to|and|or|from|until|till|morning|afternoon|evening|night|only)\b)))\b\.?(?!\w)")
+_SHORT_MONTHS = {m[:3].lower(): m for m in _MONTHS} | {"sept": "September"}
+_MONTH = r"(?:Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec)"
+# Jan and Mar are names and words as well: months beside a number, a day or a word that goes with a time
+_SHORT_MONTH = re.compile(rf"(?<=\d )({_MONTH})\b\.?|\b({_MONTH})\b\.?(?=\s+\d)|"
+                          rf"(?i:\b(in|since|until|till|early|late|mid|next|last|this|every)([\s-]))({_MONTH})\b\.?")
+_DAY_OF_MONTH = re.compile(rf"\b([1-9]|[12]\d|3[01]) ({'|'.join(_MONTHS)})\b")
+_MONEY = {"€": ("euro", "euros"), "EUR": ("euro", "euros"), "£": ("pound", "pounds"), "GBP": ("pound", "pounds"),
+          "$": ("dollar", "dollars"), "USD": ("dollar", "dollars")}
+_AMOUNT = re.compile(r"(-)?(?:([€£$])\s?|\b(EUR|GBP|USD)\s?)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d\d))?(?![\d.,]*\d|\s?[-–]\s?\d|\s?[kKmMbB]n?\b)|"
+                     r"(?<![\d.,])(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d\d))?\s?(?:(€)|(EUR|GBP|USD)\b)")
+
+
+def _say_days(t: str) -> str:
+    """Fri 25 Dec is Friday 25th of December, and Mon-Fri is Monday to Friday."""
+    t = re.sub(rf"\b({_DAY})\s?[-–]\s?({_DAY})\b", lambda m: f"{_DAYS[m[1].lower()]} to {_DAYS[m[2].lower()]}", t)
+    t = _SHORT_DAY.sub(lambda m: _DAYS[(m[1] or m[2]).lower()] + _stop(m), t)
+    t = re.sub(rf"\b({_MONTH})\s?[-–]\s?({_MONTH})\b",
+               lambda m: f"{_SHORT_MONTHS[m[1].lower()]} to {_SHORT_MONTHS[m[2].lower()]}", t)
+    t = _SHORT_MONTH.sub(lambda m: (m[3] + m[4] if m[3] else "") + _SHORT_MONTHS[(m[1] or m[2] or m[5]).lower()]
+                         + _stop(m), t)
+    return _DAY_OF_MONTH.sub(lambda m: f"{_nth(int(m[1]))} of {m[2]}", t)
+
+
+def _stop(m: re.Match) -> str:
+    """The full stop after a short name: kept when it ends the sentence, not when it only marks the name as short."""
+    return "." if m.group(0).endswith(".") and re.match(r"\s*$|\s+[A-Z]", m.string[m.end():]) else ""
+
+
+def _nth(n: int) -> str:
+    return f"{n}{'th' if 10 < n < 14 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
+
+
+def _say_money(m: re.Match) -> str:
+    """EUR 43.20 as "43 euros 20", the way it is said at a till."""
+    whole, cents = (m[4], m[5]) if m[4] else (m[6], m[7])
+    one, many = _MONEY[m[2] or m[3] or m[8] or m[9]]
+    whole = whole.replace(",", "")
+    minus = "minus " if m[1] else ""
+    if cents in (None, "00"):
+        return f"{minus}{whole} {one if whole == '1' else many}"
+    if int(whole) == 0:
+        return f"{minus}{int(cents)} {'pence' if one == 'pound' else 'cent' if cents == '01' else 'cents'}"
+    small = "pence" if one == "pound" else "cent" if cents == "01" else "cents"
+    return f"{minus}{whole} {one if whole == '1' else many} " + (cents if cents[0] != "0" else f"and {int(cents)} {small}")
+
+
 def _say_date(m: re.Match) -> str:
     """28/11/2026 as 28 November 2026; month first only when the day can't be first."""
     a, b, year = int(m.group(1)), int(m.group(2)), m.group(3)
@@ -182,6 +238,9 @@ def _say_line(t: str) -> str:
     t = re.sub(r"(?<![\w/])_(?=\S)(.+?)(?<=\S)_(?!\w)", r"\1", t)
     # A bare path reads like inline code: tests/test_load.py, ~/.config, /etc/hosts
     t = _PATH.sub(lambda m: _say_code(m.group(0)), t)
+    t = _say_days(t)
+    t = _AMOUNT.sub(_say_money, t)
+    t = re.sub(r"(?<=\d:\d\d)\s?-\s?(?=\d?\d:\d\d)", " to ", t)  # 09:00-17:30
     t = re.sub(r"(?<=\d)–(?=\d)", " to ", t)  # 10–20; a spaced dash is a pause, below
     t = re.sub(r"\babout\s*~\s*", "about ", t, flags=re.IGNORECASE)
     t = re.sub(r"(?<!\S)>(?=\s*\d)|(?<=\s)>(?=\s)", " more than ", t)
@@ -337,6 +396,13 @@ def sentences(paragraph: str) -> list[str]:
     return [x for x in re.split(r"(?:(?<=[.!?])|(?<=[.!?][\"')]))\s+(?=\S)", paragraph) if x.strip()]
 
 
+def clauses(sentence: str) -> list[str]:
+    """Split a sentence at its semicolons and colons. Each part but the last ends in a comma, so the voice doesn't drop
+    as if the sentence were over."""
+    parts = [x.strip() for x in re.split(r"[;:]+[\"')]*\s+", sentence) if re.search(r"\w", x)]
+    return [p.rstrip(",") + "," for p in parts[:-1]] + parts[-1:]
+
+
 class Speaker:
     def __init__(self, voice: str = DEFAULT_VOICE, idle_minutes: int = 10):
         self.voice_name = voice or DEFAULT_VOICE
@@ -414,7 +480,17 @@ class Speaker:
         return PiperVoice.load(model)
 
     def _sentence_audio(self, sentence: str):
-        """The sentence as float samples, and their rate."""
+        """The sentence as float samples, with a pause at each semicolon and colon, and their rate."""
+        import numpy as np
+
+        parts, rate = [], 24000
+        for clause in clauses(sentence):
+            audio, rate = self._clause_audio(clause)
+            if len(audio):
+                parts += [np.zeros(int(CLAUSE_PAUSE * rate), dtype=np.float32)] * bool(parts) + [audio]
+        return np.concatenate(parts) if parts else np.zeros(0, dtype=np.float32), rate
+
+    def _clause_audio(self, sentence: str):
         import numpy as np
 
         if self.engine == "kokoro":
