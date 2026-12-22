@@ -49,7 +49,7 @@ def test_no_doc_promises_a_closed_chat_goes_a_moment_later():
 
 
 def test_chat_help_fits_a_phone_and_names_every_command():
-    assert len(core.CHAT_HELP) < 1600
+    assert len(core.CHAT_HELP) < 1800
     for word in sorted(core.CHAT_COMMANDS - {"help"}):
         assert f"`!{word}" in core.CHAT_HELP, word
     assert "/btw" in core.CHAT_HELP and "/exit" in core.CHAT_HELP

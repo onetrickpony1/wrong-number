@@ -28,7 +28,8 @@ You can also invite the bot to a new unencrypted room from your app: it becomes 
 
 ## In a chat
 
-Send `!help` in a chat for a short list.
+Send `!help` in a chat for a short list, with what you can just say instead. A [resident chat](CONFIGURATION.md) can add
+its own text to it.
 
 | Command | What it does |
 |---|---|

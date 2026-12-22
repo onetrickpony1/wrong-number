@@ -3,6 +3,8 @@
 ## Unreleased
 
 ### Features
+- **`!help` says what you can just say.** "Start a fresh chat", "restart the chat" and "send me that file" are next to the
+  commands they stand for. A resident chat can have a `help` file, which `!help` shows first.
 - **`!steps off`** hides the messages with Claude's steps in one chat, until `!steps on`, or for a while: `!steps off
   2h`. Replies, questions and permission prompts still come. Other chats go on as `show_tools` says. It works in mirror
   chats too.

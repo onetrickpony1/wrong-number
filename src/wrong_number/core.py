@@ -53,7 +53,9 @@ You can also invite me to a new unencrypted room from your app: it becomes a new
 CHAT_HELP = """**Chat commands.** Anything else goes to Claude.
 **Control**
 - `!stop` interrupts Claude and says no to a waiting question.
-- `!retry` sends your last message again, `!restart` restarts Claude, `!fresh` starts a new conversation.
+- `!retry` sends your last message again.
+- `!fresh` starts a new conversation. Or say "start a fresh chat".
+- `!restart` restarts Claude, conversation intact. Or say "restart the chat".
 - `/btw QUESTION` asks a side question, also while Claude works.
 - `!agents` lists subagents and background tasks. `!agent N` shows one, `!agent N stop` stops it, `!agents close` closes finished ones.
 - `!fork NAME` opens a chat on a copy of this one, `!new NAME` a fresh one.
@@ -64,7 +66,7 @@ CHAT_HELP = """**Chat commands.** Anything else goes to Claude.
 - `!usage` shows your limits, `!context` what fills Claude's context.
 - `!trust 10m` lets prompts through by themselves (up to 2 hours). Risky ones are still asked. Other commands are let through and can change anything you can. `!trust off` ends it.
 **Files**
-- `!diff` shows what changed in this folder. `!get PATH` sends you a file.
+- `!diff` shows what changed in this folder. `!get PATH` sends you a file. Or say "send me that file".
 - `!screen` or `!screen window` sends a screenshot.
 **Notifications**
 - `!mute`, `!mute all`, `!unmute`: replies, or everything, stop buzzing.
@@ -73,6 +75,8 @@ CHAT_HELP = """**Chat commands.** Anything else goes to Claude.
 - `!voice on|off`: speak every reply here.
 A typo like `!stpo` gets "did you mean"; `!!word` sends `!word` to Claude. An edited command runs again; other edits don't reach Claude.
 More: https://github.com/onetrickpony1/wrong-number/blob/main/docs/USAGE.md"""
+
+HELP_CHARS = 6000  # of a resident chat's own help file
 
 FRESH_NOTE = "Fresh session. The last one is saved: `claude --resume {old}` opens it in a terminal."
 FRESH_DAILY_NOTE = "New day, fresh session. Yesterday's is saved: `claude --resume {old}` opens it in a terminal."
@@ -1708,6 +1712,20 @@ class Bridge(NotifyControls):
         log.warning("%s", text)
         await self.t.send(self.state.lobby, text, notice=True)
 
+    def _resident_help(self, chat: Chat) -> str:
+        """What the [[resident]] entry's `help` file says, for `!help` in that chat; "" without one."""
+        for entry in self.cfg.resident if chat.resident and isinstance(self.cfg.resident, list) else []:
+            if isinstance(entry, dict) and str(entry.get("name", "")).strip().casefold() == chat.name.casefold():
+                path = entry.get("help", "")
+                if not isinstance(path, str) or not path.strip():
+                    return ""
+                try:
+                    with open(os.path.expanduser(path.strip()), encoding="utf-8", errors="replace") as fh:
+                        return fh.read(HELP_CHARS).strip()
+                except OSError as exc:
+                    log.warning("resident %s: its help file can't be read: %s", chat.name, exc)
+        return ""
+
     def own_commands(self, chat: Chat) -> dict[str, list[str]]:
         """The commands a resident chat has of its own: word -> the program it runs. Built-in ones win."""
         for entry in self.cfg.resident if chat.resident and isinstance(self.cfg.resident, list) else []:
@@ -2308,6 +2326,8 @@ class Bridge(NotifyControls):
         else:
             trusted = self.trust.status(room)
             own = ", ".join(f"`!{w}`" for w in self.own_commands(live.chat))
+            if about := self._resident_help(live.chat):
+                await self.t.send(room, about, notice=True)
             await self.t.send(room, CHAT_HELP + (f"\n**This chat's own**: {own}" if own else "") + "\n\n"
                               + "\n".join(x for x in (self.notify_line(live.chat), self.steps_line(live.chat), trusted) if x), notice=True)
 

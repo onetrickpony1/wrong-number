@@ -8,6 +8,7 @@ from wrong_number.config import Config, load_config, save_config
 from wrong_number.core import _due_today
 
 LOBBY = "!lobby:test"
+OWNER = "@me:test"
 DAY = 86400
 
 
@@ -272,5 +273,27 @@ def test_a_chat_taken_out_of_resident_gets_its_usual_picture_back(make_bridge, t
         await b.keep_residents()
         assert not chat.resident and chat.picture_file == "" and chat.picture_stamp == 0.0
         assert t.looks[-1][0] == chat.room_id and t.looks[-1][2] == f"{chat.picture:02}.png"
+
+    asyncio.run(go())
+
+
+def test_help_in_a_resident_chat_starts_with_its_own_file(make_bridge, tmp_path):
+    from wrong_number.core import CHAT_HELP
+
+    async def go():
+        b, t, s = make_bridge()
+        about = tmp_path / "help.md"
+        about.write_text("**Just say it.** \"Add milk\"\n", encoding="utf-8")
+        b.cfg.resident = [{"name": "box", "folder": str(tmp_path), "help": str(about)}]
+        await b.keep_residents()
+        room, other = s.find("box").room_id, await b._new_chat("other", None)
+        await b.on_message(room, OWNER, "!help")
+        first, second = t.texts(room)[-2:]
+        assert first == "**Just say it.** \"Add milk\"" and second.startswith(CHAT_HELP[:40])
+        await b.on_message(other, OWNER, "!help")
+        assert not any("Add milk" in x for x in t.texts(other))
+        about.unlink()  # a missing file: the usual help still comes
+        await b.on_message(room, OWNER, "!help")
+        assert t.texts(room)[-1].startswith(CHAT_HELP[:40])
 
     asyncio.run(go())
