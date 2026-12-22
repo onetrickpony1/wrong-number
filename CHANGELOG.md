@@ -3,6 +3,8 @@
 ## Unreleased
 
 ### Features
+- **Spoken replies are easier to follow.** The voice pauses at semicolons, colons and "·", says short days and months in full
+  ("Fri 25 Dec" is "Friday 25th of December") and says amounts the way people do ("EUR 43.20" is "43 euros 20").
 - **`!help` says what you can just say.** "Start a fresh chat", "restart the chat" and "send me that file" are next to the
   commands they stand for. A resident chat can have a `help` file, which `!help` shows first.
 - **`!steps off`** hides the messages with Claude's steps in one chat, until `!steps on`, or for a while: `!steps off

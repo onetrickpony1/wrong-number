@@ -1,6 +1,6 @@
 import pytest
 
-from wrong_number.speech import Speaker, sentences, speakable
+from wrong_number.speech import CLAUSE_PAUSE, Speaker, clauses, sentences, speakable
 
 
 def test_list_items_and_headings_become_sentences():
@@ -253,3 +253,42 @@ def test_render_pauses_and_writes_an_ogg_voice_message(tmp_path, monkeypatch):
 def test_etc_before_vs_and_done_with_a_tick():
     assert speakable("Cats, etc. vs. dogs") == "Cats, and so on versus dogs."
     assert speakable("All done ✅!") == "All done!"
+
+
+@pytest.mark.parametrize("written, said", [
+    ("Lunch on Fri", "Lunch on Friday."),
+    ("Due Thu 31 Dec", "Due Thursday 31st of December."),
+    ("Open Mon-Fri 09:00-17:30", "Open Monday to Friday 9 o'clock to 17 30."),
+    ("Ask on Wed. at noon", "Ask on Wednesday at noon."),
+    ("See you Sun. Bring cake", "See you Sunday. Bring cake."),
+    ("Sat 2 Jan, or Sun morning", "Saturday 2nd of January, or Sunday morning."),
+    ("In Jan or since Sept 2026", "In January or since September 2026."),
+    ("Jan sat in the Sun. Sat down again", "Jan sat in the Sun. Sat down again."),
+    ("Monday the Fringe march", "Monday the Fringe march."),
+])
+def test_short_days_and_months_are_said_in_full(written, said):
+    assert speakable(written) == said
+
+
+@pytest.mark.parametrize("written, said", [
+    ("Paid EUR 43.20 today", "Paid 43 euros 20 today."),
+    ("€1 or 1,234.05 EUR", "1 euro or 1234 euros and 5 cents."),
+    ("It cost $12.00.", "It cost 12 dollars."),
+    ("Only £0.50 off", "Only 50 pence off."),
+])
+def test_amounts_are_said_the_way_people_do(written, said):
+    assert speakable(written) == said
+
+
+def test_there_is_a_pause_at_a_semicolon_and_a_colon():
+    assert clauses("The plumber is Friday; the dentist: Monday.") == ["The plumber is Friday,", "the dentist,", "Monday."]
+    assert clauses("At 3:1; done.") == ["At 3:1,", "done."] and clauses("One thing.") == ["One thing."]
+    assert speakable("Dentist 09:30 · Call the bank") == "Dentist 9 30; Call the bank."
+    np = pytest.importorskip("numpy")
+
+    class Voice(Speaker):
+        def _clause_audio(self, clause):
+            return np.ones(100, dtype=np.float32), 1000
+
+    audio, rate = Voice()._sentence_audio("One; two; three.")
+    assert len(audio) == 300 + 2 * int(CLAUSE_PAUSE * rate)
