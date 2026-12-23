@@ -8,7 +8,9 @@
 #   2. installs the latest wrong-number release in its own isolated environment, with voice
 #      messages if your computer can run them, and its own Python if needed
 #   3. puts the wrong-number command on your PATH
-# Run it again to update. Uninstall: uv tool uninstall wrong-number
+# Run it again to update, then restart wrong-number if it is running.
+# Uninstall: follow "Uninstall" in https://github.com/onetrickpony1/wrong-number/blob/main/docs/SETUP.md
+# (uv tool uninstall wrong-number removes only the program: not its service, sign-ins, auto-join helper or settings)
 #
 # Everything is inside main(), which runs on the last line: if the download is cut off
 # part way, nothing runs at all.
@@ -71,6 +73,8 @@ main() {
         *) printf 'Open a NEW terminal so the command is found (it is in %s).\n' "$BIN" ;;
     esac
     command -v claude >/dev/null 2>&1 || printf '\nClaude Code (claude) was not found. Install it and sign in before using wrong-number.\n'
+    printf '\nIf wrong-number is already running, restart it to use this version. With the Linux service from the guide:\n'
+    printf '  systemctl --user restart wrong-number\n'
     # The guide of the installed version: the one on main can describe what isn't in a release yet
     DOCS="v$VERSION"
     [ -z "${WRONG_NUMBER_SOURCE:-}" ] || DOCS="main"

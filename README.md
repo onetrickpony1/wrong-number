@@ -74,8 +74,12 @@ curl -LsSf https://raw.githubusercontent.com/onetrickpony1/wrong-number/main/ins
 ```
 
 Or download `install.cmd` (Windows) or `install.command` (macOS) from the
-[latest release](https://github.com/onetrickpony1/wrong-number/releases/latest) and double-click it. Run the same
-line, or the same file, again to update.
+[latest release](https://github.com/onetrickpony1/wrong-number/releases/latest) and double-click it.
+
+Run the same line, or the same file, again to update. A wrong-number that is running goes on with the old version until
+you restart it: `systemctl --user restart wrong-number` for the background service on Linux. SETUP.md has more on
+[updating](docs/SETUP.md#update) and on [uninstalling](docs/SETUP.md#uninstall), which takes more than removing the
+program.
 
 The installer includes voice messages. About 500 MB of speech model is downloaded on the first voice message.
 

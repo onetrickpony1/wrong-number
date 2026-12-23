@@ -7,7 +7,9 @@
 #   2. installs the latest wrong-number release in its own isolated environment, with voice
 #      messages if your computer can run them, and its own Python if needed
 #   3. puts the wrong-number command on your PATH
-# Run it again to update. Uninstall: uv tool uninstall wrong-number
+# Run it again to update: stop wrong-number first if it is running, and start it again after.
+# Uninstall: follow "Uninstall" in https://github.com/onetrickpony1/wrong-number/blob/main/docs/SETUP.md
+# (uv tool uninstall wrong-number removes only the program: not its task, sign-in or settings)
 
 # "Continue": Windows PowerShell turns harmless messages from programs into errors under "Stop";
 # every step checks $LASTEXITCODE instead
@@ -58,7 +60,7 @@ if ($env:WRONG_NUMBER_SOURCE) {
     }
     if ($LASTEXITCODE -ne 0) {
         # Installing without voice messages takes them away, so never do that to an install that has them
-        if ($HadVoice) { Fail "the update was stopped to keep the voice messages you have, because installing it with them failed (see above). Check your connection and free disk space, then run this again. To go on without voice messages, run '$UV tool uninstall wrong-number' first (your settings stay)." }
+        if ($HadVoice) { Fail "the update was stopped to keep the voice messages you have, because installing it with them failed (see above). Stop wrong-number if it is running, check your connection and free disk space, then run this again. To go on without voice messages, run '$UV tool uninstall wrong-number' first (your settings stay)." }
         # They need packages that aren't built for every computer (Windows on ARM)
         Say "Installing with voice messages failed (see above): a download failed, or they aren't made for this computer. Installing without them; run this again to retry."
         & $UV tool install --force --python $Python "wrong-number @ $Wheel"
@@ -78,6 +80,7 @@ if (-not (($env:Path -split ";") -contains $Bin)) {
 if (-not (Get-Command claude -ErrorAction SilentlyContinue)) {
     Write-Host "`nClaude Code (claude) was not found. Install it and sign in before using wrong-number."
 }
+Write-Host "`nIf wrong-number is already running, stop it and start it again to use this version."
 Write-Host ""
 Write-Host "Next:   wrong-number setup"
 # The guide of the installed version: the one on main can describe what isn't in a release yet

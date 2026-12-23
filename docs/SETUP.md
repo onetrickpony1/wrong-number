@@ -233,6 +233,48 @@ above runs as your own user, so a session could read its database or change its 
 that way, helper or not (see section 1). For full separation, run the server as its own system user too. The
 helper shows up in Element's sessions list as "wrong-number auto-join".
 
+## Update
+
+Run the install line from the README again. That replaces the files, but a wrong-number that is running goes on with the
+old version, so restart it, best when no chat is working. Chats carry on with your next message.
+
+- Linux service: `systemctl --user restart wrong-number`.
+- Windows: files in use can't be replaced, so end the task in Task Scheduler first, run the install line, then run the
+  task again.
+- In a terminal: stop it with Ctrl+C and start `wrong-number run` again.
+
+If you use the auto-join helper, `wrong-number auto-join status` then says whether its copy needs updating too.
+
+If voice messages can't be downloaded, the installer stops rather than take away the ones you have: run it again later.
+
+## Uninstall
+
+`uv tool uninstall wrong-number` removes only the program. The background service, the auto-join helper with a sign-in
+for your own account, the bot's sign-in and your settings all stay. To remove everything, go in this order, with the
+Matrix server still running:
+
+1. **The auto-join helper** (Linux, if you set it up). Run `wrong-number auto-join remove`, then the step it prints.
+   This needs the program, so do it before you remove that. The last line says whether the helper's sign-in was signed
+   out.
+2. **The background service.** On Linux:
+
+   ```
+   systemctl --user disable --now wrong-number
+   rm ~/.config/systemd/user/wrong-number.service
+   systemctl --user daemon-reload
+   ```
+
+   On Windows, end the task in Task Scheduler and delete it. If wrong-number runs in a terminal, stop it with Ctrl+C.
+3. **The bot's sign-in.** Its token is in `config.toml` and works until the server ends it. Sign in as the bot in a
+   private browser window (app.element.io), sign out the session called "wrong-number" in the sessions list in the
+   settings, then sign out there too.
+4. **The program:** `uv tool uninstall wrong-number`.
+5. **The settings folder:** delete `~/.config/wrong-number`, or `%APPDATA%\wrong-number` on Windows. It holds the
+   settings, the list of chats and the files you sent. If you set `files_dir`, those files are in that folder instead.
+
+What is left is not only wrong-number's: uv, the speech models in `~/.cache/huggingface`, and the conversations, which
+Claude Code keeps in `~/.claude`. The rooms stay in your chat app until you leave them.
+
 ## Sessions you start on the computer
 
 Every Claude Code session running on the computer (in a terminal, with Remote Control, or in the background) gets
