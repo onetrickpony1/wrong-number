@@ -47,9 +47,17 @@ main() {
     say "Installing wrong-number and its packages (Python $PYTHON is downloaded if needed)"
     if [ -n "${WRONG_NUMBER_SOURCE:-}" ]; then
         "$UV" tool install --force --python "$PYTHON" "$WRONG_NUMBER_SOURCE" || fail "installing wrong-number failed (see above)"
-    elif ! "$UV" tool install --force --python "$PYTHON" "wrong-number[voice] @ $WHEEL"; then
-        say "Voice messages can't be installed on this computer; installing without them"
-        "$UV" tool install --force --python "$PYTHON" "wrong-number @ $WHEEL" || fail "installing wrong-number failed (see above)"
+    else
+        had_voice && HAD_VOICE=1 || HAD_VOICE=""
+        if ! install_with_voice; then
+            say "That failed; trying once more"
+            if ! install_with_voice; then
+                # Installing without voice messages takes them away, so never do that to an install that has them
+                [ -z "$HAD_VOICE" ] || fail "the update was stopped to keep the voice messages you have, because installing it with them failed (see above). Check your connection and free disk space, then run this again. To go on without voice messages, run '$UV tool uninstall wrong-number' first (your settings stay)."
+                say "Installing with voice messages failed (see above): a download failed, or they aren't made for this computer. Installing without them; run this again to retry."
+                "$UV" tool install --force --python "$PYTHON" "wrong-number @ $WHEEL" || fail "installing wrong-number failed (see above)"
+            fi
+        fi
     fi
 
     "$UV" tool update-shell >/dev/null 2>&1 || true
@@ -68,6 +76,17 @@ main() {
 
 say() { printf '\n==> %s\n' "$*"; }
 fail() { printf '\nwrong-number installer: %s\n' "$*" >&2; exit 1; }
+
+install_with_voice() { "$UV" tool install --force --python "$PYTHON" "wrong-number[voice] @ $WHEEL"; }
+
+# Whether the wrong-number that is installed now has the packages for voice messages
+had_voice() {
+    TOOLS="$("$UV" tool dir 2>/dev/null)" || return 1
+    for d in "$TOOLS"/wrong-number/lib/python*/site-packages/faster_whisper; do
+        [ ! -d "$d" ] || return 0
+    done
+    return 1
+}
 
 find_uv() {
     UV=""

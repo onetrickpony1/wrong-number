@@ -48,10 +48,19 @@ if ($env:WRONG_NUMBER_SOURCE) {
     & $UV tool install --force --python $Python $env:WRONG_NUMBER_SOURCE
     if ($LASTEXITCODE -ne 0) { Fail "installing wrong-number failed (see above)" }
 } else {
+    # Whether the wrong-number that is installed now has the packages for voice messages
+    $Tools = "$(& $UV tool dir)".Trim()
+    $HadVoice = $Tools -and (Test-Path (Join-Path $Tools "wrong-number\Lib\site-packages\faster_whisper"))
     & $UV tool install --force --python $Python "wrong-number[voice] @ $Wheel"
     if ($LASTEXITCODE -ne 0) {
-        # Voice messages need packages that aren't built for every computer (Windows on ARM)
-        Say "Voice messages can't be installed on this computer; installing without them"
+        Say "That failed; trying once more"
+        & $UV tool install --force --python $Python "wrong-number[voice] @ $Wheel"
+    }
+    if ($LASTEXITCODE -ne 0) {
+        # Installing without voice messages takes them away, so never do that to an install that has them
+        if ($HadVoice) { Fail "the update was stopped to keep the voice messages you have, because installing it with them failed (see above). Check your connection and free disk space, then run this again. To go on without voice messages, run '$UV tool uninstall wrong-number' first (your settings stay)." }
+        # They need packages that aren't built for every computer (Windows on ARM)
+        Say "Installing with voice messages failed (see above): a download failed, or they aren't made for this computer. Installing without them; run this again to retry."
         & $UV tool install --force --python $Python "wrong-number @ $Wheel"
         if ($LASTEXITCODE -ne 0) { Fail "installing wrong-number failed (see above)" }
     }
