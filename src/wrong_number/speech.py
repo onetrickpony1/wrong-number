@@ -111,7 +111,7 @@ def _say_code(code: str) -> str:
     code = re.sub(r"%(\w+)%", r"\1", code)  # %LOCALAPPDATA%
     code = re.sub(r"\(\)$", "", code)  # parse_sections() is read as a name
     code = re.sub(r"(^|\s)-{1,2}(?=\w)", r"\1", code)  # --user: the flag's name
-    code = re.sub(r"[\"'\[\](){}]+", " ", code)  # pip install -e ".[test]"
+    code = re.sub(r"[\"'`\[\](){}]+", " ", code)  # pip install -e ".[test]"
     code = re.sub(r"(^|\s)\.(?=\s|$)", r"\1", code)
     if re.search(r"[/\\]", code):
         code = " ".join(_say_path(w) if re.search(r"[/\\]", w) else w for w in code.split())
@@ -233,7 +233,8 @@ def _say_line(t: str) -> str:
     """One line of plain text, cleaned of what reads badly aloud."""
     t = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", t)
     t = re.sub(r"(?:https?|s3|ftp)://[^\s`]+", "a link", t)
-    t = re.sub(r"`([^`]*)`", lambda m: _say_code(m.group(1)), t)
+    t = re.sub(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)", lambda m: _say_code(m.group(2)), t)  # `x`, ``x`` or ```x```
+    t = re.sub(r"``+", "", t)
     t = re.sub(r"(\*\*|__|\*|~~)(?=\S)(.+?)(?<=\S)\1", r"\2", t)
     t = re.sub(r"(?<![\w/])_(?=\S)(.+?)(?<=\S)_(?!\w)", r"\1", t)
     # A bare path reads like inline code: tests/test_load.py, ~/.config, /etc/hosts
@@ -281,9 +282,10 @@ _LIST_ITEM = re.compile(r"\s*(?:[-*+]|\d+[.)])\s")
 
 
 def _fence_start(line: str) -> str:
-    """The run of backticks or tildes that opens a code fence on this line, or "" (any length of 3 or more)."""
-    m = re.match(r"(`{3,}|~{3,})", line.strip())
-    return m.group(1) if m else ""
+    """The run of backticks or tildes that opens a code fence on this line, or "" (any length of 3 or more). With
+    another backtick further on, a run of backticks is inline code, as in Markdown."""
+    m = re.match(r"(`{3,})[^`]*$|(~{3,})", line.strip())
+    return (m[1] or m[2]) if m else ""
 
 
 def _fence_ends(line: str, fence: str) -> bool:

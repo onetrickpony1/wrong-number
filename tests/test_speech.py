@@ -19,6 +19,20 @@ def test_code_blocks_and_links_are_left_to_the_chat():
     assert "There's some code in the chat." in out and "See a link for more." in out
 
 
+def test_code_in_several_backticks_on_one_line_is_read_like_other_inline_code():
+    assert speakable("```pip install foo``` installs it.\n\nThen restart.") == "pip install foo installs it.\n\nThen restart."
+    assert speakable("Run ``make`` or ``` `date` ```, not `make all`.") == "Run make or date, not make all."
+    assert speakable("```a``` and ```b```\n\nDone") == "a and b.\n\nDone."
+    assert speakable("An odd `` pair") == "An odd pair."
+
+
+def test_code_blocks_still_end_where_they_should():
+    said = "There's some code in the chat.\n\nThen restart."
+    assert speakable("```sh title=x\nmake `date`\n```\n\nThen restart.") == said
+    assert speakable("````\n```a```\n```\n````\nThen restart.") == said
+    assert speakable("~~~ `x`\nmake\n~~~\nThen restart.") == said
+
+
 def test_symbols_and_abbreviations_are_said_in_words():
     out = speakable("Sigrieti → episode 65, e.g. the new one, about 10% done & OK")
     assert out == "Sigrieti to episode 65, for example the new one, about 10 percent done and okay."
