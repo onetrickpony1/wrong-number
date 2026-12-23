@@ -175,7 +175,8 @@ same thing again (`help`, `list`, `status`, `usage`, `find`, `quiet`) and typos;
 exactly as the lobby reads a message (`new: MESSAGE`, curly quotes), so no spelling slips past. The same rules apply
 as for a fresh message, and only your account counts. In mirror and subagent chats, and for any other edit, the
 bot posts the quiet note "Edits don't reach Claude. Send the fixed text as a new message.", at most once per
-chat every 10 minutes. An edit never answers a waiting question.
+chat every 10 minutes. An edited caption of a photo or file gets that note too: the file isn't downloaded or sent to
+Claude again. An edit never answers a waiting question.
 
 ## Model, mode and usage
 

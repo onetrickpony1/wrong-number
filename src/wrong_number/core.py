@@ -1225,7 +1225,18 @@ class Bridge(NotifyControls, Posts):
             if word and (word in CHAT_COMMANDS or near_commands(word, chat_words() | own.keys())):
                 await self.on_message(room_id, sender, text)
                 return
-        elif not (self.subchats.by_room(room_id) or (self.mirrors is not None and self.mirrors.by_room(room_id))):
+        await self._edit_note(room_id)
+
+    async def on_caption_edit(self, room_id: str, sender: str) -> None:
+        """You edited the caption of a photo or file you sent. Captions are never commands, so this is only noted."""
+        if sender == self.cfg.owner:
+            await self._edit_note(room_id)
+
+    async def _edit_note(self, room_id: str) -> None:
+        """Says that edits aren't read, at most once per room every UNREADABLE_EVERY seconds."""
+        chat = self.state.chats.get(room_id)
+        if (chat is None or chat.closed) and not (
+                self.subchats.by_room(room_id) or (self.mirrors is not None and self.mirrors.by_room(room_id))):
             return  # not a room of ours, or a closed chat
         now = time.monotonic()
         if now - self._unreadable_said.get((room_id, "edit"), -1e9) < UNREADABLE_EVERY:

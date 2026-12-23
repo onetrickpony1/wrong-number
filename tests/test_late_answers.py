@@ -233,7 +233,10 @@ def test_an_edited_voice_message_does_not_answer(make_bridge, cfg):
             await c.ask()
             edit = voice("$edit", T0 + 5000, **{"m.relates_to": {"rel_type": "m.replace", "event_id": "$old"}})
             await c.sync(c.echo(), edit)
-            await went_to_claude(c, "Yes.")
+            assert c.live.waiting and not c.given  # an edit reaches neither the question nor Claude
+            assert "Edits don't reach Claude" in c.t.texts(ROOM)[-1]
+            await c.denied()
+            await c.t.wait_for(lambda: any(x.startswith("deny:") for x in c.t.texts(ROOM)))
     run(go())
 
 

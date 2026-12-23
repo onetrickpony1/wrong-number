@@ -989,6 +989,10 @@ class MatrixTransport:
         if event.sender != self.cfg.owner:
             return
         content = event.source.get("content") or {}
+        relates = content.get("m.relates_to")
+        if isinstance(relates, dict) and relates.get("rel_type") == "m.replace":
+            await self.bridge.on_caption_edit(room.room_id, event.sender)  # it carries the same file again
+            return
         info = content.get("info") or {}
         name = content.get("filename") or event.body or "file"
         caption = event.body if content.get("filename") and event.body != content.get("filename") else ""
@@ -1029,7 +1033,6 @@ class MatrixTransport:
                 raise RuntimeError(f"the download took longer than {DOWNLOAD_TIMEOUT // 60} minutes") from None
 
         mime = info.get("mimetype") or mimetypes.guess_type(name)[0] or ""
-        relates = content.get("m.relates_to")
         reply_to = _reply_to(relates) if isinstance(relates, dict) else ""
         await self.bridge.on_media(room.room_id, event.sender, kind, fetch, name, mime, caption,
                                    reply_to=reply_to, event_id=event_id,

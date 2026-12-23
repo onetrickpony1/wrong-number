@@ -213,6 +213,47 @@ def test_media_is_downloaded_into_the_chats_folder_when_the_bridge_asks(tr, cfg)
     assert p.read_bytes() == b"payload" and p.parent.parent == cfg.files and p.name.endswith("note.txt")
 
 
+def test_an_edited_caption_neither_downloads_nor_sends_the_file_again(tr, cfg, make_bridge, monkeypatch):
+    caption = "make the titel blue"
+
+    def photo(body, **more):
+        return nio.Event.parse_event({
+            "type": "m.room.message", "event_id": "$ev123456", "sender": OWNER, "origin_server_ts": 1,
+            "content": {"msgtype": "m.image", "body": body, "filename": "p.png", "url": "mxc://srv.test/abc",
+                        "info": {"mimetype": "image/png"}, **more}})
+
+    async def go():
+        fetched = []
+
+        async def download(url, path, limit):
+            fetched.append(path)
+            path.write_bytes(b"x")
+
+        monkeypatch.setattr(tr, "_download_to", download)
+        b, t, s = make_bridge()
+        got = []
+
+        async def to_claude(live, message, **_kw):
+            got.append(message)
+
+        monkeypatch.setattr(b, "_to_claude", to_claude)
+        s.chats["!r:test"] = tr.state.chats["!r:test"] = Chat(room_id="!r:test", name="work", cwd=str(cfg.default_cwd))
+        tr.bridge = b
+        room = nio.MatrixRoom("!r:test", cfg.user_id)
+        await tr._on_media(room, photo(caption))
+        fixed = {"msgtype": "m.image", "body": "!close", "filename": "p.png", "url": "mxc://srv.test/abc"}
+        edit = photo("* !close", **{"m.new_content": fixed,
+                                    "m.relates_to": {"rel_type": "m.replace", "event_id": "$ev123456"}})
+        await tr._on_media(room, edit)
+        assert len(fetched) == len(got) == 1 and caption in got[0]
+        assert t.texts("!r:test") == ["Edits don't reach Claude. Send the fixed text as a new message."]
+        assert not s.chats["!r:test"].closed  # a caption is never a command
+        await tr._on_media(nio.MatrixRoom(s.lobby, cfg.user_id), edit)
+        await tr._on_media(room, photo("p.png", **{"m.relates_to": {"m.in_reply_to": {"event_id": "$before"}}}))
+        assert len(fetched) == len(got) == 2 and "$before" in t.fetched[-1]  # a reply still counts
+    run(go())
+
+
 def test_media_in_a_room_that_is_not_a_chat_fails_in_the_bridges_fetch(tr, cfg):
     async def go():
         err = {}
