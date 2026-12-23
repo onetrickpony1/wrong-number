@@ -94,3 +94,24 @@ def test_a_computer_without_voice_packages_still_gets_the_rest(install):
 def test_a_source_of_your_own_is_installed_as_it_is(install):
     got = install(WRONG_NUMBER_SOURCE="/somewhere/wrong-number")
     assert got.code == 0 and got.installs == [False], got.out
+
+
+def test_the_installer_ends_with_the_guide_of_the_version_it_installs(install):
+    version = re.search(r'^    VERSION="(.+)"$', SH, re.M)[1]
+    assert f"/blob/v{version}/docs/SETUP.md" in install().out
+    assert "/blob/main/docs/SETUP.md" in install(WRONG_NUMBER_SOURCE="/somewhere/wrong-number").out
+    assert "/blob/$Docs/docs/SETUP.md" in PS1 and '"v$Version"' in PS1
+
+
+def test_every_place_with_the_version_has_the_same_one():
+    from wrong_number import __version__
+
+    assert f'\n    VERSION="{__version__}"\n' in SH and f'\n$Version = "{__version__}"\n' in PS1
+    assert f'\nversion = "{__version__}"\n' in (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("page", ["README.md", "docs/USAGE.md", "docs/CONFIGURATION.md"])
+def test_the_docs_say_where_to_see_what_isnt_in_a_release_yet(page):
+    text = (ROOT / page).read_text(encoding="utf-8")
+    top = text[:text.index("\n## " if page != "docs/CONFIGURATION.md" else "\n| Setting")]
+    assert '"Unreleased"' in top and "CHANGELOG.md" in top

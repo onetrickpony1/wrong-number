@@ -4,6 +4,10 @@ Every command, and what you can do in a chat. [SETUP.md](SETUP.md) covers instal
 [CONFIGURATION.md](CONFIGURATION.md) every setting and [HOW-IT-WORKS.md](HOW-IT-WORKS.md) the details behind each
 feature.
 
+These pages describe the newest code. A command your version doesn't know may not be in a release yet: those are
+listed under "Unreleased" in the [changelog](../CHANGELOG.md). `wrong-number --version` shows your version, and its tag
+on GitHub has the docs that go with it.
+
 ## In the lobby
 
 The lobby is the chat `wrong-number setup` made. Send `help` there for a short list.

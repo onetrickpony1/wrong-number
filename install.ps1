@@ -80,4 +80,6 @@ if (-not (Get-Command claude -ErrorAction SilentlyContinue)) {
 }
 Write-Host ""
 Write-Host "Next:   wrong-number setup"
-Write-Host "Guide:  https://github.com/onetrickpony1/wrong-number/blob/main/docs/SETUP.md"
+# The guide of the installed version: the one on main can describe what isn't in a release yet
+$Docs = if ($env:WRONG_NUMBER_SOURCE) { "main" } else { "v$Version" }
+Write-Host "Guide:  https://github.com/onetrickpony1/wrong-number/blob/$Docs/docs/SETUP.md"

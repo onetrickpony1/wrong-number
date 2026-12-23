@@ -71,7 +71,10 @@ main() {
         *) printf 'Open a NEW terminal so the command is found (it is in %s).\n' "$BIN" ;;
     esac
     command -v claude >/dev/null 2>&1 || printf '\nClaude Code (claude) was not found. Install it and sign in before using wrong-number.\n'
-    printf '\nNext:   wrong-number setup\nGuide:  https://github.com/onetrickpony1/wrong-number/blob/main/docs/SETUP.md\n'
+    # The guide of the installed version: the one on main can describe what isn't in a release yet
+    DOCS="v$VERSION"
+    [ -z "${WRONG_NUMBER_SOURCE:-}" ] || DOCS="main"
+    printf '\nNext:   wrong-number setup\nGuide:  https://github.com/onetrickpony1/wrong-number/blob/%s/docs/SETUP.md\n' "$DOCS"
 }
 
 say() { printf '\n==> %s\n' "$*"; }

@@ -15,6 +15,10 @@ You:                yes
 Claude:             Fixed: the handler was attached twice. Tests pass. Want me to open a PR?
 ```
 
+This page and the [docs](docs) describe the newest code, which can be ahead of the release that the installer
+installs. What isn't in a release yet is listed under "Unreleased" in the [changelog](CHANGELOG.md). For the docs of
+the version you have, pick its tag (`wrong-number --version` shows which) in the branch menu on GitHub.
+
 ## Features
 
 - **One chat per session.** Each Claude Code session is its own conversation in your chat list. Open one from

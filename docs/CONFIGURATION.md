@@ -8,6 +8,10 @@ Settings are in `config.toml` in wrong-number's config folder:
 `XDG_CONFIG_HOME` moves the Linux and macOS folder as usual. Set `WRONG_NUMBER_HOME` to use another folder.
 `wrong-number setup` writes the file. Edit it by hand for the rest, then restart wrong-number.
 
+A setting or table your version doesn't know is ignored without a message, so check the spelling if one does nothing.
+It may also be newer than your version: what isn't in a release yet is listed under "Unreleased" in the
+[changelog](../CHANGELOG.md).
+
 | Setting | Default | What it does |
 |---|---|---|
 | `homeserver` | | Matrix server address |
