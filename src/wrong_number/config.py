@@ -384,10 +384,12 @@ def sendable_name(path: str | Path) -> str:
     return os.fsencode(os.path.basename(path)).decode("utf-8", "replace")
 
 
-def safe_name(name: str, max_bytes: int = 120) -> str:
-    """A file or folder name that is safe on every OS, cut to fit in max_bytes of UTF-8."""
+def safe_name(name: str, max_bytes: int = 120, leading_dot: bool = False) -> str:
+    """A file or folder name that is safe on every OS, cut to fit in max_bytes of UTF-8. leading_dot: a dot in front
+    stays (`.gitignore`), for a name that something else is put before."""
+    name = name.encode("utf-8", "replace").decode()  # half a character (a lone surrogate) can't be in a name
     # Brackets too: the saved path is quoted to Claude inside [ ... ]
-    name = re.sub(r'[<>:"/\\|?*\x00-\x1f\[\]]', "_", name).strip(" .")
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f\[\]]', "_", name).rstrip(" .").lstrip(" " if leading_dot else " .")
     if re.fullmatch(r"(?i)(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?", name):
         name = "_" + name  # names Windows reserves for devices
     if len(name.encode()) > max_bytes:

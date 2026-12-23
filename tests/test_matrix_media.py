@@ -215,6 +215,41 @@ def test_media_is_downloaded_into_the_chats_folder_when_the_bridge_asks(tr, cfg)
     assert p.read_bytes() == b"payload" and p.parent.parent == cfg.files and p.name.endswith("note.txt")
 
 
+@pytest.mark.parametrize("name, mime, saved", [
+    (".gitignore", "text/plain", ".gitignore"), (".env", "application/octet-stream", ".env"),
+    (".prettierrc.json", "application/json", ".prettierrc.json"), (".zshrc", "image/png", ".zshrc"),
+    ("Makefile", "text/plain", "Makefile"), ("photo", "image/png", "photo.png"), ("a.txt", "text/plain", "a.txt"),
+    (" .env. ", "text/plain", ".env"), ("..", "text/plain", "file"), (". . .", "image/png", "file.png"),
+    ("../../up.txt", "text/plain", ".._.._up.txt"), ("..\\up.txt", "text/plain", ".._up.txt"),
+    ("half \ud83d.txt", "text/plain", "half _.txt"), ("." + "ħ" * 300, "text/plain", None), ("odd id.txt", "text/plain", "odd id.txt")])
+def test_a_received_file_keeps_its_name_and_stays_in_the_chats_folder(tr, cfg, monkeypatch, name, mime, saved):
+    odd = name == "odd id.txt"
+
+    async def go():
+        got = []
+
+        async def download(url, path, limit):
+            path.write_bytes(b"x")
+
+        async def on_media(room, sender, kind, fetch, *_a, **_kw):
+            got.append(Path(await fetch("")))
+
+        monkeypatch.setattr(tr, "_download_to", download)
+        tr.bridge.on_media = on_media
+        tr.state.chats["!r:test"] = Chat(room_id="!r:test", name="work", cwd=str(cfg.default_cwd))
+        event = media_event(name=name)
+        event.source["content"]["info"]["mimetype"] = mime
+        if odd:
+            event.event_id = "$abc/../x"  # a server chooses these
+        await tr._on_media(nio.MatrixRoom("!r:test", cfg.user_id), event)
+        return got[0]
+    path = run(go())
+    assert path.parent == cfg.files / "work" and list(path.parent.iterdir()) == [path]
+    date, clock, tail, rest = path.name.split(" ", 3)
+    assert tail == ("c____x" if odd else "123456") and len(path.name.encode()) <= 255
+    assert rest == saved if saved else rest.startswith(".ħħ")
+
+
 def test_an_edited_caption_neither_downloads_nor_sends_the_file_again(tr, cfg, make_bridge, monkeypatch):
     caption = "make the titel blue"
 

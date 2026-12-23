@@ -1010,10 +1010,14 @@ class MatrixTransport:
         async def download(folder_name: str) -> str:
             folder = self.cfg.files / _safe(folder_name)
             private_dir(folder)
-            stem = f"{datetime.now():%Y-%m-%d %H%M%S} {event_id[-6:].strip('$')} "
-            filename = _safe(name, 200 - len(stem.encode()))
-            if not Path(filename).suffix:
-                filename += mimetypes.guess_extension(info.get("mimetype") or "") or ""
+            tail = re.sub(r"[^A-Za-z0-9_-]", "_", event_id[-6:].strip("$"))  # some servers' IDs can hold a "/"
+            stem = f"{datetime.now():%Y-%m-%d %H%M%S} {tail} "
+            filename = _safe(name, 200 - len(stem.encode()), leading_dot=True)
+            mimetype = info.get("mimetype") or ""
+            # A photo without an ending gets its own. These two types say too little: they are what a Makefile has
+            if (not Path(filename).suffix and not filename.startswith(".")
+                    and mimetype not in ("text/plain", "application/octet-stream")):
+                filename += mimetypes.guess_extension(mimetype) or ""
             path = folder / (stem + filename)
             # Streamed to disk and stopped at the size limit, whatever size the event claimed
             await asyncio.wait_for(self._download_to(url, path, limit), DOWNLOAD_TIMEOUT)

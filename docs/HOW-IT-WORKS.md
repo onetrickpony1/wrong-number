@@ -793,7 +793,9 @@ Then:
 A download starts as soon as the file arrives and gives up after 10 minutes. Claude gets it in the chat's
 turn, so a photo and the text you type after it reach Claude in that order. `!stop` and answers to a waiting
 question never wait behind a download.
-Saved names include part of the message ID, so two files with the same name never overwrite each other. Files
+Saved names start with the date, the time and part of the message ID, so two files with the same name never overwrite
+each other. After that comes the name as you sent it, a dot in front included, without the characters that aren't
+allowed in names everywhere. Files
 that wrong-number saved or made and that are older than `files_keep_days` are deleted once an hour. Files you or
 Claude put there under other names are left alone.
 
