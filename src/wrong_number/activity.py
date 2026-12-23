@@ -300,7 +300,8 @@ class Activity:
             return "No subagents in this chat yet."
         lines = ["**Subagents**"]
         for a in sorted([self.agents[t] for t in self.order] + list(self.tasks.values()), key=lambda a: a.number):
-            lines.append(f"{a.number}. {a.line()}")
+            # The dot is escaped, or this becomes a list, which apps number 1, 2, 3 whatever is dropped in between
+            lines.append(f"{a.number}\\. {a.line()}")
         lines.append("\n`!agent N` shows what one of them reported. `!agent N stop` stops one that is running.")
         return "\n".join(lines)
 

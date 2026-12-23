@@ -40,7 +40,7 @@ def test_agent_stop_stops_a_background_command_and_confirms_it(make_bridge):
         await b.on_message(room, OWNER, "bgbash")
         await t.wait_for(lambda: "started" in t.texts(room))
         await b.on_message(room, OWNER, "!agents")
-        assert "1. ⚙ background command: Sleep for 120 seconds ⏳" in t.texts(room)[-1]
+        assert "1\\. ⚙ background command: Sleep for 120 seconds ⏳" in t.texts(room)[-1]
         await b.on_message(room, OWNER, "!agent 1 stop")
         await t.wait_for(lambda: any(x.startswith("■ Stopped 1.") for x in t.texts(room)))
         assert b.live[room].activity.find(1).status == "stopped"

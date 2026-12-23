@@ -1,10 +1,12 @@
 """Subagent chats: each subagent gets its own view-only chat, named after its parent, closed with it."""
 import asyncio
 import json
+import re
 
 import pytest
 
 from wrong_number import render, subchats
+from wrong_number.activity import Activity
 from wrong_number.config import State
 from wrong_number.core import Bridge
 
@@ -389,6 +391,22 @@ def test_a_failed_leave_keeps_the_room_and_tries_again(make_bridge, monkeypatch)
     run(go())
 
 
+def test_agents_shows_the_numbers_agent_n_uses_when_some_are_dropped():
+    activity = Activity()
+    activity.feed({"type": "system", "subtype": "task_started", "task_id": "dev", "task_type": "local_bash",
+                   "description": "dev server"})
+    for i in range(55):  # past the 50 the list keeps; the last one is still running
+        activity.feed(agent_event(f"a{i}", f"job {i}"))
+        if i < 54:
+            activity.feed({"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": f"a{i}", "content": "ok"}]}})
+    shown = render.to_html(activity.agent_list())
+    assert "<ol" not in shown and "<li>" not in shown  # an app would number a list itself
+    rows = re.findall(r"^(?:<p>)?(\d+)\. (?:🤖 Explore|⚙ background command): (.*?) [⏳✓]", shown, re.M)
+    assert len(rows) == 51 and rows[0] == ("1", "dev server") and rows[-1] == ("56", "job 54")
+    assert all(activity.find(int(number)).description == what for number, what in rows)
+
+
 def test_numbers_stay_stable_and_go_on_after_a_restart(make_bridge, cfg):
     async def go():
         b, t, s = make_bridge()
@@ -402,7 +420,7 @@ def test_numbers_stay_stable_and_go_on_after_a_restart(make_bridge, cfg):
         assert live.activity.number_of(live.activity.agents["a54"]) == 55
         assert live.activity.agent_detail(55)[0].startswith("**55. Explore: job 54**")
         assert live.activity.agent_detail(1) is None  # dropped from the list
-        assert "55. 🤖 Explore: job 54" in live.activity.agent_list()
+        assert "55. 🤖 Explore: job 54" in render.to_html(live.activity.agent_list())
         await b.on_message(room, OWNER, "agents2")  # numbering goes on from 55
         await t.until(lambda: len(s.subrooms) == 3)
         assert any(name == "Site fix › 56. Find the auth code" for _, name, _ in t.created)
