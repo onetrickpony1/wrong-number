@@ -3,9 +3,12 @@ import asyncio
 import json
 import sys
 
-from test_features import OWNER, FakeSpeaker, chat, run
+import pytest
+from test_features import OWNER, FakeSpeaker, FakeTranscriber, chat, run
+
 from wrong_number import session, titles
 from wrong_number.core import terminal_may
+from wrong_number.polls import Poll
 
 
 def test_voice_on_speaks_typed_replies_and_off_stops(make_bridge):
@@ -197,6 +200,52 @@ def test_title_modes_off_and_first_words(make_bridge, tmp_path, monkeypatch):
         await b.on_message(room2, OWNER, "check the backup script")
         await t.until(lambda: s.chats[room2].name != "Chat 2")
         assert s.chats[room2].name == "Check the backup script" and not seen.exists()
+        await b.shutdown()
+    run(go())
+
+
+@pytest.mark.parametrize("kind, name, caption, reply_to, title", [
+    ("voice", "v.ogg", "", "", "Plan the garden shed roof"),
+    ("voice", "v.ogg", "", "$opened", "Plan the garden shed roof"),
+    ("image", "IMG_2041.jpg", "Is this roof safe", "", "Is this roof safe"),
+    ("file", "shed_roof_costs.csv", "", "", "Shed roof costs.csv"),
+    ("file", "costs.csv", "costs.csv", "", "Costs.csv"),
+])
+def test_a_first_voice_message_or_file_names_the_chat_by_your_words(make_bridge, tmp_path, kind, name, caption,
+                                                                    reply_to, title):
+    async def go():
+        b, t, s = make_bridge()
+        b.cfg.auto_title = "first-words"
+        b.transcriber = FakeTranscriber("Plan the garden shed roof")
+        await b.on_message(s.lobby, OWNER, "new")
+        room = "!room1:test"
+        file = tmp_path / name
+        file.write_bytes(b"\xff\xd8\xff" if kind == "image" else b"x")
+        await b.on_media(room, OWNER, kind, str(file), name, "", caption, reply_to=reply_to)
+        await t.until(lambda: s.chats[room].name != "Chat 1")
+        assert s.chats[room].name == title
+        await b.shutdown()
+    run(go())
+
+
+def test_the_chat_is_named_by_what_you_wrote_not_by_notes_or_programs(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        b.cfg.auto_title = "first-words"
+        await b.on_message(s.lobby, OWNER, "new")
+        room = "!room1:test"
+        await b.notify(room, "The build is done", wake=True)  # from a program, so not your first message
+        await t.wait_for(lambda: "echo:[notification] The build is done" in t.texts(room))
+        await asyncio.sleep(0.2)
+        assert s.chats[room].name == "Chat 1"
+        await b.on_message(room, OWNER, "What else is running?", reply_to="$opened")  # sent with a quote in front
+        await t.until(lambda: s.chats[room].name != "Chat 1")
+        assert s.chats[room].name == "What else is running"
+        await b.on_message(s.lobby, OWNER, "new")
+        room2 = "!room2:test"
+        await b.on_poll(room2, OWNER, Poll("$poll", "Which colour for the shed?", [("1", "Green"), ("2", "Blue")]))
+        await t.until(lambda: s.chats[room2].name != "Chat 2")
+        assert s.chats[room2].name == "Which colour for the shed"
         await b.shutdown()
     run(go())
 

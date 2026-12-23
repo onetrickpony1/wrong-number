@@ -752,15 +752,16 @@ Then:
   subagent chats don't take it, and lines typed in `wrong-number open` can only show it.
 - **A title for a chat.** A chat opened by plain `new` (or an invite with no room name) is called `Chat N` and has
   `name_auto` set; its Claude is started without `--name`, because `claude -p` writes that name as the session's title
-  and never makes a title of its own. After the first turn ends, `titles.py` makes one from the first message
-  (`auto_title`): by default one `claude -p --model haiku --tools "" --no-session-persistence` request in one fixed
-  empty folder (`title-workdir` in the config folder, so only one project folder ever appears under
-  `~/.claude/projects`), 30 seconds at most (killed with its whole process group), one request at a time, with no MCP
-  servers or skills, so no tool or permission prompt is possible; the mirror watcher ignores sessions that ran in that
-  folder, falling back to the first words. The chat is renamed once (cleaned, made unique, room renamed) unless
-  `name_auto` was cleared meanwhile by a rename by hand. The files folder keeps its name. A reply spoken only because of
-  `!voice on` is skipped in quiet hours and under `!mute` (`_may_speak`), since a voice message can't be sent quietly;
-  `buzz_after_seconds` doesn't hold it back.
+  and never makes a title of its own. After the first turn ends, `titles.py` makes one from your first message
+  (`auto_title`), without the notes wrong-number adds for Claude: a voice message's transcript, a file's caption or else
+  its name, a poll's question. A `notify --wake` doesn't count as your first message. By default it is one `claude -p
+  --model haiku --tools "" --no-session-persistence` request in one fixed empty folder (`title-workdir` in the config
+  folder, so only one project folder ever appears under `~/.claude/projects`), 30 seconds at most (killed with its whole
+  process group), one request at a time, with no MCP servers or skills, so no tool or permission prompt is possible; the
+  mirror watcher ignores sessions that ran in that folder, falling back to the first words. The chat is renamed once
+  (cleaned, made unique, room renamed) unless `name_auto` was cleared meanwhile by a rename by hand. The files folder
+  keeps its name. A reply spoken only because of `!voice on` is skipped in quiet hours and under `!mute` (`_may_speak`),
+  since a voice message can't be sent quietly; `buzz_after_seconds` doesn't hold it back.
 
 A download starts as soon as the file arrives and gives up after 10 minutes. Claude gets it in the chat's
 turn, so a photo and the text you type after it reach Claude in that order. `!stop` and answers to a waiting

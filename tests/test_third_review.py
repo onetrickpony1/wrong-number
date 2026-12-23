@@ -85,7 +85,7 @@ def test_mislabelled_image_uses_its_real_type(make_bridge, tmp_path):
         sent = []
         real = b._to_claude
 
-        async def spy(live, content, voice=False, arrived=None):
+        async def spy(live, content, voice=False, arrived=None, **kw):
             sent.append(content)
             await real(live, content, voice)
 

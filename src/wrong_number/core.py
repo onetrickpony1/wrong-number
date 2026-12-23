@@ -728,11 +728,12 @@ class Bridge(NotifyControls, Posts):
                 return
             if ESCAPED.match(text):
                 text = text[1:]  # `!!word` sends `!word` to Claude, past the "did you mean"
+            words = text
             if reply_to and origin != "terminal":
                 text = await self._quoted(room_id, reply_to, text)
             if not terminal:
                 live.last_message = (text, False)  # for !retry; a line typed on the computer is never replayed
-            await self._to_claude(live, text, arrived=arrived)
+            await self._to_claude(live, text, arrived=arrived, words=words)
 
     def remember(self, room_id: str, event_id: str, role: str, text: str) -> None:
         """Keep a message of a chat (not the lobby, a mirror or a subagent chat) for quoting when you reply to it."""
@@ -921,7 +922,7 @@ class Bridge(NotifyControls, Posts):
                 if reply_to:
                     message = await self._quoted(room_id, reply_to, message)
                 live.last_message = (message, True)
-                await self._to_claude(live, message, voice=True, arrived=arrived)
+                await self._to_claude(live, message, voice=True, arrived=arrived, words=text)
                 return
             size = os.path.getsize(path)
             sniffed = _sniff_image(path) if kind == "image" else None
@@ -940,6 +941,7 @@ class Bridge(NotifyControls, Posts):
             self.remember(room_id, event_id, quotes.OWNER, quotes.file_text(a_kind, name, path, caption))
             if reply_to:
                 note = await self._quoted(room_id, reply_to, note)
+            words = caption or name.replace("_", " ")
             # The image type comes from the file's own bytes: the API refuses an image
             # whose bytes don't match its stated type, which would break the session.
             if sniffed and size <= MAX_INLINE_IMAGE:
@@ -952,10 +954,10 @@ class Bridge(NotifyControls, Posts):
                     {"type": "text", "text": note},
                 ]
                 live.last_message = (content, False)
-                await self._to_claude(live, content, arrived=arrived)
+                await self._to_claude(live, content, arrived=arrived, words=words)
             else:
                 live.last_message = (note, False)
-                await self._to_claude(live, note, arrived=arrived)
+                await self._to_claude(live, note, arrived=arrived, words=words)
 
     async def _transcribe(self, room_id: str, path: str) -> str | None:
         if self.transcriber is None:
@@ -1076,7 +1078,7 @@ class Bridge(NotifyControls, Posts):
                 self.feeds[room_id].add("you", f"(poll) {poll.question}")
             poll.message = polls.for_claude(poll)
             live.polls.append(poll)
-            await self._to_claude(live, poll.message, arrived=arrived)
+            await self._to_claude(live, poll.message, arrived=arrived, words=poll.question)
 
     async def _poll_reply(self, live: Live, text: str) -> bool:
         """Claude's text while your poll waits for its vote. A valid pick is sent as its vote, with a reason
@@ -2735,13 +2737,13 @@ class Bridge(NotifyControls, Posts):
         return removed
 
     async def _to_claude(self, live: Live, text: str | list[dict[str, Any]], voice: bool = False,
-                         arrived: float | None = None, program: bool = False) -> None:
-        """program: it comes from a program (notify --wake), not from you."""
+                         arrived: float | None = None, program: bool = False, words: str = "") -> None:
+        """program: it comes from a program (notify --wake), not from you. words: yours alone, for the chat's title,
+        when text has notes for Claude around them."""
         if live.chat.closed:
             return
-        if live.chat.name_auto and not live.first_text:
-            live.first_text = text if isinstance(text, str) else " ".join(
-                b.get("text", "") for b in text if isinstance(b, dict) and b.get("type") == "text")
+        if live.chat.name_auto and not live.first_text and not program:
+            live.first_text = words or (text if isinstance(text, str) else "")
         async with live.life_lock:
             if live.chat.closed or self.live.get(live.chat.room_id) is not live:
                 return

@@ -20,7 +20,7 @@ def capture(b):
     """Record what would go to Claude instead of sending it."""
     got = []
 
-    async def to_claude(live, text, voice=False, arrived=None):
+    async def to_claude(live, text, voice=False, arrived=None, **kw):
         got.append(text)
 
     b._to_claude = to_claude
