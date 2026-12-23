@@ -294,6 +294,54 @@ def test_amounts_are_said_the_way_people_do(written, said):
     assert speakable(written) == said
 
 
+@pytest.mark.parametrize("written, said", [
+    ("It costs $10-$20 a month.", "It costs 10 to 20 dollars a month."),
+    ("€10–€20 a month", "10 to 20 euros a month."),
+    ("$3-5, EUR 10-20 or 10€-20€", "3 to 5 dollars, 10 to 20 euros or 10 to 20 euros."),
+    ("£9.50-£12 or £0.50–£0.80", "9 pounds 50 to 12 pounds or 50 pence to 80 pence."),
+    ("$3-5 million, $900k-$1.2m", "3 to 5 million dollars, 900 thousand to 1.2 million dollars."),
+    # not a range from low to high, so the numbers alone, and never a minus
+    ("$20-$10", "20 dollars-10 dollars."),
+    ("$10-€20", "10 dollars-20 euros."),
+    ("$5m-$3m", "5 million dollars-3 million dollars."),
+    ("$10-$20 = -$10", "10 dollars-20 dollars equals minus 10 dollars."),
+    ("Paid $5 - 3 items", "Paid $5 - 3 items."),
+    ("€10-20%", "€10-20 percent."),
+])
+def test_price_ranges(written, said):
+    assert speakable(written) == said
+
+
+@pytest.mark.parametrize("written, said", [
+    ("$3 million", "3 million dollars."),
+    ("a €5m loan", "a 5 million euros loan."),
+    ("$1.5m and $1.5 M", "1.5 million dollars and 1.5 million dollars."),
+    ("£2bn, $3 Billion, $20k, 5m EUR", "2 billion pounds, 3 billion dollars, 20 thousand dollars, 5 million euros."),
+    ("€5,5m of €1,234m", "5.5 million euros of 1,234 million euros."),
+    ("-$5m", "minus 5 million dollars."),
+    # more than one reading, or none: as written
+    ("$5 k", "$5 k."),
+    ("$5mm", "$5mm."),
+    ("€20pp", "€20pp."),
+    ("C$20", "C$20."),
+    ("A 5 m cable for €5 m-long runs", "A 5 metres cable for €5 m-long runs."),
+])
+def test_thousands_and_millions_of_money(written, said):
+    assert speakable(written) == said
+
+
+@pytest.mark.parametrize("written, said", [
+    ("Balance: -$20", "Balance: minus 20 dollars."),
+    ("It changed by -€1.50 (-£2)", "It changed by minus 1 euro 50 (minus 2 pounds)."),
+    ("US$5, $1,234.05, 3 €", "5 dollars, 1234 dollars and 5 cents, 3 euros."),
+    ("2 €5 coins", "2 5 euros coins."),
+    ("Bus 14 EUR 20", "Bus 14 EUR 20."),  # 14 euros or 20
+    ("A 2 GB, 5 MB and €5 MB", "A 2 gigabytes, 5 megabytes and 5 euros MB."),
+])
+def test_minus_and_the_currency_of_a_number(written, said):
+    assert speakable(written) == said
+
+
 def test_there_is_a_pause_at_a_semicolon_and_a_colon():
     assert clauses("The plumber is Friday; the dentist: Monday.") == ["The plumber is Friday,", "the dentist,", "Monday."]
     assert clauses("At 3:1; done.") == ["At 3:1,", "done."] and clauses("One thing.") == ["One thing."]

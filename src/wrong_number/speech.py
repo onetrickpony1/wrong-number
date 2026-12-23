@@ -139,8 +139,22 @@ _SHORT_MONTH = re.compile(rf"(?<=\d )({_MONTH})\b\.?|\b({_MONTH})\b\.?(?=\s+\d)|
 _DAY_OF_MONTH = re.compile(rf"\b([1-9]|[12]\d|3[01]) ({'|'.join(_MONTHS)})\b")
 _MONEY = {"€": ("euro", "euros"), "EUR": ("euro", "euros"), "£": ("pound", "pounds"), "GBP": ("pound", "pounds"),
           "$": ("dollar", "dollars"), "USD": ("dollar", "dollars")}
-_AMOUNT = re.compile(r"(-)?(?:([€£$])\s?|\b(EUR|GBP|USD)\s?)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d\d))?(?![\d.,]*\d|\s?[-–]\s?\d|\s?[kKmMbB]n?\b)|"
-                     r"(?<![\d.,])(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d\d))?\s?(?:(€)|(EUR|GBP|USD)\b)")
+_MONEY["US$"] = _MONEY["$"]
+_SIZES = {"k": "thousand", "m": "million", "mn": "million", "mln": "million", "b": "billion", "bn": "billion",
+          "t": "trillion", "tn": "trillion"}
+_TIMES = {"thousand": 1e3, "million": 1e6, "billion": 1e9, "trillion": 1e12}
+_CURRENCY = r"(?:(?:US)?\$|[€£]|EUR|GBP|USD)"
+_NUMBER = r"\d+(?:[.,]\d+)*"
+# €5m, $3 million. A lone letter after a space is a size only when it is an m: "$5 b" may be anything
+_SIZE = r"(?:\s?(?i:thousand|million|billion|trillion|mln|mn|bn|tn)\b|\s[mM]\b(?![-&'’])|[kKmMbBT]\b)"
+_NO_MORE = rf"(?![\d.,]*\d|\w|\s?[-–]\s?\d|{_SIZE}|\s?[kKmMbB]n?\b)"  # the number goes on, or is about something else
+# The minus of -$20, not the dash of $10-$20
+_AMOUNT = re.compile(rf"(?:(?<![\w€£$%)\]])(?<![\d€£$]\s)(-))?(?<!\w)(?!(?<=\d\s){_CURRENCY}\s)"
+                     rf"({_CURRENCY})\s?({_NUMBER})({_SIZE})?{_NO_MORE}|"
+                     rf"(?<![\d.,€£$])({_NUMBER})({_SIZE})?({_CURRENCY}(?!\w)|\s{_CURRENCY}(?!\w|\s\d))")
+_PRICES = re.compile(rf"(?<![\w.,/€£$-])({_CURRENCY}\s?)?({_NUMBER})({_SIZE})?(\s?{_CURRENCY})?[-–]"
+                     rf"({_CURRENCY}\s?)?({_NUMBER})({_SIZE})?(\s?{_CURRENCY}(?!\w))?"
+                     rf"{_NO_MORE}(?!\s?[%€£$]|[-–]\s?[€£$]|/\d|\s*=)")
 
 
 def _say_days(t: str) -> str:
@@ -163,18 +177,60 @@ def _nth(n: int) -> str:
     return f"{n}{'th' if 10 < n < 14 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
 
 
-def _say_money(m: re.Match) -> str:
-    """EUR 43.20 as "43 euros 20", the way it is said at a till."""
-    whole, cents = (m[4], m[5]) if m[4] else (m[6], m[7])
-    one, many = _MONEY[m[2] or m[3] or m[8] or m[9]]
-    whole = whole.replace(",", "")
-    minus = "minus " if m[1] else ""
-    if cents in (None, "00"):
-        return f"{minus}{whole} {one if whole == '1' else many}"
-    if int(whole) == 0:
-        return f"{minus}{int(cents)} {'pence' if one == 'pound' else 'cent' if cents == '01' else 'cents'}"
+def _size(text: str | None) -> str:
+    """The m of €5m as "million"."""
+    word = (text or "").strip().lower()
+    return _SIZES.get(word, word)
+
+
+def _plain_number(number: str, size: str) -> str:
+    """An amount's number as 1234.05, or "" when it can be read in two ways (1.234 is a thousand or one and a bit)."""
+    if size and re.fullmatch(r"\d+,\d\d?", number):
+        number = number.replace(",", ".")  # €5,5m
+    if re.fullmatch(r"(?:\d{1,3}(?:,\d{3})+|\d+)" + (r"(?:\.\d+)?" if size else r"(?:\.\d\d)?"), number):
+        return number.replace(",", "")
+    return ""
+
+
+def _one_amount(number: str, size: str, currency: str) -> str:
+    """EUR 43.20 as "43 euros 20", the way it is said at a till, and €5m as "5 million euros"."""
+    plain = _plain_number(number, size)
+    one, many = _MONEY[currency]
+    if not plain:
+        return ""
+    if size:
+        return f"{number if re.search(r',[0-9]{3}', number) else plain} {size} {many}"
+    whole, _, cents = plain.partition(".")
+    if cents in ("", "00"):
+        return f"{whole} {one if whole == '1' else many}"
     small = "pence" if one == "pound" else "cent" if cents == "01" else "cents"
-    return f"{minus}{whole} {one if whole == '1' else many} " + (cents if cents[0] != "0" else f"and {int(cents)} {small}")
+    if int(whole) == 0:
+        return f"{int(cents)} {small}"
+    return f"{whole} {one if whole == '1' else many} " + (cents if cents[0] != "0" else f"and {int(cents)} {small}")
+
+
+def _say_money(m: re.Match) -> str:
+    currency, number, size = (m[2], m[3], m[4]) if m[2] else (m[7].strip(), m[5], m[6])
+    said = _one_amount(number, _size(size), currency)
+    return ("minus " if m[1] else "") + said if said else m.group(0)
+
+
+def _say_prices(m: re.Match) -> str:
+    """$10-$20 as "10 to 20 dollars". Only from low to high in one currency: $20-$10 may be a sum."""
+    before, first, first_size, after, before2, second, second_size, after2 = (x and x.strip() for x in m.groups())
+    names = {_MONEY[x] for x in (before, after, before2, after2) if x}
+    small, big = _size(first_size), _size(second_size)
+    a, b = _plain_number(first, small or big), _plain_number(second, big)
+    if not (before or after) or len(names) != 1 or not a or not b or (small and not big):
+        return m.group(0)
+    if float(a) * _TIMES.get(small, 1) >= float(b) * _TIMES.get(big, 1):
+        return m.group(0)
+    if big:
+        return f"{a}{' ' + small if small and small != big else ''} to {b} {big} {names.pop()[1]}"
+    if "." in a or "." in b:
+        currency = before or after
+        return f"{_one_amount(first, '', currency)} to {_one_amount(second, '', currency)}"
+    return f"{a} to {b} {names.pop()[1]}"
 
 
 def _say_date(m: re.Match) -> str:
@@ -206,7 +262,7 @@ def _say_unit(m: re.Match) -> str:
     decade = not space and unit == "s" and (
         re.fullmatch(r"1\d\d0|20\d0", number) or (re.fullmatch(r"\d0", number) and before.endswith(("the ", "'")))
     )
-    if decade:  # the 1990s, the 90s
+    if decade or before.endswith(("€", "£", "$")):  # the 1990s, the 90s; $5mm isn't a length
         return m.group(0)
     return _count(number, _UNITS[unit])
 
@@ -240,6 +296,7 @@ def _say_line(t: str) -> str:
     # A bare path reads like inline code: tests/test_load.py, ~/.config, /etc/hosts
     t = _PATH.sub(lambda m: _say_code(m.group(0)), t)
     t = _say_days(t)
+    t = _PRICES.sub(_say_prices, t)
     t = _AMOUNT.sub(_say_money, t)
     t = re.sub(r"(?<=\d:\d\d)\s?-\s?(?=\d?\d:\d\d)", " to ", t)  # 09:00-17:30
     t = re.sub(r"(?<=\d)–(?=\d)", " to ", t)  # 10–20; a spaced dash is a pause, below
