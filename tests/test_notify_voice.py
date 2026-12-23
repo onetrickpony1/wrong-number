@@ -134,6 +134,28 @@ def test_notify_voice_is_left_out_under_mute(make_bridge, monkeypatch):
     run(go())
 
 
+def test_notify_voice_says_the_fallback_when_the_reactions_are_refused(make_bridge, monkeypatch):
+    no_quiet(monkeypatch)
+
+    async def go():
+        b, t, s = make_bridge()
+        b.speaker = FakeSpeaker()
+        await b.on_message(s.lobby, OWNER, "new box")
+        room = "!room1:test"
+        monkeypatch.setattr(b, "on_reaction_of", lambda chat: ["tapped"])
+        words = {"react": ["✅"], "fallback": "Water the plants. Done or later?", "voice": True}
+        await b.post("box", "Water the plants", **words)
+        await t.wait_for(lambda: len(b.speaker.said) == 1)
+        t.refused = {"✅"}
+        await b.post("box", "Water the plants", wake=True, **words)
+        await t.wait_for(lambda: len(b.speaker.said) == 2)
+        assert b.speaker.said == ["Water the plants.", "Water the plants. Done or later?"]
+        # Claude is told what the chat shows too
+        await t.wait_for(lambda: "echo:[notification] Water the plants. Done or later?" in t.texts(room))
+        await b.shutdown()
+    run(go())
+
+
 def test_notify_voice_flag_reaches_the_control_request(home, monkeypatch):
     sent = []
     monkeypatch.setattr(control, "_request", lambda state, path, body=None, **kw: sent.append((path, body)) or {})
