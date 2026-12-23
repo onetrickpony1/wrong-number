@@ -148,6 +148,9 @@ systemctl --user enable --now wrong-number
 journalctl --user -u wrong-number -f      # the log
 ```
 
+With a mistake in `config.toml` that stops the start (see [CONFIGURATION.md](CONFIGURATION.md#mistakes-in-the-file)),
+the service tries again every 10 seconds, so it comes up by itself once you correct the file.
+
 So it also starts after a reboot before you log in, run `loginctl enable-linger "$USER"` once.
 
 If `claude` isn't found from the service, set `claude_command` to its full path (`command -v claude`) in the

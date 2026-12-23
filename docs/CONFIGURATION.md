@@ -6,7 +6,9 @@ Settings are in `config.toml` in wrong-number's config folder:
 - Windows: `%APPDATA%\wrong-number\`
 
 `XDG_CONFIG_HOME` moves the Linux and macOS folder as usual. Set `WRONG_NUMBER_HOME` to use another folder.
-`wrong-number setup` writes the file. Edit it by hand for the rest, then restart wrong-number.
+`wrong-number setup` writes the file. Edit it by hand for the rest, then restart wrong-number. On Windows, put paths
+in single quotes (`files_dir = 'C:\Users\you\Files'`): in double quotes a backslash has a special meaning.
+[Mistakes in the file](#mistakes-in-the-file) says what happens when something in it isn't right.
 
 A setting or table your version doesn't know is ignored without a message, so check the spelling if one does nothing.
 It may also be newer than your version: what isn't in a release yet is listed under "Unreleased" in the
@@ -18,7 +20,7 @@ It may also be newer than your version: what isn't in a release yet is listed un
 | `user_id` | | the bot's Matrix ID |
 | `access_token`, `device_id` | | the bot's sign-in, written by setup. Keep these secret |
 | `owner` | | your Matrix ID. Only messages from it are obeyed |
-| `default_cwd` | your home folder | folder new chats start in |
+| `default_cwd` | your home folder | folder new chats start in. `~` is your home folder, here and in the other folder settings |
 | `folders` | `{}` | folder shortcuts for `new NAME in SHORTCUT`, like `folders = { site = "~/Apps/site", notes = "~/Documents/notes" }`. Names are matched without regard to case |
 | `folder_roots` | `["~/Apps", "~/Projects", "~/src", "~/code"]` | `new NAME in WORD` also looks for a folder called WORD directly inside each of these and inside `default_cwd`. Two folders with that name: you are asked to pick. None, but a close name: you get suggestions and no chat opens. Nothing close: `in WORD` stays part of the chat's name and the chat starts in `default_cwd`, which the lobby says |
 | `permission_mode` | `default` | Claude Code permission mode for every chat: `default`, `acceptEdits`, `auto`, `plan`, `dontAsk` or `bypassPermissions` |
@@ -105,6 +107,10 @@ stopped for it. Taps are handed over in order, one at a time, and one that was c
 again, so the program must be able to take the same tap twice. Put the line in the `[[resident]]` table itself, above
 `[resident.commands]`.
 
+A file that an older setup wrote can have the line `resident = []`, or your resident chats on one `resident = [{...}]`
+line. wrong-number takes that together with the tables below it, but other TOML readers, `wrong-number auto-join setup`
+among them, refuse such a file: delete the empty line, or run `wrong-number setup` again, which writes tables.
+
 To stop keeping a chat open, take its table out and restart wrong-number. The chat stays open as an ordinary one.
 
 `!model`, `!mode` and `!effort` settings are kept per chat in `state.json`; `!model` and `!mode` win over `model`
@@ -117,6 +123,32 @@ allowed without asking, exactly as in a terminal.
 `state.json` in the same folder holds the chats, their session IDs, mirror chats and the local control port, and
 `run.lock` shows a running wrong-number. You don't need to edit either. The control token in `state.json` is new
 every time wrong-number starts.
+
+## Mistakes in the file
+
+wrong-number checks `config.toml` when it starts. It names the setting and its line, and never shows the value.
+
+**It doesn't start** when it can't tell what you want, or when going on could leave out something you count on:
+
+- the file isn't valid TOML, isn't saved as UTF-8 or can't be opened. The message has the file and, where it can, the
+  line
+- `homeserver`, `user_id`, `access_token`, `device_id`, `owner`, `default_cwd`, `claude_command` or `extra_args` is of
+  the wrong type. `extra_args` can hold limits for Claude, so it is never left out or guessed: it must be a list with
+  each word in its own quotes
+
+**It starts, with a warning** in the log and in the lobby each time, for any other setting of the wrong type:
+
+- if the value can only mean one thing, that is used: `"45"` is 45, `"false"` is `false`, `false` for a number is `0`,
+  one folder for `folder_roots` is a list of one, and `[resident]` is `[[resident]]`
+- otherwise the default is used, except where that would delete, close or allow something: then `files_keep_days` and
+  `close_idle_days` are `0` (never), and `terminal_answers` and `screenshots` are `false`
+
+It also only warns when the `default_cwd` folder doesn't exist (it may be on a disk that comes later; new chats don't
+open there until it does) and when a path has a tab or another control character in it, from a backslash in double
+quotes.
+
+Settings it doesn't know are kept and ignored. `wrong-number setup` shows the same warnings and leaves the mistakes in
+the file for you to correct; it changes nothing when it can't read the file.
 
 ## Environment variables
 

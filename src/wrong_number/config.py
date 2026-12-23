@@ -8,6 +8,7 @@ bridge keeps for itself (chats, sync position, local control port) lives in
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import sys
@@ -94,10 +95,14 @@ class Config:
     # chats that are always open: [[resident]] tables with name, folder and optionally fresh_daily = "HH:MM"
     resident: list[dict[str, Any]] = field(default_factory=list)
     extra: dict[str, Any] = field(default_factory=dict)
+    # what load_config found wrong, in words: `mistakes` have a safe way to go on, `stops` don't (see _checked)
+    mistakes: list[str] = field(default_factory=list)
+    stops: list[str] = field(default_factory=list)
+    wrong: dict[str, tuple[Any, Any]] = field(default_factory=dict)  # setting -> (as in the file, as used)
 
     @property
     def cwd(self) -> str:
-        return self.default_cwd or str(Path.home())
+        return os.path.expanduser(self.default_cwd) if self.default_cwd else str(Path.home())
 
     @property
     def files(self) -> Path:
@@ -131,33 +136,232 @@ def _toml_value(v: Any) -> str:
     return _toml_string(str(v))
 
 
+class ConfigError(Exception):
+    """config.toml can't be read. The message names the file, the line where it is known, and what to do."""
+
+
+NOT_SETTINGS = {"extra", "mistakes", "stops", "wrong"}  # fields of Config that aren't in config.toml
+# Without these nothing works, or Claude would run without what you asked for: a wrong one stops the start
+MUST_BE_RIGHT = {"homeserver", "user_id", "access_token", "device_id", "owner", "default_cwd", "claude_command",
+                 "extra_args"}
+# Used for a wrong value that can't be guessed, where the default would delete, close or allow something
+SAFE = {"files_keep_days": 0, "close_idle_days": 0, "terminal_answers": False, "screenshots": False}
+SWITCHED_OFF = {"auto_title": "off", "model": "", "voice_language": ""}  # what `false` means for a setting with text
+WORDS = {"true": True, "yes": True, "on": True, "false": False, "no": False, "off": False}
+SHAPES = {
+    "extra_args": 'a list with each word in its own quotes, like ["--add-dir", "/data"]',
+    "folder_roots": 'a list of folders in quotes, like ["~/Apps", "~/Projects"]',
+    "folders": 'names and folders between braces, like { site = "~/Apps/site" }',
+    "resident": "tables that each start with [[resident]], with two brackets on both sides",
+}
+
+
+def _shape(name: str, default: Any) -> str:
+    """What a setting must look like, in words."""
+    if name in SHAPES:
+        return SHAPES[name]
+    if isinstance(default, bool):
+        return "true or false, without quotes"
+    if isinstance(default, (int, float)):
+        return f"a number without quotes, like {default or 60}"
+    return "text in quotes" + (f', like "{default}"' if default else "")
+
+
+def _is_right(name: str, default: Any, value: Any) -> bool:
+    if isinstance(default, bool):
+        return isinstance(value, bool)
+    if isinstance(default, (int, float)):
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and not math.isnan(value)
+    if name == "show_cost" and isinstance(value, bool):
+        return True  # context.cost_shown takes these too
+    if name in ("extra_args", "folder_roots"):
+        return isinstance(value, list) and all(isinstance(v, str) for v in value)
+    if name == "folders":
+        return isinstance(value, dict) and all(isinstance(v, str) for v in value.values())
+    return isinstance(value, type(default))  # a [[resident]] table's own keys are checked where they are used
+
+
+def _meant(name: str, default: Any, value: Any) -> Any:
+    """What a value of the wrong type can only mean, like the number in "30". None when that isn't plain."""
+    if isinstance(default, bool):
+        if isinstance(value, str):
+            return WORDS.get(value.strip().casefold())
+        return bool(value) if value in (0, 1) else None
+    if isinstance(default, (int, float)):
+        if value is False:
+            return 0  # switched off
+        if isinstance(value, str) and re.fullmatch(r"\s*[+-]?[0-9]{1,9}(\.[0-9]{1,9})?\s*", value):
+            return float(value) if "." in value else int(value)
+        return None
+    if value is False:
+        return SWITCHED_OFF.get(name)
+    if name == "folder_roots":
+        return [v for v in value if isinstance(v, str)] if isinstance(value, list) else (
+            [value] if isinstance(value, str) else None)
+    if name == "folders" and isinstance(value, dict):
+        return {k: v for k, v in value.items() if isinstance(v, str)}
+    if name == "resident" and isinstance(value, dict):
+        return [value]  # [resident], with one bracket
+    return None
+
+
+def _checked(cfg: Config, data: dict[str, Any], text: str) -> None:
+    """Put the settings in cfg. One of the wrong type is named in cfg.stops, or in cfg.mistakes with what is used
+    instead: what it can only mean, else a safe value, else the default. Values are never quoted: they can be secret."""
+    defaults = Config()
+    for f in fields(Config):
+        if f.name in NOT_SETTINGS or f.name not in data:
+            continue
+        name, value, default = f.name, data[f.name], getattr(defaults, f.name)
+        at = next((f" (line {n})" for n, line in enumerate(text.splitlines(), 1)
+                   if re.match(rf"\s*\[*\s*[\"']?{name}[\"']?\s*[\]=]", line)), "")
+        if _is_right(name, default, value):
+            setattr(cfg, name, value)
+            if name in ("default_cwd", "files_dir", "claude_command") and re.search(r"[\x00-\x1f]", value):
+                cfg.mistakes.append(f"`{name}`{at} isn't a usable path: in double quotes a backslash has a special "
+                                    "meaning. Put a Windows path in single quotes, like 'C:\\Users\\you\\Files'.")
+            continue
+        must = f"`{name}`{at} must be {_shape(name, default)}."
+        if name in MUST_BE_RIGHT:
+            cfg.stops.append(must)
+            used = default
+        else:
+            used = _meant(name, default, value)
+            if used is None:
+                used = SAFE.get(name, default)
+            shown = "what is usable in it" if isinstance(used, (list, dict)) and used else _toml_value(used)
+            cfg.mistakes.append(f"{must} Until you correct it, {shown} is used.")
+        setattr(cfg, name, used)
+        cfg.wrong[name] = (value, used)
+
+
+def _parse(text: str) -> dict[str, Any]:
+    try:
+        return tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        data = _with_added_tables(text)
+        if data is None:
+            raise
+        return data
+
+
+def _with_added_tables(text: str) -> dict[str, Any] | None:
+    """Setup used to write `resident = []` (or every [[resident]] table on that one line) and `folders = {}`. TOML
+    allows no table of that name after it, though the docs say to add one. Such a line is read by itself here, and
+    the tables come on top. None when something else is wrong with the file."""
+    lines = text.split("\n")
+    first: dict[str, Any] = {}
+    for n, line in enumerate(lines):
+        if line.lstrip().startswith("["):
+            break  # the tables: setup's lines are above them
+        if re.match(r"\s*(resident|folders)\s*=", line):
+            try:
+                first.update(tomllib.loads(line))
+            except tomllib.TOMLDecodeError:
+                return None
+            lines[n] = ""
+    try:
+        data = tomllib.loads("\n".join(lines)) if first else {}
+    except tomllib.TOMLDecodeError:
+        return None
+    for name, value in first.items():
+        added = data.get(name, type(value)())
+        if isinstance(value, list) and isinstance(added, list):
+            data[name] = value + added
+        elif isinstance(value, dict) and isinstance(added, dict):
+            data[name] = {**value, **added}
+        else:
+            return None
+    return data or None
+
+
+def _what_is_wrong(text: str, error: str) -> str:
+    """A TOML error in words, with its line."""
+    found = re.search(r"\s*\(at (?:line (\d+), column \d+|end of document)\)$", error)
+    what = error[: found.start()] if found else error
+    number = int(found[1]) if found and found[1] else 0
+    lines = text.split("\n")
+    if "overwrite" in what:  # the parser is past the line by then: look for the setting itself
+        seen: dict[str, int] = {}
+        for n, line in enumerate(lines, 1):
+            if line.lstrip().startswith("["):
+                seen = {}
+            key = re.match(r"\s*([A-Za-z0-9_-]+)\s*=", line)
+            if key and key[1] in seen:
+                return f"`{key[1]}` is in it twice, on lines {seen[key[1]]} and {n}. Delete one of them."
+            if key:
+                seen[key[1]] = n
+    line = lines[number - 1] if 0 < number <= len(lines) else ""
+    hint = ""
+    if "\\" in line and '"' in line:
+        hint = " A Windows path needs single quotes, like 'C:\\Users\\you\\Files'."
+    elif what == "Invalid value":
+        hint = " Text needs quotes around it, true, false and numbers don't."
+    where = f"on line {number}" if number else "near its end"
+    return f"there is a mistake {where}: {what[:1].lower() + what[1:]}.{hint}"
+
+
 def load_config(path: Path | None = None) -> Config:
+    """The settings. A setting of the wrong type is named in cfg.mistakes or cfg.stops; a file that can't be read
+    at all raises ConfigError."""
     path = path or config_dir() / "config.toml"
     if not path.exists():
         return Config()
-    data = tomllib.loads(path.read_text(encoding="utf-8"))
-    known = {f.name for f in fields(Config)} - {"extra"}
-    cfg = Config(**{k: v for k, v in data.items() if k in known})
+    try:
+        text = path.read_text(encoding="utf-8-sig")  # Notepad can put a byte order mark in front
+        data = _parse(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigError(f"The settings in {path} can't be read: {_what_is_wrong(text, str(exc))}") from None
+    except UnicodeDecodeError:
+        raise ConfigError(f"The settings in {path} can't be read: the file isn't saved as UTF-8. Open it in your "
+                          "editor and save it again with the encoding UTF-8.") from None
+    except OSError as exc:
+        raise ConfigError(f"The settings in {path} can't be read: {exc.strerror or exc}.") from None
+    cfg = Config()
+    _checked(cfg, data, text)
+    known = {f.name for f in fields(Config)} - NOT_SETTINGS
     cfg.extra = {k: v for k, v in data.items() if k not in known}
     return cfg
+
+
+def _is_tables(value: Any) -> bool:
+    return isinstance(value, list) and bool(value) and all(isinstance(v, dict) for v in value)
 
 
 def save_config(cfg: Config, path: Path | None = None) -> Path:
     path = path or config_dir() / "config.toml"
     private_dir(path.parent)
     lines = ["# wrong-number settings. See docs/CONFIGURATION.md.", ""]
+    tables: list[tuple[str, Any]] = []  # these go last, as TOML requires
     for f in fields(Config):
-        if f.name == "extra":
+        if f.name in NOT_SETTINGS:
             continue
-        lines.append(f"{f.name} = {_toml_value(getattr(cfg, f.name))}")
-    tables = []
+        value = getattr(cfg, f.name)
+        if f.name in cfg.wrong and value == cfg.wrong[f.name][1]:
+            value = cfg.wrong[f.name][0]  # a mistake stays as you wrote it, for you to correct
+        if f.name in ("resident", "folders") and not value:
+            continue  # with an empty one in the file, TOML doesn't let you add the table
+        if f.name == "resident" and (_is_tables(value) or isinstance(value, dict)):
+            tables.append((f.name, value))
+        else:
+            lines.append(f"{f.name} = {_toml_value(value)}")
     for k, v in cfg.extra.items():
-        if isinstance(v, dict):
-            tables.append((k, v))  # tables go last, as TOML requires
+        if isinstance(v, dict) or _is_tables(v):
+            tables.append((k, v))
         else:
             lines.append(f"{_toml_key(k)} = {_toml_value(v)}")
     for k, v in tables:
-        lines += ["", f"[{_toml_key(k)}]"] + [f"{_toml_key(kk)} = {_toml_value(vv)}" for kk, vv in v.items()]
+        key = _toml_key(k)
+        if isinstance(v, dict):
+            lines += ["", f"[{key}]"] + [f"{_toml_key(kk)} = {_toml_value(vv)}" for kk, vv in v.items()]
+            continue
+        for entry in v:  # with its own tables ([resident.commands]) after its other keys
+            lines += ["", f"[[{key}]]"]
+            lines += [f"{_toml_key(kk)} = {_toml_value(vv)}" for kk, vv in entry.items() if not isinstance(vv, dict)]
+            for kk, vv in entry.items():
+                if isinstance(vv, dict):
+                    lines += [f"[{key}.{_toml_key(kk)}]"]
+                    lines += [f"{_toml_key(kkk)} = {_toml_value(vvv)}" for kkk, vvv in vv.items()]
     _write_private(path, "\n".join(lines) + "\n")
     return path
 
@@ -438,6 +642,8 @@ class State:
                 chat = Chat(**{k: v for k, v in raw.items() if k in known})
             except (AttributeError, TypeError):
                 continue
+            if isinstance(chat.cwd, str):  # default_cwd used to be taken over with its ~, where Claude can't start
+                chat.cwd = os.path.expanduser(chat.cwd)
             if "files_folder" not in raw and isinstance(chat.name, str):
                 # From before chats had their own folder: keep the one named after the chat, where its files are
                 legacy = safe_name(chat.name)

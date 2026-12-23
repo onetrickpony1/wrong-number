@@ -7,7 +7,7 @@ import nio
 import pytest
 
 from wrong_number import cli, matrix
-from wrong_number.config import Config, load_config, save_config
+from wrong_number.config import Config, State, load_config, save_config
 
 
 def setup_args(**kw):
@@ -125,6 +125,95 @@ def run_args():
 def test_run_before_setup_says_so(capsys):
     assert cli.cmd_run(run_args()) == 2
     assert "Not set up yet" in capsys.readouterr().err
+
+
+def write_config(extra):
+    from wrong_number.config import config_dir
+    config_dir().mkdir(parents=True, exist_ok=True)
+    path = config_dir() / "config.toml"
+    path.write_text('homeserver = "http://127.0.0.1:6167"\nuser_id = "@bot:test"\nowner = "@me:test"\n'
+                    f'access_token = "sekrit"\nclaude_command = {sys.executable!r}\n{extra}\n', encoding="utf-8")
+    return path
+
+
+def test_run_with_a_broken_file_names_the_file_and_the_line(capsys):
+    path = write_config("idle_minutes = ")
+    assert cli.cmd_run(run_args()) == 2
+    err = capsys.readouterr().err
+    assert str(path) in err and "line 6" in err and "sekrit" not in err
+
+
+def test_run_stops_on_a_setting_it_cannot_do_without(capsys):
+    write_config('extra_args = "--disallowedTools Bash"')
+    assert cli.cmd_run(run_args()) == 2
+    err = capsys.readouterr().err
+    assert "`extra_args` (line 6) must be a list" in err
+
+
+def test_run_starts_with_a_lesser_mistake_and_logs_it(monkeypatch, caplog):
+    write_config('idle_minutes = "45"')
+    monkeypatch.setattr("wrong_number.control.acquire_run_lock", lambda: Lock())
+    ran = []
+
+    async def run(cfg):
+        ran.append(cfg)
+
+    monkeypatch.setattr(cli, "_run", run)
+    assert cli.cmd_run(run_args()) == 0
+    assert ran[0].idle_minutes == 45
+    assert "`idle_minutes` (line 6) must be a number" in caplog.text
+
+
+def test_the_lobby_hears_of_a_mistake_in_the_settings(monkeypatch, cfg):
+    sent = []
+
+    async def send(self, room, text, **kw):
+        sent.append((room, text))
+        return "$e"
+
+    async def run(self, bridge):
+        while not any("config.toml" in text for _, text in sent):
+            await asyncio.sleep(0.01)
+        raise matrix.SignedOut("enough")
+
+    monkeypatch.setattr(matrix, "MatrixTransport", StubTransport)
+    monkeypatch.setattr(StubTransport, "send", send, raising=False)
+    monkeypatch.setattr(StubTransport, "run", run)
+    state = State()
+    state.lobby = "!lobby:test"
+    state.save()
+    cfg.mistakes = ["`idle_minutes` must be a number."]
+    with pytest.raises(matrix.SignedOut):
+        asyncio.run(asyncio.wait_for(cli._run(cfg), 10))
+    assert any(room == "!lobby:test" and "`idle_minutes` must be" in text for room, text in sent)
+
+
+def test_the_minute_check_goes_on_after_a_step_that_fails(caplog):
+    done = []
+
+    class Stub:
+        async def reap_idle(self):
+            raise TypeError("bad setting")
+
+        async def close_stale(self):
+            done.append("close")
+
+        async def keep_residents(self):
+            done.append("residents")
+
+        async def check_quiet(self):
+            done.append("quiet")
+
+        def prune_files(self):
+            done.append("files")
+
+        def unload_if_idle(self):
+            done.append("models")
+
+    stub = Stub()
+    asyncio.run(cli._minute_check(stub, (None, stub), prune=True))
+    assert done == ["close", "residents", "quiet", "models", "files"]
+    assert "stopping quiet chats failed" in caplog.text
 
 
 def test_run_without_the_claude_command_says_so(capsys):

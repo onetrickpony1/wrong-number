@@ -444,6 +444,9 @@ after a wait or an outage.
   is answered no, so Claude never waits on a prompt you can't see.
 - If the server stops accepting the bot's sign-in, `wrong-number run` exits with code 3 and asks you to run
   `setup` again. The service file in SETUP.md doesn't restart on that code.
+- A setting of the wrong type is named and replaced by a safe value, or stops the start (see CONFIGURATION.md).
+- Each step of the minute check (idle chats, unused chats, resident chats, quiet hours, old files) is on its own, so
+  one that fails doesn't keep the others from running.
 - A second `wrong-number run` with the same settings refuses to start: the first holds an OS lock on `run.lock`,
   which the OS releases even if the bridge is killed.
 - If `state.json` can't be saved (a full disk), the lobby says so and chats carry on.

@@ -12,9 +12,10 @@ import shutil
 import signal
 import sys
 from pathlib import Path
+from typing import Any, Callable
 
 from . import __version__
-from .config import Config, State, config_dir, env, load_config, save_config
+from .config import Config, ConfigError, State, config_dir, env, load_config, save_config
 
 
 def _ask(prompt: str, default: str = "") -> str:
@@ -38,7 +39,11 @@ EXIT_SIGNED_OUT = 3  # the service file tells systemd not to restart on this one
 def cmd_setup(args: argparse.Namespace) -> int:
     from nio import AsyncClient, LoginResponse
 
-    cfg = load_config()
+    try:
+        cfg = load_config()
+    except ConfigError as exc:
+        print(f"{exc}\nNothing was changed.", file=sys.stderr)
+        return 2
     print("wrong-number setup. Press Enter to keep the value in brackets.\n")
     cfg.homeserver = (args.homeserver or _ask("Matrix server address (https://...)", cfg.homeserver)).rstrip("/")
     cfg.user_id = args.bot or _ask("Bot account, like @claude:example.org", cfg.user_id)
@@ -104,12 +109,21 @@ def cmd_setup(args: argparse.Namespace) -> int:
 
 
 def cmd_run(args: argparse.Namespace) -> int:
-    cfg = load_config()
+    path = config_dir() / "config.toml"
+    try:
+        cfg = load_config(path)
+    except ConfigError as exc:
+        print(f"{exc}\nCorrect it, then start wrong-number again.", file=sys.stderr)
+        return 2
+    if cfg.stops:
+        print("\n".join([f"wrong-number can't start with these settings in {path}:", *(f"- {s}" for s in cfg.stops),
+                         "Correct that, then start wrong-number again."]), file=sys.stderr)
+        return 2
     if not (cfg.homeserver and cfg.access_token and cfg.owner):
         print("Not set up yet. Run: wrong-number setup", file=sys.stderr)
         return 2
     if not shutil.which(cfg.claude_command) and not Path(cfg.claude_command).exists():
-        print(f"Can't find the Claude command {cfg.claude_command!r}. Set claude_command in {config_dir() / 'config.toml'}", file=sys.stderr)
+        print(f"Can't find the Claude command {cfg.claude_command!r}. Set claude_command in {path}", file=sys.stderr)
         return 2
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
@@ -117,6 +131,10 @@ def cmd_run(args: argparse.Namespace) -> int:
     )
     # nio logs every malformed event in full at warning level: anyone in a room could fill the disk
     logging.getLogger("nio").setLevel(logging.ERROR)
+    if not os.path.isdir(cfg.cwd):
+        cfg.mistakes.append(f"`default_cwd`, the folder new chats start in, doesn't exist: {cfg.cwd}")
+    for mistake in cfg.mistakes:
+        logging.warning("in %s: %s", path, mistake)
     from .control import acquire_run_lock
 
     lock = acquire_run_lock()
@@ -137,6 +155,29 @@ def cmd_run(args: argparse.Namespace) -> int:
     finally:
         lock.close()
     return 0
+
+
+async def _minute_check(bridge: Any, models: tuple = (), prune: bool = False) -> None:
+    """What is looked at every minute. Each step by itself: one that fails doesn't keep the others from running."""
+    async def unload() -> None:
+        for model in models:
+            if model:
+                model.unload_if_idle()
+
+    steps: list[tuple[str, Callable[[], Any]]] = [
+        ("stopping quiet chats", bridge.reap_idle),
+        ("closing unused chats", bridge.close_stale),
+        ("keeping resident chats open", bridge.keep_residents),
+        ("the summary after quiet hours", bridge.check_quiet),
+        ("unloading the speech models", unload),
+    ]
+    if prune:
+        steps.append(("deleting old files", lambda: asyncio.to_thread(bridge.prune_files)))
+    for what, step in steps:
+        try:
+            await step()
+        except Exception:
+            logging.exception("the minute check: %s failed", what)
 
 
 async def _run(cfg: Config) -> None:
@@ -175,6 +216,12 @@ async def _run(cfg: Config) -> None:
 
     async def reaper() -> None:
         await bridge.announce("wrong-number is online.")
+        if cfg.mistakes and state.lobby:
+            try:
+                await transport.send(state.lobby, "⚠ To correct in `config.toml` on the computer:\n\n"
+                                     + "\n".join(f"- {m}" for m in cfg.mistakes), notice=True)
+            except Exception:
+                logging.exception("telling the lobby about config.toml failed")
         try:
             await bridge.dress_all()
         except Exception:
@@ -196,19 +243,12 @@ async def _run(cfg: Config) -> None:
             try:
                 if now - last > 300:  # the clock jumped: the computer was asleep
                     await bridge.announce("Back online: the computer was asleep.")
-                last = now
-                await bridge.reap_idle()
-                await bridge.close_stale()
-                await bridge.keep_residents()
-                await bridge.check_quiet()  # quiet hours ended: the summary of what happened
-                if now // 3600 != last_prune:
-                    last_prune = now // 3600
-                    await asyncio.to_thread(bridge.prune_files)
-                for model in (transcriber, speaker):
-                    if model:
-                        model.unload_if_idle()
             except Exception:
-                logging.exception("idle check failed")
+                logging.exception("saying the computer is back failed")
+            last = now
+            hour = now // 3600
+            await _minute_check(bridge, (transcriber, speaker), prune=hour != last_prune)
+            last_prune = hour
 
     async def account_watcher() -> None:
         """Every few seconds: a Claude account switch. Its own loop, as `claude auth status` can be slow."""
