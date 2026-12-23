@@ -862,15 +862,18 @@ def to_html(markdown_text: str) -> str:
     return md.convert(markdown_text.replace(amp, "").replace("&", amp)).replace(amp, "&amp;")
 
 
+_REPLY_FALLBACK = re.compile(r"> (?:\* )?<@[^\s<>:]*:[^\s<>]+>")
+
+
 def strip_reply_fallback(body: str) -> str:
-    """Drop the quoted ``> <@user> ...`` lines some apps put before a reply."""
+    """Drop the quote older apps put before a reply: lines starting with ">", the first one naming who wrote it
+    (``> <@user:server> ...``, or ``> * <@user:server> ...`` for an emote), then an empty line. Any other line
+    starting with ">" is your own text and stays."""
+    if not _REPLY_FALLBACK.match(body):
+        return body
     lines = body.split("\n")
-    i = 0
-    while i < len(lines) and lines[i].startswith(">"):
-        i += 1
-    if i and i < len(lines) and not lines[i].strip():
-        i += 1
-    return "\n".join(lines[i:]) if i else body
+    i = next((n for n, line in enumerate(lines) if not line.startswith(">")), len(lines))
+    return "\n".join(lines[i + 1:]) if i < len(lines) and not lines[i].strip() else body
 
 
 def usage_text(info: dict[str, Any]) -> str:

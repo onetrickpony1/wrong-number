@@ -161,6 +161,17 @@ def test_reply_fallback_is_stripped():
     body = "> <@bot:x> Allow Bash?\n> more\n\nyes"
     assert render.strip_reply_fallback(body) == "yes"
     assert render.strip_reply_fallback("yes") == "yes"
+    assert render.strip_reply_fallback("> * <@bot:x> waves\n\nhi") == "hi"
+    # your own quote after it stays
+    assert render.strip_reply_fallback("> <@bot:x> one\n> two\n\n> two\nwhy?") == "> two\nwhy?"
+
+
+@pytest.mark.parametrize("body", [
+    "> the second paragraph\ndrop this one", ">_< that broke it again", "> only a quote", "> a quote\n\nand my words",
+    "> <b> is the tag I mean\n\nremove it", "> <@bot:x> no empty line after it\ndrop this one",
+])
+def test_your_own_lines_starting_with_a_quote_mark_stay(body):
+    assert render.strip_reply_fallback(body) == body
 
 
 def test_halving_long_messages():
