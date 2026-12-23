@@ -143,6 +143,21 @@ def test_claudes_question_comes_as_a_poll_and_a_vote_answers_it(make_bridge):
     run(go())
 
 
+def test_a_poll_shows_claudes_words_without_escapes(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        room = await chat(b, s)
+        live = b._live(s.chats[room])
+        asked = asyncio.create_task(b._ask_permission(live, "AskUserQuestion", {"questions": [{
+            "question": "Keep my_module.py?", "options": [{"label": "keep_it"}, {"label": "[drop] it"}]}]}))
+        await t.wait_for(lambda: t.polls)
+        assert t.polls[0] == (room, "Keep my_module.py?", ["keep_it", "[drop] it"])
+        await b.on_poll_vote(room, OWNER, "$poll1", ["1"])
+        assert (await asked).updated_input["answers"] == {"Keep my_module.py?": "keep_it"}
+        await b.shutdown()
+    run(go())
+
+
 def test_a_typed_answer_ends_the_question_poll(make_bridge):
     async def go():
         b, t, s = make_bridge()

@@ -860,9 +860,9 @@ class MatrixTransport:
         what = "calls" if ring else {"m.sticker": "stickers", "m.call.invite": "calls"}.get(kind)
         if what is None and isinstance(event, (RoomMessageUnknown, RoomMessageNotice)):
             msgtype = str(content.get("msgtype") or "")
-            what = {"m.location": "locations", "m.notice": "notices"}.get(msgtype, f"`{render.plain(msgtype, 40)}` messages")
+            what = {"m.location": "locations", "m.notice": "notices"}.get(msgtype, f"{render.code_line(msgtype, 40)} messages")
         if what is None:
-            what = f"`{render.plain(kind, 60)}` events"
+            what = f"{render.code_line(kind, 60)} events"
         await self.bridge.on_unreadable(room.room_id, event.sender, what)
 
     async def _on_reaction(self, room: MatrixRoom, event: ReactionEvent) -> None:
@@ -1048,7 +1048,7 @@ def _network_error(exc: BaseException) -> bool:
 def _message(text: str, notice: bool) -> dict:
     return {
         "msgtype": "m.notice" if notice else "m.text",
-        "body": text,
+        "body": render.plain_body(text),
         "format": "org.matrix.custom.html",
         "formatted_body": render.to_html(text),
     }

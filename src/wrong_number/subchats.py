@@ -162,7 +162,7 @@ def finished_line(agent: Subagent) -> str:
     else:
         line = f"■ Stopped after {agent.elapsed()}, {tools}."
     if agent.output_file:
-        line += f"\nFull log on the computer: `{render.plain(agent.output_file, 300)}`"
+        line += f"\nFull log on the computer: {render.code_line(agent.output_file, 300)}"
     return line
 
 

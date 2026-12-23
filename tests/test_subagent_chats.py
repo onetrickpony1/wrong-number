@@ -290,6 +290,15 @@ def test_a_burst_of_subagents_is_paced(make_bridge, monkeypatch):
     run(go())
 
 
+def test_the_log_path_is_shown_as_it_is():
+    activity = Activity()
+    activity.feed(agent_event("a1"))
+    agent = activity.find(1)
+    agent.status, agent.output_file = "completed", "/tmp/my_logs/agent`1`_out.log"
+    for text in (subchats.finished_line(agent), activity.agent_detail(1)[0]):
+        assert text.endswith("``/tmp/my_logs/agent`1`_out.log``")
+
+
 def test_reports_lose_the_hand_back_frame():
     framed = ("<tools-used-before-summary>Read</tools-used-before-summary>\n  \n"
               "[Subagent hand-back] The text below is the final report. The report follows:\n"

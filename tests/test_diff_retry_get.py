@@ -1,10 +1,14 @@
 """!diff (what changed in the chat's folder), !retry (send your last message again) and !get (a file to the phone)."""
 import asyncio
 import os
+import re
 import subprocess
+from html import unescape
 from pathlib import Path
 
 import pytest
+
+from wrong_number import render
 
 OWNER = "@me:test"
 ROOM = "!room1:test"
@@ -49,6 +53,33 @@ def test_diff_summarises_and_attaches_the_full_diff(make_bridge, tmp_path):
         assert "M a.txt" in text and "?? new.txt" in text and "1 file changed" in text
         assert len(t.files) == 1 and t.files[0][1].endswith("changes.diff")
         assert "+two" in Path(t.files[0][1]).read_text()
+        await b.shutdown()
+    run(go())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a Windows file name can't have a backtick fence and quotes")
+def test_diff_shows_file_names_as_they_are(make_bridge, tmp_path):
+    repo = tmp_path / "my_repo*"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    (repo / "my_module.py").write_text("one\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "x")
+
+    async def go():
+        b, t, s = make_bridge()
+        await chat(b, s, repo)
+        await b.on_message(ROOM, OWNER, "!diff")
+        assert sent(t)[-1] == f"No changes in `{repo}`."
+        (repo / "my_module.py").write_text("two\n")
+        (repo / "a```b <i>.txt").write_text("x")
+        await b.on_message(ROOM, OWNER, "!diff")
+        html = render.to_html(sent(t)[-1])
+        assert "M my_module.py\n" in html and "my_module.py | 2" in html and "\\" not in html
+        assert "a```b &lt;i&gt;.txt" in html and html.count("<pre>") == 2
+        (repo / ".git").rename(repo / "git_gone")
+        await b.on_message(ROOM, OWNER, "!diff")
+        assert sent(t)[-1].startswith(f"`{repo}` isn't a git folder")
         await b.shutdown()
     run(go())
 
@@ -190,6 +221,29 @@ def test_get_refuses_folders_missing_empty_big_and_special(make_bridge, tmp_path
         assert not t.files
         out = sent(t)[1:]
         assert len([x for x in out if "didn't send" in x or "No file" in x or "folder" in x or "regular" in x]) == 5
+        await b.shutdown()
+    run(go())
+
+
+@pytest.mark.parametrize("name", ["my_secret_key.pem", "a_b/" * 30 + "x_y.pem"])
+def test_the_force_hint_can_be_copied(make_bridge, tmp_path, name):
+    work = tmp_path / "work"
+    (work / name).parent.mkdir(parents=True)
+    (work / name).write_text("x")
+
+    async def go():
+        b, t, s = make_bridge()
+        await chat(b, s, work)
+        await b.on_message(ROOM, OWNER, f"!get {name}")
+        assert not t.files
+        hint = re.findall(r"<code>(.*?)</code>", render.to_html(sent(t)[-1]))[-1]
+        await b.on_message(ROOM, OWNER, unescape(hint))
+        assert [Path(p).name for _, p, _ in t.files] == [Path(name).name]
+        await b.on_message(ROOM, OWNER, "!get no_such_*file*.txt")
+        assert sent(t)[-1] == "No file at `no_such_*file*.txt`."
+        # a name that can't be shown exactly isn't offered for copying
+        await b.on_message(ROOM, OWNER, "!get \u202ekey.pem")
+        assert "send `!get --force` and then the same path" in sent(t)[-1] and "\u202e" not in sent(t)[-1]
         await b.shutdown()
     run(go())
 

@@ -645,14 +645,14 @@ def cmd_open(args: argparse.Namespace) -> int:
 def _print_item(kind: str, text: str, event_id: str, shown: dict) -> None:
     import re
 
-    from .render import reveal
+    from .render import plain_body, reveal
 
     # Escape codes in Claude's text could hide or rewrite what the terminal shows (or set the
     # clipboard), so every control character is shown as a marker, not passed through.
     text = reveal(text)
 
     def plain(t: str) -> str:
-        return re.sub(r"\*\*(.+?)\*\*", r"\1", t)
+        return re.sub(r"\*\*(.+?)\*\*", r"\1", plain_body(t))
 
     if kind == "terminal":
         return  # what was typed here

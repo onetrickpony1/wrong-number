@@ -149,14 +149,49 @@ def inline_code(text: str) -> str:
 
 
 def plain(text: str, limit: int = 200) -> str:
-    """Untrusted text as one plain line: no markdown, no line breaks, no padding."""
+    """Untrusted text as one plain line: no markdown, no line breaks, no padding.
+
+    For normal text only, where to_html and plain_body take the backslashes away again. In code they would show:
+    use code_line there, and one_line where nothing is Markdown (a poll, a file name)."""
     text = re.sub(r"\s+", " ", reveal(str(text))).strip()
     if len(text) > limit:
         text = text[: limit - 1] + "…"
     # Only what can start formatting mid-line (and # or a list marker at the start), so the
     # plain-text copy apps show in notifications stays readable
     text = re.sub(r"([\\`*_\[\]|~<>])", r"\\\1", text)
-    return re.sub(r"^([#+\-]|\d+\.)", r"\\\1", text)
+    return re.sub(r"^(\d+(?=\.)|(?=[#+\-]))", r"\1\\", text)
+
+
+ESCAPABLE = "\\`*_{}[]()>#+-.!~<|"  # what a backslash takes the meaning of, in to_html and plain_body
+_ESCAPE_OR_CODE = re.compile(r"\\([" + re.escape(ESCAPABLE) + r"])|(`+)(?:(?!`).+?(?<!`)\2(?!`))?", re.S)
+
+
+def plain_body(text: str) -> str:
+    """Markdown for a message's plain body, which notifications and some apps show as it is: as written, but
+    without the backslashes that only escape. Those in code are part of it and stay."""
+    out: list[str] = []
+    prose: list[str] = []
+    fence: tuple[str, int] | None = None
+
+    def flush() -> None:
+        out.append(_ESCAPE_OR_CODE.sub(lambda m: m.group(1) or m.group(), "\n".join(prose)))
+        prose.clear()
+
+    for line in text.split("\n"):
+        opened = fence_open(line.lstrip(" \t")) if fence is None else None
+        if fence is None and opened is None and line.strip() and not line.startswith(("    ", "\t")):
+            prose.append(line)
+            continue
+        if prose:
+            flush()
+        out.append(line)
+        if fence is None:
+            fence = opened
+        elif fence_closes(line.lstrip(" \t"), fence):
+            fence = None
+    if prose:
+        flush()
+    return "\n".join(out)
 
 
 def command_view(command: str, limit: int = 3000) -> tuple[str, bool]:
@@ -206,9 +241,9 @@ def tool_summary(name: str, tool_input: dict[str, Any], limit: int = 200) -> str
     shown_name = tool_name(name)
     for key in ("command", "file_path", "path", "pattern", "url", "query", "description", "prompt"):
         if key in tool_input and tool_input[key]:
-            return f"{shown_name}: {_one_line(tool_input[key], limit)}"
+            return f"{shown_name}: {code_line(tool_input[key], limit)}"
     if tool_input:
-        return f"{shown_name}: {_one_line(tool_input, limit)}"
+        return f"{shown_name}: {code_line(tool_input, limit)}"
     return shown_name
 
 
@@ -226,7 +261,9 @@ def one_line(text: Any, limit: int = 200) -> str:
     return text[: limit - 1] + "…" if len(text) > limit else text
 
 
-def _one_line(value: Any, limit: int) -> str:
+def code_line(value: Any, limit: int = 200) -> str:
+    """Untrusted text as inline code on one line, hidden characters shown, cut to limit: for names, paths and
+    commands, which must show exactly as they are."""
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
     text = reveal(text.strip()).replace("\r", "").replace("\n", "⏎")
     if len(text) > limit:
@@ -929,6 +966,8 @@ def to_html(markdown_text: str) -> str:
     md.preprocessors.deregister("html_block")
     md.inlinePatterns.deregister("html")
     md.inlinePatterns.deregister("entity")
+    # Python-Markdown knows fewer escapes than plain() writes: the other backslashes would show
+    md.ESCAPED_CHARS = list(dict.fromkeys([*md.ESCAPED_CHARS, *ESCAPABLE]))
     from markdown.treeprocessors import Treeprocessor
 
     class _Sanitize(Treeprocessor):

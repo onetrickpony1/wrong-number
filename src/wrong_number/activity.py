@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .context import clean
-from .render import one_line, plain, tool_summary
+from .render import code_line, one_line, plain, tool_summary
 
 AGENT_TOOLS = ("Agent", "Task")
 MAX_LINES = 12
@@ -315,7 +315,7 @@ class Activity:
         else:
             head = f"**{number}. {plain(a.kind, 60)}: {plain(a.description, 120)}**, {a.status}, {a.tools} tools, {a.elapsed()}"
         if a.output_file:
-            head += f"\nFull log: `{a.output_file}`"
+            head += f"\nFull log: {code_line(a.output_file, 300)}"
         if a.result:
             body = a.result
         elif a.running:

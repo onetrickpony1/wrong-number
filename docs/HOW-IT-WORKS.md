@@ -440,6 +440,9 @@ after a wait or an outage.
 
 - Each Matrix event is handled in its own task. A failure is logged and never stops the bridge, and each room's
   messages are still handled in order.
+- Text from Claude, files and commands that goes into one of the bridge's own lines is escaped, or shown as code
+  when it is a name, path or command. A message's plain body, which notifications and some apps show, is the same
+  Markdown without those escapes.
 - Long messages are split to stay under Matrix's event size limit. A code block across a cut is closed, and
   opened again with its language in the next part. If a question can't be delivered, the request is answered
   no, so Claude never waits on a prompt you can't see.

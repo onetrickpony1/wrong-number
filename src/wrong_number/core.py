@@ -249,7 +249,7 @@ def _run_vcs(cwd: Path, args: list[str], limit: int,
 def _git_changes(cwd: Path, limit: int) -> "str | tuple[str, str, str, bool]":
     """(status, stat, diff, cut) for the folder, or a sentence saying why there is none."""
     if not cwd.is_dir():
-        return f"The folder `{render.plain(str(cwd), 200)}` doesn't exist."
+        return f"The folder {render.code_line(str(cwd))} doesn't exist."
     try:
         code, out, _ = _run_vcs(cwd, ["rev-parse", "--is-inside-work-tree"], 100)
     except FileNotFoundError:
@@ -257,7 +257,7 @@ def _git_changes(cwd: Path, limit: int) -> "str | tuple[str, str, str, bool]":
     except OSError as exc:
         return f"I couldn't run git: {exc}."
     if code != 0 or out.strip() != "true":
-        return f"`{render.plain(str(cwd), 200)}` isn't a git folder, so there is nothing to compare."
+        return f"{render.code_line(str(cwd))} isn't a git folder, so there is nothing to compare."
     try:
         # What a repo's own config could run: filter programs (for every changed file) and, through a lazy fetch,
         # transports. Blank the repo's filters (your own global ones stay, so LFS files don't look changed) and
@@ -690,12 +690,12 @@ class Bridge(NotifyControls, Posts):
                 near = near_commands(word, chat_words() | own.keys())
                 if near:
                     # A mistyped command: never a prompt or an answer, and never run on a guess
-                    await self.t.send(room_id, f"`!{render.plain(word, 40)}` isn't a command, so Claude didn't get "
+                    await self.t.send(room_id, f"{render.code_line('!' + word, 41)} isn't a command, so Claude didn't get "
                                       f"it. Did you mean {_or_list([f'`!{n}`' for n in near])}? To send it to Claude "
                                       "as it is, start it with `!!`.", notice=True, quiet=True)
                     return
             if terminal and known and not terminal_may(word, [] if word == "close" else parts[1:]):
-                await self.t.send(room_id, f"`{render.plain(text, 60)}` {TERMINAL_REFUSED}", notice=True, quiet=True)
+                await self.t.send(room_id, f"{render.code_line(text, 60)} {TERMINAL_REFUSED}", notice=True, quiet=True)
                 return
             if terminal and not known and live.waiting:
                 await self.t.send(room_id, TERMINAL_NOT_ANSWER, notice=True, quiet=True)
@@ -2016,9 +2016,9 @@ class Bridge(NotifyControls, Posts):
         elif cmd and cmd not in LOBBY_COMMANDS:
             near = near_commands(cmd, LOBBY_COMMANDS)
             rest = text.split(None, 1)[1] if len(near) == 1 and len(words) > 1 else ""
-            guess = (f"Did you mean `{near[0]} {render.plain(rest, 60)}`?" if rest
+            guess = (f"Did you mean {render.code_line(f'{near[0]} {rest}', 70)}?" if rest
                      else f"Did you mean {_or_list([f'`{n}`' for n in near])}?" if near
-                     else f"`{render.plain(cmd, 40)}` isn't a command here.")
+                     else f"{render.code_line(cmd, 40)} isn't a command here.")
             await self.t.send(self.state.lobby, f"{guess} `help` lists everything.", notice=True)
         else:
             await self.t.send(self.state.lobby, LOBBY_HELP, notice=True)
@@ -2593,16 +2593,16 @@ class Bridge(NotifyControls, Posts):
             return
         status, stat, diff, cut = result
         if not status.strip():
-            await self.t.send(room, f"No changes in `{render.plain(str(cwd), 200)}`.", notice=True)
+            await self.t.send(room, f"No changes in {render.code_line(str(cwd))}.", notice=True)
             return
-        lines = [render.plain(ln, 200).replace("```", "'" * 3) for ln in status.splitlines()]
+        lines = [render.one_line(ln) for ln in status.splitlines()]
         shown = lines[:DIFF_LINES] + ([f"... and {len(lines) - DIFF_LINES} more"] if len(lines) > DIFF_LINES else [])
-        text = "**Changes in this folder**\n```\n" + "\n".join(shown) + "\n```"
+        text = "**Changes in this folder**\n" + render.code_block("\n".join(shown))
         if stat.strip():
-            sl = [render.plain(ln, 200).replace("```", "'" * 3) for ln in stat.splitlines()]
+            sl = [render.one_line(ln) for ln in stat.splitlines()]
             if len(sl) > DIFF_LINES:
                 sl = sl[:DIFF_LINES - 1] + sl[-1:]
-            text += "\n```\n" + "\n".join(sl) + "\n```"
+            text += "\n" + render.code_block("\n".join(sl))
         if cut:
             text += "\nThe diff is cut short, because it is very large."
         await self.t.send(room, render.cut_text(text, 6000))
@@ -2619,37 +2619,39 @@ class Bridge(NotifyControls, Posts):
         if not raw:
             await self.t.send(room, "Use `!get PATH`, a path in this chat's folder or a full one.", notice=True)
             return
-        shown = render.plain(raw, 100)
+        shown = render.code_line(raw, 100)
         base = Path(live.chat.cwd).expanduser()
         given = Path(raw).expanduser()
         given = given if given.is_absolute() else base / given
         try:
             real = await asyncio.to_thread(given.resolve)
         except (OSError, RuntimeError) as exc:
-            await self.t.send(room, f"I can't read `{shown}`: {exc}.", notice=True)
+            await self.t.send(room, f"I can't read {shown}: {render.plain(str(exc), 200)}.", notice=True)
             return
         why = None if force else secret_reason(given, real)
         if why:
-            await self.t.send(room, f"I didn't send `{shown}`: {why}. If you do want it, send `!get --force {shown}`.",
-                              notice=True)
+            # Whole and exact, so it can be copied; when it can't be shown like that, say what to send
+            again = (render.inline_code(f"!get --force {raw}") if len(raw) <= 1000 and render.reveal(raw) == raw
+                     else "`!get --force` and then the same path")
+            await self.t.send(room, f"I didn't send {shown}: {why}. If you do want it, send {again}.", notice=True)
             return
         try:
             st = await asyncio.to_thread(real.stat)
         except OSError:
-            await self.t.send(room, f"No file at `{shown}`.", notice=True)
+            await self.t.send(room, f"No file at {shown}.", notice=True)
             return
         import stat as stat_mod
 
         if stat_mod.S_ISDIR(st.st_mode):
-            await self.t.send(room, f"`{shown}` is a folder. Send a file.", notice=True)
+            await self.t.send(room, f"{shown} is a folder. Send a file.", notice=True)
             return
         if not stat_mod.S_ISREG(st.st_mode):
-            await self.t.send(room, f"`{shown}` isn't a regular file.", notice=True)
+            await self.t.send(room, f"{shown} isn't a regular file.", notice=True)
             return
         try:
             await self.send_file(room, str(real), "")
         except (OSError, PermissionError, LookupError, RuntimeError) as exc:
-            await self.t.send(room, f"I didn't send `{shown}`: {render.plain(str(exc), 200)}.", notice=True)
+            await self.t.send(room, f"I didn't send {shown}: {render.plain(str(exc), 200)}.", notice=True)
     async def _chat_spinoff(self, live: Live, cmd: str, name: str) -> None:
         """!fork NAME: a new chat on a copy of this chat's conversation. !new NAME: a fresh chat in its folder."""
         room, chat = live.chat.room_id, live.chat
@@ -3176,9 +3178,9 @@ class Bridge(NotifyControls, Posts):
                 poll = None
                 if self.cfg.question_polls and 2 <= options <= polls.MAX_ANSWERS and not q.get("multiSelect"):
                     # A vote sends one response per tap, so a multiple-choice poll would answer at the first tap
-                    labels = [render.plain(o.get("label", ""), 200) or str(n)
+                    labels = [render.one_line(o.get("label", "")) or str(n)  # a poll shows its text as it is
                               for n, o in enumerate(q.get("options") or [], 1)]
-                    poll = (render.plain(q.get("question", "") or "Claude's question", 300), labels)
+                    poll = (render.one_line(q.get("question", "") or "Claude's question", 300), labels)
                 reply = await self._ask(live, render.question_prompt(q, i, len(questions)), keys, kind="question",
                                         poll=poll)
                 answer = render.parse_question_reply(q, reply)

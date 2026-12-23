@@ -98,6 +98,20 @@ def test_a_long_reply_in_a_three_byte_script_keeps_its_code_across_the_split(cfg
     run(go())
 
 
+def test_neither_body_shows_the_backslashes_that_escape(cfg, tmp_path):
+    async def go():
+        tr = _transport(cfg, tmp_path)
+        text = f"{render.plain('Clean ~/old | my_logs')} {render.code_line('my_x.py')}"
+        await tr.send(ROOM, text)
+        await tr.edit(ROOM, "$sent1", text)
+        new = tr.sent[1][2]["m.new_content"]
+        for content in (tr.sent[0][2], new):
+            assert content["body"] == "Clean ~/old | my_logs `my_x.py`"
+            assert content["formatted_body"] == "<p>Clean ~/old | my_logs <code>my_x.py</code></p>"
+        assert tr.sent[1][2]["body"] == "* " + new["body"]
+    run(go())
+
+
 def test_a_long_question_in_a_three_byte_script_can_be_marked_answered(cfg, tmp_path):
     mark = "**→ Allowed**"
 
