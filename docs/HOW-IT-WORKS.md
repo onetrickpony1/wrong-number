@@ -485,6 +485,10 @@ in memory only, as Claude starts again after a restart anyway.
 - A `claude` process that writes garbage, a line over 64 MB, or leaves a helper holding its output open is
   stopped and reported; it never freezes the chat.
 - The sync position is saved as soon as anything arrives, so nothing is handled twice after a crash.
+- `state.json` also keeps, per chat, whether Claude is at work (`working`) and how many messages haven't reached it yet
+  (`on_way`). Still set at the start, a restart or a power cut came in between: the chat is told that the reply was cut
+  off, or that messages didn't reach Claude, and to send them again. Nothing is sent again by itself, as Claude may have
+  done half of it.
 - If the Matrix server can't be reached (it restarts, the network drops), the bridge keeps trying every 2 to 60
   seconds from the saved sync position. Chats and their Claude sessions keep running meanwhile. After an outage of more
   than a minute the lobby says it is back in touch.

@@ -486,6 +486,8 @@ class Chat:
     # own commands sent while Claude worked: {"word", "args", "sent" (time.time()), "after_fresh": sent while a fresh
     # start waited, "started": it is running, so it isn't run again after a restart}
     own_pending: list[dict[str, Any]] = field(default_factory=list)
+    working: bool = False  # Claude is at work here; still set at the start, a stop of wrong-number cut it off
+    on_way: int = 0  # messages that haven't reached Claude yet; the same goes for them
     cut_off: str = ""  # what the chat is still to be told about a restart (core.Bridge.after_restart)
 
 

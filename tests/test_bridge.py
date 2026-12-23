@@ -1,5 +1,7 @@
 import asyncio
 
+import pytest
+
 from wrong_number.config import Chat
 
 OWNER = "@me:test"
@@ -201,4 +203,132 @@ def test_a_wake_during_shutdown_starts_no_claude(make_bridge):
         assert any(x.endswith("PR #12 is ready") for x in t.texts(room))
         live = b.live.get(room)
         assert live is None or live.session is None or not live.session.running
+    run(go())
+
+
+# a restart of wrong-number while something is under way
+
+CUT_OFF = "wrong-number restarted while Claude was working, so this reply was cut off."
+NOT_THERE = "wrong-number restarted before Claude got the last message here."
+
+
+async def at_work(make_bridge, steps="off"):
+    b, t, s = make_bridge()
+    await b.on_message(s.lobby, OWNER, "new c")
+    room = s.find("c").room_id
+    s.chats[room].steps = steps
+    await b.on_message(room, OWNER, "hold")
+    await t.until(lambda: b.live[room].session and b.live[room].session.busy)
+    return b, t, s, room
+
+
+async def restarted(make_bridge, room, saved=None):
+    """A new bridge on the same state.json. Returns it, and what it says in the chat by itself."""
+    b, t, s = make_bridge()
+    if saved is not None:
+        s.path.write_text(saved)
+        b, t, s = make_bridge()
+    await b.after_restart()
+    await t.until(lambda: not b._tasks)
+    return b, t, s, t.texts(room)
+
+
+@pytest.mark.parametrize("how", ["restart", "power cut"])
+def test_a_reply_cut_off_by_a_restart_is_said_once(make_bridge, how):
+    async def go():
+        b, t, s, room = await at_work(make_bridge)
+        await t.until(lambda: s.chats[room].session_id)
+        saved = s.path.read_text() if how == "power cut" else None
+        await b.shutdown()
+        b, t, s, said = await restarted(make_bridge, room, saved)
+        assert len(said) == 1 and said[0].startswith(CUT_OFF) and "ask Claude to carry on" in said[0]
+        assert t.sent[-1][2] is False  # it buzzes, as you are waiting
+        await b.on_message(room, OWNER, "again")
+        await t.wait_for(lambda: "resumed echo:again" in t.texts(room))
+        await t.until(lambda: not b.live[room].session.busy)
+        await b.shutdown()
+        b, t, s, said = await restarted(make_bridge, room)
+        assert said == []
+        await b.shutdown()
+    run(go())
+
+
+@pytest.mark.parametrize("end", ["done", "!stop", "crash", "!restart"])
+def test_a_turn_that_ended_before_the_restart_is_not_called_cut_off(make_bridge, end):
+    async def go():
+        b, t, s, room = await at_work(make_bridge)
+        if end == "crash":
+            b.live[room].session.proc.kill()
+            await t.wait_for(lambda: any(x.startswith("Claude stopped") for x in t.texts(room)))
+        else:
+            await b.on_message(room, OWNER, "release" if end == "done" else end)
+        await t.until(lambda: not s.chats[room].working)
+        await b.shutdown()
+        b, t, s, said = await restarted(make_bridge, room)
+        assert said == []
+        await b.shutdown()
+    run(go())
+
+
+def test_a_message_that_hadnt_reached_claude_is_said_after_a_restart(make_bridge, tmp_path):
+    async def go():
+        b, t, s = make_bridge()
+        await b.on_message(s.lobby, OWNER, "new c")
+        room = s.find("c").room_id
+        coming = asyncio.Event()
+
+        async def download(folder):
+            coming.set()
+            await asyncio.Event().wait()
+        sending = asyncio.create_task(b.on_media(room, OWNER, "file", download, "a.txt", "text/plain"))
+        await coming.wait()
+        sending.cancel()  # as when the transport stops
+        await asyncio.gather(sending, return_exceptions=True)
+        await b.shutdown()
+        b, t, s, said = await restarted(make_bridge, room)
+        assert len(said) == 1 and said[0].startswith(NOT_THERE)
+        await b.shutdown()
+        # Held for a fresh start: the reply was cut off too, and the next message opens the new conversation
+        b, t, s, room = await at_work(make_bridge)
+        await b.on_message(room, OWNER, "!fresh")
+        await b.on_message(room, OWNER, "Plan a week of dinners")
+        await b.shutdown()
+        b, t, s = make_bridge()
+        await b.on_message(room, OWNER, "next")  # before the bridge got to say it: it still comes first
+        await b.after_restart()
+        await t.wait_for(lambda: "echo:next" in t.texts(room))
+        said = t.texts(room)
+        assert said[0].startswith(CUT_OFF) and "carry on" not in said[0] and NOT_THERE in said[0]
+        assert sum(CUT_OFF in x for x in said) == 1 and "dinners" not in " ".join(said)
+        await b.shutdown()
+    run(go())
+
+
+def test_a_message_that_comes_as_wrong_number_stops_starts_nothing(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        await b.on_message(s.lobby, OWNER, "new c")
+        room = s.find("c").room_id
+        await b.shutdown()
+        await b.on_message(room, OWNER, "hello")
+        assert b.live[room].session is None
+        b, t, s, said = await restarted(make_bridge, room)
+        assert len(said) == 1 and said[0].startswith(NOT_THERE)
+        await b.on_message(room, OWNER, "!close")
+        assert not (s.chats[room].on_way or s.chats[room].working)
+        await b.shutdown()
+    run(go())
+
+
+def test_closing_a_chat_says_which_message_hadnt_reached_claude(make_bridge):
+    async def go():
+        b, t, s, room = await at_work(make_bridge)
+        await b.on_message(room, OWNER, "!fresh")
+        await b.on_message(room, OWNER, "Plan a week of dinners")
+        await b.on_message(room, OWNER, "!close")
+        assert t.texts(room)[-1].startswith("Your last message hadn't reached Claude. Chat closed.")
+        await b.shutdown()
+        b, t, s, said = await restarted(make_bridge, room)
+        assert said == []
+        await b.shutdown()
     run(go())

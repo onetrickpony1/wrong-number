@@ -768,12 +768,27 @@ class Bridge(NotifyControls, Posts):
         message = Message(arrived)
         if live is not None:
             live.coming.add(message)
+            self._note_work(live)
+        cut_off = False
         try:
             async with self._inbox.setdefault(room_id, asyncio.Lock()):
                 yield
+        except asyncio.CancelledError:  # wrong-number is stopping: it stays counted, so the chat hears of it
+            cut_off = True
+            raise
         finally:
-            if live is not None:
+            if live is not None and not cut_off:
                 live.coming.discard(message)
+                self._note_work(live)
+
+    def _note_work(self, live: Live, working: bool | None = None) -> None:
+        """Keep in state.json whether Claude is at work in a chat (working; None: as it was) and how many messages are
+        still on their way to it, so that a chat hears what a restart or a power cut has cut off (_left_over)."""
+        chat, on_way = live.chat, len(live.coming.union(live.held))
+        working = chat.working if working is None else working
+        if (chat.working, chat.on_way) != (working, on_way):
+            chat.working, chat.on_way = working, on_way
+            self._save()
 
     def remember(self, room_id: str, event_id: str, role: str, text: str) -> None:
         """Keep a message of a chat (not the lobby, a mirror or a subagent chat) for quoting when you reply to it."""
@@ -2035,6 +2050,14 @@ class Bridge(NotifyControls, Posts):
                    and all(isinstance(a, str) for a in c["args"]) and isinstance(c.get("sent"), (int, float))]
         chat.own_pending = [c for c in waiting if not c.get("started") and not chat.closed]
         notes = [chat.cut_off] if isinstance(chat.cut_off, str) and chat.cut_off else []
+        if chat.working is True:
+            notes.append("wrong-number restarted while Claude was working, so this reply was cut off. Send your message "
+                         "again" + (", or ask Claude to carry on." if chat.session_id and not chat.fresh_pending else "."))
+        if isinstance(chat.on_way, int) and chat.on_way > 0:
+            notes.append("wrong-number restarted before Claude got " + (
+                "the last message here. Send it again." if chat.on_way == 1
+                else f"the last {chat.on_way} messages here. Send them again."))
+        chat.working, chat.on_way = False, 0
         notes += [f"`!{render.plain(c['word'], 40)}` was running when wrong-number stopped, so it may be half done. Send "
                   "it again if it still needs doing." for c in waiting if c.get("started")]
         chat.cut_off = "" if chat.closed else "\n\n".join(notes)
@@ -2042,7 +2065,7 @@ class Bridge(NotifyControls, Posts):
     async def after_restart(self) -> None:
         """Once at the start: tell each chat what the stop of wrong-number cut off, and do what waited there."""
         for chat in self.state.open_chats():
-            if chat.cut_off or chat.fresh_pending or chat.own_pending:
+            if chat.cut_off or chat.fresh_pending or chat.own_pending:  # working and on_way are in cut_off by now
                 live = self._live(chat)
                 await self._tell_cut_off(live)
                 self._spawn(self.apply_fresh(live))
@@ -2423,6 +2446,7 @@ class Bridge(NotifyControls, Posts):
             live.stopped_at = live.user_stopped_at = time.monotonic()
             _stop_reply(live)
             if live.session and live.session.running and live.session.busy:
+                self._note_work(live, working=False)  # you don't wait for this reply any more
                 await live.session.interrupt()
                 await self.t.send(room, "Stopping.", notice=True)
             elif on_its_way and not answered:
@@ -2873,6 +2897,7 @@ class Bridge(NotifyControls, Posts):
         message.content, message.voice = text, voice
         message.program, message.words = program, words
         live.held.append(message)
+        self._note_work(live)
         if live.chat.cut_off:
             await self._tell_cut_off(live)  # before the answer to this, when it comes before after_restart does
         if self._next_step(live) != "held":
@@ -2889,8 +2914,8 @@ class Bridge(NotifyControls, Posts):
         async with live.life_lock:
             started_for = None
             while live.held:
-                if live.chat.closed or self.live.get(live.chat.room_id) is not live:
-                    return
+                if self.closing or live.chat.closed or self.live.get(live.chat.room_id) is not live:
+                    return  # after the restart, or as it closes, the chat hears that these didn't reach Claude
                 message = live.held[0]
                 text = message.content
                 if message.arrived < live.user_stopped_at:
@@ -2898,6 +2923,8 @@ class Bridge(NotifyControls, Posts):
                     live.held.pop(0)
                     preview = text if isinstance(text, str) else "your file"
                     await self.t.send(live.chat.room_id, f"Not sent to Claude, because you sent !stop after it: {render.plain(preview, 80)}", notice=True)
+                    live.coming.discard(message)
+                    self._note_work(live)
                     continue
                 if live.fresh_pending:
                     return  # apply_fresh calls this again after the fresh start
@@ -2909,6 +2936,8 @@ class Bridge(NotifyControls, Posts):
                     # From here nothing waits until the session counts as busy, so a !stop comes either before this
                     # (and the message isn't sent) or after it (and interrupts the turn)
                     live.held.pop(0)
+                    live.coming.discard(message)
+                    self._note_work(live, working=True)
                     # A spoken reply only when your latest message was a voice message. A program's message leaves
                     # that alone while Claude works on yours
                     if not (message.program and live.session is not None and live.session.busy):
@@ -2921,7 +2950,9 @@ class Bridge(NotifyControls, Posts):
                 except OSError as exc:  # includes BrokenPipeError and a missing command
                     if live.held and live.held[0] is message:
                         live.held.pop(0)
+                        live.coming.discard(message)
                     await self._not_reached(live, text, exc)
+                    self._note_work(live, working=False)
 
     async def _not_reached(self, live: Live, text: str | list[dict[str, Any]], exc: OSError) -> None:
         """A message couldn't be handed to Claude: tidy up after its process and say so. Called with live.life_lock
@@ -3137,6 +3168,8 @@ class Bridge(NotifyControls, Posts):
                                               suggestions=req.get("permission_suggestions"))
 
         async def busy(on: bool) -> None:
+            if current():  # when it stops by itself, once that has been reported (ended)
+                self._note_work(live, working=on)
             if on:
                 # Synchronous, before any await, so a turn ending at the same moment
                 # has already taken its snapshot.
@@ -3183,6 +3216,8 @@ class Bridge(NotifyControls, Posts):
                     msg += "\n\n" + render.code_block(stderr[-1500:])
                 self.note_away(live.chat, "error")
                 await self.t.send(room, msg, notice=not self.buzzes(live.chat, "question"))
+                if live.session is None:
+                    self._note_work(live, working=False)
                 if self._next_step(live):
                     self._spawn(self.apply_fresh(live))  # what waited for the reply that never came
 
@@ -3674,6 +3709,8 @@ class Bridge(NotifyControls, Posts):
         self._drop_polls(live)
         live.stopped_at = time.monotonic()
         _stop_reply(live)
+        if session is not None and not self.closing:  # when closing, the chat hears after the restart what was cut off
+            self._note_work(live, working=False)
         if session is not None:
             self.subchats.parent_stopped(live.chat.room_id)
             live.activity.stop_running()  # background ones too, with or without a subagent chat
@@ -3715,6 +3752,11 @@ class Bridge(NotifyControls, Posts):
         live = self.live.pop(chat.room_id, None)
         if live:
             await self._stop_session(live, everything=True)
+            if unread := len(live.coming.union(live.held)):
+                why += f"Your last {f'{unread} messages' if unread > 1 else 'message'} hadn't reached Claude. "
+            live.coming.clear()
+            live.held.clear()
+            self._note_work(live, working=False)
         self.subchats.close_chat(chat.room_id, chat.name)  # its subagent chats close with it
         if leave:
             try:
