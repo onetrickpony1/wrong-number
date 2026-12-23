@@ -591,7 +591,7 @@ class SubagentChats:
         room = view.rec.room_id
         if item.event_id and await self.b.t.edit(room, item.event_id, text):
             return 0.0
-        item.event_id = await self.b.t.send(room, text, notice=True) or ""
+        item.event_id = await self.b.t.send(room, text, notice=True, keep=False) or ""  # the next write has these too
         return 0.0
 
     async def _leave(self, view: View) -> float:

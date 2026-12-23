@@ -10,7 +10,7 @@ import nio
 import pytest
 
 from wrong_number import render
-from wrong_number.config import State
+from wrong_number.config import Chat, State
 from wrong_number.matrix import GAP_NOT_SEEN, MAX_EVENT_BYTES, MatrixTransport, SignedOut
 
 OWNER = "@me:test"
@@ -228,6 +228,213 @@ def test_the_lobby_hears_when_the_server_is_back_after_a_long_outage(cfg, tmp_pa
         notes = [c for c in tr.bridge.calls if c[0] == "announce"]
         assert len(notes) == 1 and "5 minutes" in notes[0][1]
         assert tr._down_since == 0
+        await tr.client.close()
+    run(go())
+
+
+class _Server:
+    """What the Matrix server has in its rooms. `answer` decides each send: None (it works), an exception (it can't be
+    reached), a status such as 502, or "taken": it took the message, but its answer never came. As a real server, it
+    posts a transaction ID once."""
+
+    def __init__(self, tr):
+        self.posted, self.tries, self.answer, self.taken = [], 0, (lambda text: None), {}
+
+        async def room_send(room_id, kind, content, tx_id=None, ignore_unverified_devices=False):
+            self.tries += 1
+            how = self.answer(content["body"])
+            if isinstance(how, BaseException):
+                raise how
+            if isinstance(how, int):
+                return _refusal(how)
+            if tx_id not in self.taken:
+                self.posted.append((room_id, content["body"]))
+                self.taken[tx_id] = f"$got{len(self.posted)}"
+            if how == "taken":
+                raise TimeoutError
+            return SimpleNamespace(event_id=self.taken[tx_id])
+
+        tr.client.room_send = room_send
+
+    def away(self, text=""):
+        return aiohttp.ClientConnectionError("Cannot connect to host")
+
+    def bodies(self, room=ROOM):
+        return [b for r, b in self.posted if r == room]
+
+
+def _refusal(status, code=""):
+    resp = nio.RoomSendError("no", code or None)
+    resp.transport_response = SimpleNamespace(status=status)
+    return resp
+
+
+async def _back(tr):
+    """The next sync that works."""
+    await tr._on_sync(_sync("s9", []))
+    while tr._tasks:
+        await asyncio.gather(*list(tr._tasks))
+
+
+def test_what_couldnt_be_sent_goes_out_in_order_once_the_server_is_back(cfg, tmp_path):
+    async def go():
+        tr = _transport(cfg, tmp_path)
+        server = _Server(tr)
+        await tr.send(ROOM, "before")
+        server.answer = server.away
+        assert [await tr.send(ROOM, x) for x in ("one", "two")] == ["", ""]
+        assert await tr.send("!b:test", "elsewhere", notice=True) == ""
+        tries = server.tries
+        tr._down_since = time.monotonic()  # the sync knows by now: no more tries for each message
+        await tr.send(ROOM, "three")
+        assert server.tries == tries
+        await _back(tr)  # a sync got through, sending doesn't yet
+        assert server.bodies() == ["before"]
+        server.answer = lambda text: None
+        await _back(tr)
+        await _back(tr)  # and nothing goes twice
+        assert server.bodies() == ["before", "one", "two", "three"] and server.bodies("!b:test") == ["elsewhere"]
+        assert not tr.state.undelivered and not State(tr.state.path).undelivered
+        assert not any("couldn't be delivered" in x for _, x in server.posted)
+        await tr.client.close()
+    run(go())
+
+
+def test_a_later_message_doesnt_overtake_one_that_still_waits(cfg, tmp_path):
+    async def go():
+        tr = _transport(cfg, tmp_path)
+        server = _Server(tr)
+        server.answer = server.away
+        await tr.send(ROOM, "the reply")
+        assert await tr.send(ROOM, "Allow Bash?", keep=False) == ""  # a question: not kept, as it is answered no
+        server.answer = lambda text: None
+        assert await tr.send(ROOM, "Allow Bash again?", keep=False)
+        assert server.bodies() == ["the reply", "Allow Bash again?"]
+        await _back(tr)
+        assert len(server.posted) == 2
+        await tr.client.close()
+    run(go())
+
+
+def test_a_message_the_server_took_without_answering_isnt_posted_twice(cfg, tmp_path):
+    async def go():
+        tr = _transport(cfg, tmp_path)
+        server = _Server(tr)
+        server.answer = lambda text: "taken"
+        assert await tr.send(ROOM, "the reply") == ""
+        server.answer = lambda text: None
+        await _back(tr)
+        assert server.bodies() == ["the reply"] and server.tries == 2
+        await tr.client.close()
+    run(go())
+
+
+def test_a_502_from_a_proxy_is_tried_again_and_a_refusal_isnt_kept(cfg, tmp_path, monkeypatch):
+    monkeypatch.setattr("wrong_number.matrix.ERROR_WAITS", (0, 0))
+
+    async def go():
+        tr = _transport(cfg, tmp_path)
+        server = _Server(tr)
+        answers = [502, 502, None]
+        server.answer = lambda text: answers.pop(0)
+        assert await tr.send(ROOM, "a blip")  # over before the tries are
+        answers += [502] * 3
+        assert await tr.send(ROOM, "longer") == "" and tr.state.undelivered == {ROOM: 1}
+        answers += [None]
+        await _back(tr)
+        answers += [403]
+        assert await tr.send(ROOM, "not allowed") == ""  # the server said no: later is no better
+        assert not answers and not tr.state.undelivered and server.bodies() == ["a blip", "longer"]
+        await tr.client.close()
+    run(go())
+
+
+def test_one_message_the_server_chokes_on_doesnt_hold_up_the_chat_for_ever(cfg, tmp_path, monkeypatch):
+    monkeypatch.setattr("wrong_number.matrix.ERROR_WAITS", ())
+
+    async def go():
+        tr = _transport(cfg, tmp_path)
+        server = _Server(tr)
+        server.answer = lambda text: 500 if text == "poison" else None
+        for x in ("poison", "after it"):
+            await tr.send(ROOM, x)
+        for _ in range(25):
+            await _back(tr)
+        assert [x.split(" couldn't")[0] for x in server.bodies()] == ["⚠ 1 message to this chat", "after it"]
+        await tr.client.close()
+    run(go())
+
+
+def test_the_chat_hears_of_messages_that_are_lost_for_good(cfg, tmp_path, monkeypatch):
+    """More than are kept, and those still waiting when wrong-number stops: their text is never written to disk."""
+    monkeypatch.setattr("wrong_number.matrix.UNSENT_KEEP", 2)
+
+    async def go():
+        tr = _transport(cfg, tmp_path)
+        tr.state.chats[ROOM] = Chat(room_id=ROOM, name="c", cwd=str(tmp_path))
+        server = _Server(tr)
+        server.answer = server.away
+        for n in range(5):
+            await tr.send(ROOM, f"secret {n}")
+        server.answer = lambda text: None
+        await _back(tr)
+        note, *rest = server.bodies()
+        assert rest == ["secret 3", "secret 4"]
+        assert note.startswith("⚠ 3 messages to this chat couldn't be delivered") and "ask Claude" in note
+        server.answer = server.away
+        await tr.send(ROOM, "secret 5")
+        await tr.close()
+        assert "secret" not in tr.state.path.read_text()
+        tr = _transport(cfg, tmp_path)
+        assert tr.state.undelivered == {ROOM: 1}
+        server = _Server(tr)
+        await _back(tr)
+        await tr.send(ROOM, "hello again")
+        assert len(server.posted) == 2 and server.bodies()[0].startswith("⚠ 1 message to this chat")
+        assert not State(tr.state.path).undelivered
+        await tr.client.close()
+    run(go())
+
+
+def test_a_message_being_sent_when_wrong_number_stops_is_counted(cfg, tmp_path):
+    async def go():
+        tr = _transport(cfg, tmp_path)
+        trying = asyncio.Event()
+
+        async def room_send(*a, **kw):
+            trying.set()
+            await asyncio.Event().wait()
+        tr.client.room_send = room_send
+        sending = [asyncio.create_task(tr.send(ROOM, x)) for x in ("one", "two")]  # the second waits its turn
+        await trying.wait()
+        for task in sending:
+            task.cancel()
+        await asyncio.gather(*sending, return_exceptions=True)
+        assert State(tr.state.path).undelivered == {ROOM: 2}
+        await tr.client.close()
+    run(go())
+
+
+def test_a_reply_during_an_outage_comes_after_it_and_a_question_doesnt(make_bridge, cfg, tmp_path):
+    async def go():
+        b, t, s = make_bridge()
+        tr = MatrixTransport(cfg, s)
+        tr.bridge = _Bridge()
+        server = _Server(tr)
+        t.send, t.keeps_unsent = tr.send, True  # the bridge's messages go over the real link
+        await b.on_message(s.lobby, OWNER, "new c")
+        room = s.find("c").room_id
+        server.answer = server.away
+        await b.on_message(room, OWNER, "why does the form send twice?")
+        await t.until(lambda: b.live[room].session and not b.live[room].session.busy and not b._tasks)
+        await b.on_message(room, OWNER, "ask")  # Claude's question can't be shown, so it is answered no
+        await t.until(lambda: s.undelivered.get(room) == 2)
+        await t.until(lambda: not b.live[room].session.busy and not b._tasks)
+        server.answer = lambda text: None
+        await _back(tr)
+        came = [x for x in server.bodies(room) if "echo:" in x or "Allow" in x or x.startswith("deny")]
+        assert came[0] == "echo:why does the form send twice?" and came[1].startswith("deny") and len(came) == 2
+        await b.shutdown()
         await tr.client.close()
     run(go())
 

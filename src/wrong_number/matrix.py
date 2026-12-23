@@ -75,6 +75,13 @@ GAP_NOT_SEEN = ("The server skipped some earlier messages in this chat while I w
                 "fetch them all, so I didn't see them. If you sent something that got no answer, send it again.")
 
 
+# Waits before a send the server answered with an error of its own (5xx, as a proxy does while the server behind it
+# restarts) is tried again. Refused connections are tried again by nio, for about as long
+ERROR_WAITS = (0.2, 0.4, 0.8, 1.6)
+UNSENT_KEEP = 100  # messages kept per room while the server is away; of more, the oldest are lost (and counted)
+UNSENT_TRIES = 20  # times a kept message is refused with an error of the server's own before it is given up on
+
+
 class SignedOut(RuntimeError):
     """The server no longer accepts the bot's access token."""
 
@@ -115,21 +122,110 @@ class MatrixTransport:
         self._stopping = False
         self._invites: dict[str, str] = {}  # invited room -> "ok", "forged" or "refused", from its invite_state
         self._down_since = 0.0  # when the server stopped answering (monotonic), 0 while it answers
+        # room -> its messages that couldn't be sent, oldest first: [content, transaction ID, times refused]
+        self._unsent: dict[str, deque[list]] = {}
+        self._lost_notes: dict[str, tuple[int, dict, str]] = {}  # room -> (how many it is about, content, txn ID)
+        self._send_locks: dict[str, asyncio.Lock] = {}  # one message at a time per room, so none overtakes another
+        self._delivering: set[str] = set()
 
     # Transport protocol
 
-    async def send(self, room_id: str, text: str, *, notice: bool = False, reply_to: str = "") -> str:
+    keeps_unsent = True  # send() takes `keep`
+
+    async def send(self, room_id: str, text: str, *, notice: bool = False, reply_to: str = "",
+                   keep: bool = True) -> str:
         """Send a message. Returns its event ID ("" when it failed). Notices don't buzz the phone.
-        reply_to: post it as a reply to that event."""
+        reply_to: post it as a reply to that event. keep: when the server can't be reached, keep the message and
+        send it once it can be. The answer is "" then too. Not for a message whose sender acts on that answer."""
         # Rendering long text is slow (Markdown), so it runs off the event loop
-        content = await asyncio.to_thread(_message, text, notice)
+        tx_id = uuid.uuid4().hex
+        try:
+            content = await asyncio.to_thread(_message, text, notice)
+        except asyncio.CancelledError:  # wrong-number is stopping
+            if keep:
+                self._keep(room_id, _message(text, notice), tx_id)
+            raise
         if reply_to:
             content["m.relates_to"] = {"m.in_reply_to": {"event_id": reply_to}}
         if _size(content) > MAX_EVENT_BYTES and len(text) > 1:
-            sent = [await self.send(room_id, part, notice=notice, reply_to=reply_to if n == 0 else "")
+            sent = [await self.send(room_id, part, notice=notice, reply_to=reply_to if n == 0 else "", keep=keep)
                     for n, part in enumerate(_halve(text))]
             return sent[-1] if all(sent) else ""
-        return await self._room_send(room_id, "m.room.message", content)
+        try:
+            async with self._send_locks.setdefault(room_id, asyncio.Lock()):
+                if room_id in self.state.undelivered and (keep and self._down_since or not await self._deliver(room_id)):
+                    event_id, later = "", True  # earlier ones still wait, and this one must not overtake them
+                else:
+                    event_id, later = await self._try_send(room_id, "m.room.message", content, tx_id)
+                if later and keep:
+                    self._keep(room_id, content, tx_id)
+        except asyncio.CancelledError:  # wrong-number is stopping
+            if keep:
+                self._keep(room_id, content, tx_id)
+            raise
+        return event_id
+
+    # messages kept while the server can't be reached
+
+    def _keep(self, room_id: str, content: dict, tx_id: str) -> None:
+        """Keep a message that couldn't be sent. It keeps its transaction ID: the server may have taken it although
+        its answer never came, and doesn't post the same ID twice."""
+        unsent = self._unsent.setdefault(room_id, deque())
+        unsent.append([content, tx_id, 0])
+        if len(unsent) > UNSENT_KEEP:
+            unsent.popleft()  # still counted in state.undelivered, so the chat is told
+        self.state.undelivered[room_id] = self.state.undelivered.get(room_id, 0) + 1
+        self._save_since(force=True)
+
+    async def _deliver(self, room_id: str) -> bool:
+        """Send a room's kept messages, oldest first, after a line about the ones that are lost. Called with the
+        room's send lock held. False when some still can't be sent."""
+        unsent = self._unsent.get(room_id, deque())
+        count = self.state.undelivered
+        try:
+            while (lost := count.get(room_id, 0) - len(unsent)) > 0:
+                if self._lost_notes.get(room_id, (0,))[0] != lost:
+                    self._lost_notes[room_id] = (lost, _message(self._lost_text(room_id, lost), True), uuid.uuid4().hex)
+                _lost, content, tx_id = self._lost_notes[room_id]
+                if (await self._try_send(room_id, "m.room.message", content, tx_id))[1]:
+                    return False
+                self._lost_notes.pop(room_id, None)
+                count[room_id] = count.get(room_id, 0) - lost
+            while unsent:
+                content, tx_id, _refused = unsent[0]
+                if (await self._try_send(room_id, "m.room.message", content, tx_id))[1]:
+                    unsent[0][2] += not self._down_since
+                    if unsent[0][2] >= UNSENT_TRIES:
+                        unsent.popleft()  # the server answers, but never takes this one: counted as lost
+                    return False
+                unsent.popleft()
+                count[room_id] = count.get(room_id, 0) - 1
+        finally:
+            if count.get(room_id, 0) <= 0:
+                count.pop(room_id, None)
+                self._unsent.pop(room_id, None)
+            self._save_since(force=True)
+        return True
+
+    def _lost_text(self, room_id: str, lost: int) -> str:
+        what = f"{lost} message{'s' if lost != 1 else ''} to this chat"
+        again = " If you miss a reply, ask Claude to say it again." if room_id in self.state.chats else ""
+        return (f"⚠ {what} couldn't be delivered while the Matrix server was out of reach, and "
+                f"{'are' if lost != 1 else 'is'} lost.{again}")
+
+    def _deliver_soon(self) -> None:
+        """The server answers: send what was kept meanwhile."""
+        async def deliver(room_id: str) -> None:
+            try:
+                async with self._send_locks.setdefault(room_id, asyncio.Lock()):
+                    if room_id in self.state.undelivered and await self._deliver(room_id):
+                        log.info("sent what was kept for %s while the server was away", room_id)
+            finally:
+                self._delivering.discard(room_id)
+
+        for room_id in self.state.undelivered.keys() - self._delivering:
+            self._delivering.add(room_id)
+            self._spawn(deliver(room_id))
 
     async def edit(self, room_id: str, event_id: str, text: str, *, notice: bool = True) -> bool:
         """Replace an earlier message's text (edits never buzz the phone). False when it is too big or failed."""
@@ -223,26 +319,38 @@ class MatrixTransport:
         return True
 
     async def _room_send(self, room_id: str, kind: str, content: dict) -> str:
+        return (await self._try_send(room_id, kind, content, uuid.uuid4().hex))[0]
+
+    async def _try_send(self, room_id: str, kind: str, content: dict, tx_id: str) -> tuple[str, bool]:
+        """Returns the event ID ("" when it failed), and whether it failed only because the server is away, so that
+        the same can go through later."""
         # Our own transaction ID comes back with the event in the sync (to this device only), so the
         # bridge knows its own events even when the sync brings them before the send has returned.
         # The room and event type are kept with it: the same token can reuse a transaction ID on another
         # endpoint (another type, a redaction), which makes a new event that echoes the same ID.
-        tx_id = uuid.uuid4().hex
         self._own_txns[tx_id] = (room_id, kind)
         while len(self._own_txns) > 5000:
             self._own_txns.popitem(last=False)
-        try:
-            resp = await self.client.room_send(room_id, kind, content, tx_id=tx_id, ignore_unverified_devices=True)
-        except Exception:
-            log.exception("send to %s failed", room_id)
-            return ""
-        event_id = getattr(resp, "event_id", "")
-        if not event_id:
-            log.warning("send to %s failed: %s", room_id, resp)
-        else:
-            self._own_events.append(event_id)
-            self._own_txns.pop(tx_id, None)  # known by its event ID from now on
-        return event_id
+        for wait in (*ERROR_WAITS, None):
+            try:
+                resp = await self.client.room_send(room_id, kind, content, tx_id=tx_id, ignore_unverified_devices=True)
+            except Exception as exc:
+                away = _unreachable(exc)
+                log.warning("send to %s failed: %s: %s", room_id, type(exc).__name__, exc, exc_info=not away)
+                return "", away
+            event_id = getattr(resp, "event_id", "")
+            if event_id:
+                self._own_events.append(event_id)
+                self._own_txns.pop(tx_id, None)  # known by its event ID from now on
+                return event_id, False
+            status = getattr(getattr(resp, "transport_response", None), "status", 0) or 0
+            if status < 500 or wait is None:
+                break
+            await asyncio.sleep(wait)
+        log.warning("send to %s failed: %s", room_id, resp)
+        # Signed out: the bridge stops too, and what is counted now is said after a new sign-in
+        return "", status >= 500 or status == 429 or getattr(resp, "status_code", "") in (
+            "M_LIMIT_EXCEEDED", "M_UNKNOWN_TOKEN", "M_MISSING_TOKEN")
 
     def _ours(self, event, room_id: str) -> bool:
         """Whether the bridge itself sent this event (in this room)."""
@@ -624,6 +732,8 @@ class MatrixTransport:
         for room_id in rooms.leave:
             seen.pop(room_id, None)
             self._places.pop(room_id, None)
+            self._unsent.pop(room_id, None)  # the bot is out: nothing can be sent there any more
+            self.state.undelivered.pop(room_id, None)
         while len(seen) > LAST_SEEN_KEEP:
             del seen[next(k for k in seen if k != "")]
 
@@ -713,7 +823,9 @@ class MatrixTransport:
                 minutes = max(1, round(down / 60))
                 self._spawn(self.bridge.announce(
                     f"Back in touch: the Matrix server couldn't be reached for {minutes} minute"
-                    f"{'s' if minutes != 1 else ''}. Chats kept running."))
+                    f"{'s' if minutes != 1 else ''}. Chats kept running."
+                    + (" What they said meanwhile comes now." if self.state.undelivered else "")))
+        self._deliver_soon()
         self.state.since = resp.next_batch
         rooms = resp.rooms
         events = any(r.timeline.events for r in rooms.join.values()) or bool(rooms.invite) or bool(rooms.leave)
@@ -1040,9 +1152,13 @@ def _reply_to(relates: dict) -> str:
 
 def _network_error(exc: BaseException) -> bool:
     """A failure that only means the server couldn't be reached or answered badly."""
+    return _unreachable(exc) or isinstance(exc, ValueError)
+
+
+def _unreachable(exc: BaseException) -> bool:
     import aiohttp
 
-    return isinstance(exc, (aiohttp.ClientError, OSError, TimeoutError, asyncio.TimeoutError, ValueError))
+    return isinstance(exc, (aiohttp.ClientError, OSError, TimeoutError, asyncio.TimeoutError))
 
 
 def _message(text: str, notice: bool) -> dict:

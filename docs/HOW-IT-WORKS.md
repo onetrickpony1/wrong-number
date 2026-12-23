@@ -477,8 +477,15 @@ after a wait or an outage.
   stopped and reported; it never freezes the chat.
 - The sync position is saved as soon as anything arrives, so nothing is handled twice after a crash.
 - If the Matrix server can't be reached (it restarts, the network drops), the bridge keeps trying every 2 to 60
-  seconds from the saved sync position. Chats and their Claude sessions keep running meanwhile; only messages to
-  you fail to go out. After an outage of more than a minute the lobby says it is back in touch.
+  seconds from the saved sync position. Chats and their Claude sessions keep running meanwhile. After an outage of more
+  than a minute the lobby says it is back in touch.
+- A message to you that can't be sent because the server can't be reached, or answers with an error of its own (502
+  from a proxy in front of it), is tried again for about 3 seconds, then kept in memory, and sent when the sync works
+  again: in each room in the order they were written, before anything newer, and with the same transaction ID, so
+  one the server had taken after all isn't posted twice. The last 100 per room are kept. How many wait is in
+  `state.json` (`undelivered`), their text isn't: when wrong-number stops before they went out, or there were more,
+  the chat gets a line saying how many messages are lost. Questions aren't kept (the request is answered no), nor
+  are steps, edits, files, and what `wrong-number notify` posts: the program is told that it failed.
 - The sync asks for up to 100 events per room. If a room had more since the last sync (the bridge was offline or
   out of touch), the server cuts its timeline short. The bridge then fetches the skipped events (`/messages`,
   backwards) back to the newest event it saw in that room before, which `state.json` keeps as `last_seen`, and

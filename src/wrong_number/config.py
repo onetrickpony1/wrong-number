@@ -563,6 +563,9 @@ class State:
         # A room in leave_due but not here isn't marked yet: it waits for you to join the lobby (lobby_joined).
         self.replaced_by: dict[str, str] = {}
         self.lobby_joined: bool = True  # False from `clear` until you have joined the new lobby
+        # room -> how many messages to it haven't gone out (matrix.py). Their text is kept in memory only, so what is
+        # here after a restart is lost, and the chat is told how many
+        self.undelivered: dict[str, int] = {}
         self._extra: dict[str, Any] = {}
         # keys in a chat, mirror or subagent entry that this version doesn't know, kept for the next save
         self._entry_extra: dict[str, dict[str, dict[str, Any]]] = {"chats": {}, "mirrors": {}, "subagent_rooms": {}}
@@ -618,6 +621,9 @@ class State:
         else:  # from before this: every waiting room was marked when it closed
             self.replaced_by = dict.fromkeys(self.leave_due, "")
         self.lobby_joined = data.pop("lobby_joined", True) is not False
+        unsent = data.pop("undelivered", {})
+        self.undelivered = {str(k): n for k, v in unsent.items()
+                            if (n := _int(v)) > 0} if isinstance(unsent, dict) else {}
         mirrors = data.pop("mirrors", [])
         for raw in mirrors if isinstance(mirrors, list) else []:
             known = {f.name for f in fields(Mirror)}
@@ -718,6 +724,7 @@ class State:
             leave_due=self.leave_due,
             replaced_by=self.replaced_by,
             lobby_joined=self.lobby_joined,
+            undelivered=self.undelivered,
         )
         _write_private(self.path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 

@@ -355,6 +355,8 @@ class Transport(Protocol):
     # send and send_file return the new event's ID, or "" when it failed
     async def send(self, room_id: str, text: str, *, notice: bool = False, quiet: bool = False) -> str: ...
     # optional: send(..., reply_to=EVENT) posts the message as a reply to that event
+    # optional: keeps_unsent = True: a message that can't be sent because the server is away is kept and sent when it is
+    #   back (send returns "" all the same), except with send(..., keep=False)
     # optional: async def get_event(self, room_id: str, event_id: str) -> dict | None
     #   a message from the server, for quoting the one you replied to: {"sender", "msgtype", "body", "filename"}
     # optional: def seconds_after(self, room_id: str, event_id: str, earlier: str) -> float | None
@@ -543,13 +545,14 @@ class _Tee:
         return getattr(self._inner, name)
 
     async def send(self, room_id: str, text: str, *, notice: bool = False, quiet: bool = False,
-                   reply_to: str = "") -> str:
+                   reply_to: str = "", keep: bool = True) -> str:
         """quiet: a note about answering itself, which doesn't count as burying the question.
-        reply_to: post it as a reply to that event."""
-        if reply_to:
-            event_id = await self._inner.send(room_id, text, notice=notice, reply_to=reply_to)
-        else:
-            event_id = await self._inner.send(room_id, text, notice=notice)
+        reply_to: post it as a reply to that event. keep=False: when it can't be sent now, don't send it later either
+        (the caller says so itself, asks again or sends a newer one)."""
+        more: dict[str, Any] = {"reply_to": reply_to} if reply_to else {}
+        if not keep and getattr(self._inner, "keeps_unsent", False):
+            more["keep"] = False
+        event_id = await self._inner.send(room_id, text, notice=notice, **more)
         live = self._bridge.live.get(room_id)
         if live is not None and live.waiting and not quiet and event_id != live.prompt_event:
             live.prompt_buried = True
@@ -853,7 +856,7 @@ class Bridge(NotifyControls, Posts):
         room = live.chat.room_id
         old = live.prompt_event
         event_id = await self.t.send(room, "Other messages arrived below the waiting question, so here it is again. "
-                                     "Answer this one:\n\n" + live.prompt_text, quiet=True,
+                                     "Answer this one:\n\n" + live.prompt_text, quiet=True, keep=False,
                                      notice=not self.buzzes(live.chat, "question"))
         if not event_id:
             return
@@ -1507,7 +1510,7 @@ class Bridge(NotifyControls, Posts):
         notice = not self.buzzes(chat, "question")
         event_id = ""
         for part in render.split_message(head + (render.close_fence(text) if foot else text) + foot):
-            event_id = await self.t.send(room, part, notice=notice)
+            event_id = await self.t.send(room, part, notice=notice, keep=False)  # the program is told, and may try again
             if not event_id:
                 raise RuntimeError("the chat server didn't take the message")
         if live:
@@ -3103,7 +3106,8 @@ class Bridge(NotifyControls, Posts):
         mark = "■ No longer waiting."
         try:
             await self._set_typing(live, False)
-            event_id = await self.t.send(live.chat.room_id, prompt, notice=not self.buzzes(live.chat, "question"))
+            event_id = await self.t.send(live.chat.room_id, prompt, notice=not self.buzzes(live.chat, "question"),
+                                         keep=False)  # it is answered no, so it must not turn up later
             if not event_id:
                 raise RuntimeError("the question couldn't be sent to the chat")
             self.note_away(live.chat, "asked")  # for the summary after quiet hours
@@ -3318,7 +3322,7 @@ class Bridge(NotifyControls, Posts):
                     return event_id
                 # Too big to edit (or the edit failed): post it as a new message instead
             # Progress lines are one-line steps that can't pass for a question: they don't bury one
-            return await self.t.send(live.chat.room_id, text, notice=True, quiet=True) or ""
+            return await self.t.send(live.chat.room_id, text, notice=True, quiet=True, keep=False) or ""
         except Exception:
             log.debug("progress update failed", exc_info=True)
             return event_id
