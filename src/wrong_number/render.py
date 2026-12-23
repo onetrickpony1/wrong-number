@@ -699,6 +699,15 @@ def parse_question_reply(question: dict[str, Any], text: str) -> str:
     return text.strip()
 
 
+def _fence_info(line: str) -> tuple[str, str]:
+    """What an opening fence line says after the fence: the language, and the rest (a file name, a title)."""
+    info = line.strip().lstrip(line.strip()[0]).strip()
+    m = re.match(r"\{?\.?([\w#.+-]*)", info)
+    if m.end() < len(info) and info[m.end()] in "=/\\":  # title="..." or src/app.js: no language at all
+        return "", info
+    return m.group(1), info[m.end():].strip(" \t:,;}")
+
+
 _LIST_ITEM = re.compile(r"^([ \t]*)([-*+]|\d{1,9}[.)])[ \t]+\S")
 _RULE = re.compile(r"^ {0,3}([-*_][ \t]*){3,}$")
 _TABLE_ROW = re.compile(r"^\|.*\|[ \t]*$")
@@ -731,11 +740,13 @@ def fix_lists(text: str) -> str:
     A list straight after a text line gets a blank line before it, a numbered list straight after a
     bullet list (or the other way round) starts a new list, and nested items indented by 2 or 3
     spaces are indented by 4 per level. A code fence inside an item (which Python-Markdown only knows at the
-    top level) becomes an indented code block in the item. A table straight after a text line gets a blank line
+    top level) becomes an indented code block in the item. Any other fence is written the one way Python-Markdown
+    knows: not indented, with only a language after it. A file name or title there goes above the code. A table straight after a text line gets a blank line
     before it, and one straight after a list ends the list."""
     out: list[str] = []
     fence: tuple[str, int] | None = None
     code: tuple[int, str] | None = None  # in a fence inside an item: the fence's indent, the code's new indent
+    lead = 0  # in any other fence: the spaces before it, which the code loses too
     loose = False  # a fence in an item became code, so the list is loose: each item needs a blank line before
     levels: list[tuple[int, int]] = []  # per open list level: its marker's indent and where its text starts
     prev_kind = ""  # "item" or "text" for the last line, "" after a blank line
@@ -751,9 +762,11 @@ def fix_lists(text: str) -> str:
                 out.append(code[1] + _dedent(line, code[0]) if line.strip() else "")
             continue
         if fence is not None:
-            out.append(line)
             if fence_closes(line, fence):
+                out.append(fence[0] * fence[1])
                 fence = None
+            else:
+                out.append(line[min(lead, len(line) - len(line.lstrip(" "))):])
             continue
         if levels and line[:1] in (" ", "\t"):
             ind = len(line[: len(line) - len(line.lstrip(" \t"))].expandtabs(4))
@@ -762,6 +775,9 @@ def fix_lists(text: str) -> str:
             if opened and _LIST_ITEM.match(line) is None:
                 if out and out[-1].strip():
                     out.append("")
+                title = _fence_info(line)[1]
+                if title:
+                    out += [" " * (4 * len(owners)) + inline_code(title), ""]
                 fence, code, loose = opened, (ind, " " * (4 * (len(owners) + 1))), True
                 continue
         opened = fence_open(line)
@@ -769,7 +785,11 @@ def fix_lists(text: str) -> str:
             if prev_kind == "text" and not levels:
                 out.append("")
             fence, prev_kind = opened, ""
-            out.append(line)
+            lead = len(line) - len(line.lstrip(" "))
+            language, title = _fence_info(line)
+            if title:
+                out += [inline_code(title), ""]
+            out.append(fence[0] * fence[1] + language)
             continue
         if not line.strip():
             out.append(line)

@@ -147,6 +147,40 @@ def test_split_terminates_on_pathological_fences():
         assert len("".join(body(p) for p in parts)) >= len(body(text)) - 100
 
 
+@pytest.mark.parametrize("opener,language,title", [
+    ("```python:src/app.py", "python", "src/app.py"),
+    ("```js src/app.js", "js", "src/app.js"),
+    ('~~~python title="The <b>app</b>"', "python", 'title="The &lt;b&gt;app&lt;/b&gt;"'),
+    ("```src/app.py", "", "src/app.py"),
+    ("``` {.python}", "python", ""),
+    ("```c++", "c++", ""),
+    ("```", "", ""),
+])
+@pytest.mark.parametrize("indent", ["", " ", "   "])
+@pytest.mark.parametrize("before", ["", "Look:\n", "- an item\n\nLook:\n"])
+def test_a_fence_with_a_title_or_an_indent_is_code(opener, language, title, indent, before):
+    code = ["# load the settings", "app = Site(__name__)", "", "    return app"]
+    closer = opener[:3] + "`" if opener[0] == "`" else opener[:3]  # a longer closing fence closes it too
+    lines = [indent + line if line else line for line in [opener, *code, closer]]
+    out = html(before + "\n".join(lines) + "\nafter")
+    tag = f'<code class="language-{language}">' if language else "<code>"
+    assert f"<pre>{tag}" + "\n".join(code) + "\n</code></pre>" in out
+    assert "<h1>" not in out and "<strong>" not in out and "```" not in out and "<b>" not in out
+    assert (f"<code>{title}</code>" in out) if title else out.count("<code") == 1
+    assert "<p>after</p>" in out
+
+
+def test_a_title_on_a_fence_in_an_item_is_kept_as_well():
+    out = html("- a\n  ```python:src/app.py\n  x = 1\n  ```\n- b")
+    assert "<p><code>src/app.py</code></p>" in out and "<pre><code>x = 1\n</code></pre>" in out
+    assert out.count("<li>") == 2
+
+
+def test_code_that_is_less_indented_than_its_fence_keeps_its_text():
+    out = html("  ```\n  a\n b\nc\n\td\n    ```\n  ```")
+    assert out == "<pre><code>a\nb\nc\n    d\n  ```\n</code></pre>"
+
+
 def test_loose_numbered_item_with_nested_bullets():
     out = html("1. Install\n\n   Details here.\n\n   - sub a\n   - sub b\n\n2. Run")
     assert "<pre>" not in out and "<li>sub a</li>" in out and "Run" in out
