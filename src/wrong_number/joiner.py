@@ -63,14 +63,13 @@ def invites_to_accept(sync: dict, owner: str, bot: str) -> list[str]:
     return found
 
 
-def rooms_to_leave(sync: dict, owner: str, bot: str) -> list[str]:
-    """Rooms in a /sync response that the bot left as a closed chat (its leave carries CLOSED_REASON) while
-    the owner is still in them. Leaving them yourself is what takes them off your chat list."""
+def bots_changes(sync: dict, bot: str) -> dict[str, dict]:
+    """Rooms in a /sync response you are in where the bot's membership changed, with its newest change."""
     rooms = sync.get("rooms") if isinstance(sync, dict) else None
     joined = rooms.get("join") if isinstance(rooms, dict) else None
     if not isinstance(joined, dict):
-        return []
-    found = []
+        return {}
+    found = {}
     for room_id, room in joined.items():
         if not isinstance(room, dict):
             continue
@@ -81,9 +80,16 @@ def rooms_to_leave(sync: dict, owner: str, bot: str) -> list[str]:
             if isinstance(got, list):
                 events += [e for e in got if isinstance(e, dict)]
         bots = [e for e in events if e.get("type") == "m.room.member" and e.get("state_key") == bot]
-        if not bots:
-            continue
-        last = bots[-1]  # the bot's newest membership change decides
+        if bots:
+            found[room_id] = bots[-1]
+    return found
+
+
+def rooms_to_leave(sync: dict, owner: str, bot: str) -> list[str]:
+    """Rooms in a /sync response that the bot left as a closed chat (its leave carries CLOSED_REASON) while
+    the owner is still in them. Leaving them yourself is what takes them off your chat list."""
+    found = []
+    for room_id, last in bots_changes(sync, bot).items():  # the bot's newest membership change decides
         content = last.get("content") or {}
         if (last.get("sender") == bot and content.get("membership") == "leave"
                 and content.get("reason") == CLOSED_REASON):
@@ -130,6 +136,7 @@ def run(config_path: str) -> int:
     flt = urllib.parse.quote(json.dumps(SYNC_FILTER, separators=(",", ":")))
     since = ""
     pending: set[str] = set()  # invites whose join failed: retried, because the next sync won't repeat them
+    closing: set[str] = set()  # closed chats still to leave: retried for the same reason
     backoff = 1.0
     print(f"auto-join: accepting invites from {bot} to {owner}", flush=True)
     while True:
@@ -141,21 +148,30 @@ def run(config_path: str) -> int:
             left = ((sync.get("rooms") or {}).get("leave") or {}) if isinstance(sync, dict) else {}
             pending.difference_update(left)  # invite withdrawn
             closed = rooms_to_leave(sync, owner, bot)
+            closing.difference_update(left)  # you left it yourself
+            closing.difference_update(bots_changes(sync, bot))  # the bot came back, unless it is in closed
             if closed:
                 time.sleep(LEAVE_DELAY)
-            for room_id in closed:
+            closing.update(closed)
+            for room_id in sorted(closing):
                 try:
                     q = urllib.parse.quote(room_id)
                     state = _call(server, token, "GET", f"/_matrix/client/v3/rooms/{q}/state", timeout=30)
                     if not made_by(state, bot):
+                        closing.discard(room_id)
                         print(f"auto-join: {room_id} wasn't made by the bot, so you stay in it", flush=True)
                         continue
                     _call(server, token, "POST", f"/_matrix/client/v3/rooms/{urllib.parse.quote(room_id)}/leave", {})
+                    closing.discard(room_id)
                     print(f"auto-join: left closed chat {room_id}", flush=True)
                 except SignedOut:
                     raise
-                except Exception as exc:
+                except urllib.error.HTTPError as exc:
+                    if exc.code in (403, 404):
+                        closing.discard(room_id)  # you aren't in it any more
                     print(f"auto-join: leaving {room_id} failed: {exc}", flush=True)
+                except Exception as exc:
+                    print(f"auto-join: leaving {room_id} failed: {exc}; trying again", flush=True)
             for room_id in sorted(pending):
                 try:
                     _call(server, token, "POST", f"/_matrix/client/v3/rooms/{urllib.parse.quote(room_id)}/join", {})

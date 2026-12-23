@@ -278,6 +278,71 @@ def helper_config(tmp_path):
     return str(cfg)
 
 
+def leaving_run(tmp_path, monkeypatch, syncs, failures):
+    """Run the helper over the syncs, with failures (exceptions, by request) raised first; the leaves sent, by sync."""
+    from wrong_number import joiner
+
+    leaves, done = [], []
+
+    def call(server, token, method, path, body=None, timeout=60):
+        if "/sync" in path:
+            if not syncs:
+                raise joiner.SignedOut()
+            done.append(1)
+            return syncs.pop(0)
+        what = path.rsplit("/", 1)[1]
+        if failures.get(what):
+            raise failures[what].pop(0)
+        if what == "leave":
+            leaves.append((len(done), path))
+        return [{"type": "m.room.create", "state_key": "", "sender": BOT, "content": {}}] if what == "state" else {}
+
+    monkeypatch.setattr(joiner, "_call", call)
+    monkeypatch.setattr(joiner.time, "sleep", lambda s: None)
+    assert joiner.run(helper_config(tmp_path)) == joiner.EXIT_SIGNED_OUT
+    return leaves
+
+
+def http_error(code):
+    import urllib.error
+
+    return urllib.error.HTTPError("http://127.0.0.1:1", code, "no", {}, None)
+
+
+def closed_sync(token="s1"):
+    from wrong_number.joiner import CLOSED_REASON
+
+    return {"next_batch": token, "rooms": {"join": joined_room("!closed", (BOT, BOT, "leave", CLOSED_REASON))}}
+
+
+LEAVE_CLOSED = "/_matrix/client/v3/rooms/%21closed/leave"
+
+
+@pytest.mark.parametrize("failures", [{"state": [502]}, {"leave": [429]}, {"state": [None], "leave": [None, 500]}])
+def test_leaving_a_closed_chat_is_tried_again_after_a_failure(tmp_path, monkeypatch, failures):
+    tries = sum(len(v) for v in failures.values())
+    failures = {k: [http_error(c) if c else OSError("connection refused") for c in v] for k, v in failures.items()}
+    later = [{"next_batch": f"s{n}"} for n in range(2, 7)]
+    # Left once, on the first sync where nothing fails, and not again after that
+    assert leaving_run(tmp_path, monkeypatch, [closed_sync(), *later], failures) == [(tries + 1, LEAVE_CLOSED)]
+
+
+@pytest.mark.parametrize("code", [403, 404])
+def test_a_closed_chat_you_already_left_isnt_tried_again(tmp_path, monkeypatch, code):
+    failures = {"state": [http_error(code)]}
+    assert leaving_run(tmp_path, monkeypatch, [closed_sync(), {"next_batch": "s2"}], failures) == []
+
+
+@pytest.mark.parametrize("rooms", [
+    {"leave": {"!closed": {}}},  # you left it on your phone
+    {"join": {"!closed": {"timeline": {"events": [
+        {"type": "m.room.member", "state_key": BOT, "sender": BOT, "content": {"membership": "join"}}]}}}},
+])
+def test_a_chat_that_is_no_longer_closed_isnt_left_later(tmp_path, monkeypatch, rooms):
+    syncs = [closed_sync(), {"next_batch": "s2", "rooms": rooms}, {"next_batch": "s3"}]
+    assert leaving_run(tmp_path, monkeypatch, syncs, {"state": [http_error(502)]}) == []
+
+
 def test_the_helper_never_spins_when_the_server_answers_at_once(tmp_path, monkeypatch):
     from wrong_number import joiner
 

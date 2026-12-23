@@ -470,7 +470,8 @@ after a wait or an outage.
 - Closing a chat yourself: the bot leaves its room marked as closed (`archive_closed`), after `close_leave_delay_hours`
   (72 by default, see the next point; Element X hides the chat at once). The bot can't change your chat list, and you
   stay in the room. With auto-join installed, the helper sees the marked leave and leaves the room for you right after
-  it, so the chat leaves your list in every app (see SETUP.md). It only does that for rooms the bot made: a room you
+  it, so the chat leaves your list in every app (see SETUP.md). If the server is down just then, it tries again until
+  it has left. It only does that for rooms the bot made: a room you
   made and invited the bot to, and chats from before this version whose room was made by you, stay for you to leave.
   Without auto-join, you leave closed chats yourself.
 - Before that, the bot marks the closed room as replaced by the lobby (an `m.room.tombstone` event; after
