@@ -333,6 +333,107 @@ def test_send_failing_while_claude_still_counts_as_running_tidies_up(make_bridge
     run(go())
 
 
+async def _starting(b, t, s, monkeypatch):
+    """A chat whose Claude is about to start, but waits for a place (max_running). Returns its room, an event set once
+    it waits and one that lets it start."""
+    await b.on_message(s.lobby, OWNER, "new c")
+    room = s.find("c").room_id
+    waits, place = asyncio.Event(), asyncio.Event()
+
+    async def make_room(live):
+        waits.set()
+        await place.wait()
+    monkeypatch.setattr(b, "_make_room_for_one", make_room)
+    return room, waits, place
+
+
+@pytest.mark.parametrize("wake", [False, True])
+def test_stop_while_claude_is_being_started_drops_the_message(make_bridge, monkeypatch, wake):
+    async def go():
+        b, t, s = make_bridge()
+        room, waits, place = await _starting(b, t, s, monkeypatch)
+        if wake:
+            sending = asyncio.create_task(b.notify(room, "delete the old branches", wake=True))
+        else:
+            sending = asyncio.create_task(b.on_message(room, OWNER, "delete the old branches"))
+        await waits.wait()
+        await b.on_message(room, OWNER, "!stop")
+        assert t.texts(room)[-1] == "Stopping."
+        after = asyncio.create_task(b.on_message(room, OWNER, "list them instead"))
+        await asyncio.sleep(0)
+        place.set()
+        await asyncio.gather(sending, after)
+        await t.wait_for(lambda: "echo:list them instead" in t.texts(room))
+        dropped = [x for x in t.texts(room) if x.startswith("Not sent to Claude, because you sent !stop after it")]
+        assert len(dropped) == 1 and dropped[0].endswith("delete the old branches")
+        assert not any(x.startswith("echo:") and "branches" in x for x in t.texts(room))
+        live = b.live[room]
+        await t.until(lambda: not live.session.busy)
+        await b.on_message(room, OWNER, "!stop")
+        assert t.texts(room)[-1] == "Nothing is running." and not live.coming and not live.held
+        await b.shutdown()
+    run(go())
+
+
+def test_stop_while_a_file_is_still_coming_in_says_stopping(make_bridge, tmp_path):
+    async def go():
+        b, t, s = make_bridge()
+        await b.on_message(s.lobby, OWNER, "new c")
+        room = s.find("c").room_id
+        coming, there = asyncio.Event(), asyncio.Event()
+
+        async def download(folder):
+            coming.set()
+            await there.wait()
+            (tmp_path / "list.txt").write_text("x")
+            return str(tmp_path / "list.txt")
+        sending = asyncio.create_task(b.on_media(room, OWNER, "file", download, "list.txt", "text/plain"))
+        await coming.wait()
+        await b.on_message(room, OWNER, "!stop")
+        assert t.texts(room)[-1] == "Stopping."
+        there.set()
+        await sending
+        assert t.texts(room)[-1].startswith("Not sent to Claude") and b.live[room].session is None
+        await b.shutdown()
+    run(go())
+
+
+def test_messages_sent_while_claude_starts_arrive_in_order_and_once(make_bridge, monkeypatch):
+    async def go():
+        b, t, s = make_bridge()
+        room, waits, place = await _starting(b, t, s, monkeypatch)
+        sending = [asyncio.create_task(b.on_message(room, OWNER, "one"))]
+        await waits.wait()
+        sending += [asyncio.create_task(b.notify(room, "two", wake=True)),  # doesn't wait for your messages' turn
+                    asyncio.create_task(b.on_message(room, OWNER, "three"))]
+        await t.until(lambda: len(b.live[room].held) == 2)
+        place.set()
+        await asyncio.gather(*sending)
+        await t.wait_for(lambda: "echo:three" in t.texts(room))
+        assert [x for x in t.texts(room) if x.startswith("echo:")] == ["echo:one", "echo:[notification] two", "echo:three"]
+        await b.shutdown()
+    run(go())
+
+
+def test_a_claude_that_wont_start_is_tried_once_per_message(make_bridge, monkeypatch):
+    async def go():
+        b, t, s = make_bridge()
+        await b.on_message(s.lobby, OWNER, "new c")
+        room = s.find("c").room_id
+        starts = []
+
+        async def start(live):  # it stops as soon as it has started
+            starts.append(live)
+            live.session = None
+        monkeypatch.setattr(b, "_start_session", start)
+        await b.on_message(room, OWNER, "one")
+        await b.on_message(room, OWNER, "two")
+        notes = [x for x in t.texts(room) if x.startswith("Couldn't reach Claude")]
+        assert len(starts) == 2 and len(notes) == 2 and "!retry" in notes[0] and not b.live[room].held
+        await b.shutdown()
+    run(go())
+
+
 def test_a_chat_answering_a_side_question_is_not_put_to_sleep(make_bridge, cfg):
     async def go():
         cfg.max_running = 1

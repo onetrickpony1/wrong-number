@@ -7,6 +7,7 @@ same logic is tested with a fake one and run with the Matrix one.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import difflib
 import json
 import logging
@@ -18,7 +19,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, NamedTuple, Protocol
+from typing import Any, AsyncIterator, Callable, NamedTuple, Protocol
 
 from . import context, own_commands, places, polls, quotes, registry, render, screenshot, search, titles
 from .activity import Activity, Subagent
@@ -442,6 +443,17 @@ def _file_type(mimetype: str, name: str) -> str:
     return mimetypes.guess_type(name)[0] or "unknown type"
 
 
+@dataclass(eq=False)
+class Message:
+    """Something for Claude, from when it came until it is handed over (Live.coming, then Live.held)."""
+
+    arrived: float  # monotonic: a !stop after it drops it
+    content: str | list[dict[str, Any]] = ""
+    voice: bool = False
+    program: bool = False  # from a program (notify --wake), not from you
+    words: str = ""  # yours alone, for the chat's title
+
+
 @dataclass
 class Live:
     """Runtime state for one open chat."""
@@ -491,6 +503,8 @@ class Live:
     asking_side: int = 0  # side questions in flight: the chat isn't put to sleep under them
     polls: list[Any] = field(default_factory=list)  # your polls handed to Claude, waiting for its vote
     last_message: tuple[Any, bool] | None = None  # what you last sent Claude from your phone (!retry): (content, voice)
+    coming: set[Message] = field(default_factory=set)  # still being read: a download, a transcript, or a turn in line
+    held: list[Message] = field(default_factory=list)  # ready for Claude, in order, and not handed over yet
     prompt_poll: str = ""  # the poll posted with the waiting question, if any (a vote in it answers)
 
     @property
@@ -708,8 +722,7 @@ class Bridge(NotifyControls, Posts):
                     noted = live.prompt_event
                 if await self._answer(live, text, came, reply_to):
                     return
-        # One message at a time per room, in order, without holding up other rooms.
-        async with self._inbox.setdefault(room_id, asyncio.Lock()):
+        async with self._in_turn(room_id, arrived, live if chat and not chat.closed and not known else None):
             if room_id == self.state.lobby:
                 await self._lobby(text)
                 return
@@ -738,6 +751,20 @@ class Bridge(NotifyControls, Posts):
             if not terminal:
                 live.last_message = (text, False)  # for !retry; a line typed on the computer is never replayed
             await self._to_claude(live, text, arrived=arrived, words=words)
+
+    @contextlib.asynccontextmanager
+    async def _in_turn(self, room_id: str, arrived: float, live: Live | None = None) -> AsyncIterator[None]:
+        """One message at a time per room, in order, without holding up other rooms. live: the chat, when this is
+        something for Claude: it counts as on its way from now (Live.coming), so a !stop meanwhile knows of it."""
+        message = Message(arrived)
+        if live is not None:
+            live.coming.add(message)
+        try:
+            async with self._inbox.setdefault(room_id, asyncio.Lock()):
+                yield
+        finally:
+            if live is not None:
+                live.coming.discard(message)
 
     def remember(self, room_id: str, event_id: str, role: str, text: str) -> None:
         """Keep a message of a chat (not the lobby, a mirror or a subagent chat) for quoting when you reply to it."""
@@ -901,7 +928,9 @@ class Bridge(NotifyControls, Posts):
         pending = self.state.chats.get(room_id)
         if pending is not None and not pending.closed:
             self._touch(pending)  # a file in transit counts as use, so the chat isn't closed under it
-        async with self._inbox.setdefault(room_id, asyncio.Lock()):
+        else:
+            pending = None
+        async with self._in_turn(room_id, arrived, self._live(pending) if pending is not None else None):
             chat = self.state.chats.get(room_id)
             if chat is None or chat.closed:
                 if room_id == self.state.lobby:
@@ -2325,11 +2354,14 @@ class Bridge(NotifyControls, Posts):
             return
         if cmd == "stop":
             answered = live.waiting
+            on_its_way = bool(live.coming or live.held)
             live.stopped_at = live.user_stopped_at = time.monotonic()
             _stop_reply(live)
             if live.session and live.session.running and live.session.busy:
                 await live.session.interrupt()
                 await self.t.send(room, "Stopping.", notice=True)
+            elif on_its_way and not answered:
+                await self.t.send(room, "Stopping.", notice=True)  # _send_held says which message didn't go
             elif not answered:
                 await self.t.send(room, "Nothing is running.", notice=True)
         elif cmd == "fresh":
@@ -2763,49 +2795,80 @@ class Bridge(NotifyControls, Posts):
 
     async def _to_claude(self, live: Live, text: str | list[dict[str, Any]], voice: bool = False,
                          arrived: float | None = None, program: bool = False, words: str = "") -> None:
-        """program: it comes from a program (notify --wake), not from you. words: yours alone, for the chat's title,
-        when text has notes for Claude around them."""
+        """Hand something to Claude, after what is already waiting to go there. arrived: when it came (None: now).
+        program: it comes from a program (notify --wake), not from you. words: yours alone, for the chat's title, when
+        text has notes for Claude around them."""
         if live.chat.closed:
             return
-        if live.chat.name_auto and not live.first_text and not program:
-            live.first_text = words or (text if isinstance(text, str) else "")
+        # The one it was counted as while it was being read (_in_turn), if it was
+        message = next((m for m in live.coming if m.arrived == arrived and m not in live.held), None)
+        message = message or Message(time.monotonic() if arrived is None else arrived)
+        message.content, message.voice = text, voice
+        message.program, message.words = program, words
+        live.held.append(message)
+        await self._send_held(live)
+
+    async def _send_held(self, live: Live) -> None:
+        """Hand Claude the messages waiting for it, in order. One taken off the list is sent or reported here, so none
+        goes twice or is dropped without a word."""
         async with live.life_lock:
-            if live.chat.closed or self.live.get(live.chat.room_id) is not live:
-                return
-            try:
-                if arrived is not None and arrived < live.user_stopped_at:
+            started_for = None
+            while live.held:
+                if live.chat.closed or self.live.get(live.chat.room_id) is not live:
+                    return
+                message = live.held[0]
+                text = message.content
+                if message.arrived < live.user_stopped_at:
                     # Sent before !stop, but its turn came after (queued behind a start or a download)
+                    live.held.pop(0)
                     preview = text if isinstance(text, str) else "your file"
                     await self.t.send(live.chat.room_id, f"Not sent to Claude, because you sent !stop after it: {render.plain(preview, 80)}", notice=True)
-                    return
-                if live.session is None or not live.session.running:
-                    await self._start_session(live)
-                # A spoken reply only when your latest message was a voice message. A program's message leaves that
-                # alone while Claude works on yours. Set only here, as another message may have been sent meanwhile.
-                if not (program and live.session.busy):
-                    live.voice_turn = voice
-                await live.session.send(text)
-            except OSError as exc:  # includes BrokenPipeError and a missing command
-                log.exception("sending to claude failed")
-                failed = live.session
-                if failed is not None and failed.proc is not None and not failed.running and not failed.retired:
-                    await self._session_died(live)  # it died: its ended() says how
-                elif failed is not None:
-                    # It can't take messages but still counts as running: let go of it (the note below says
-                    # why) and tidy up as after a crash, so its subagents stop with it
-                    failed.retired = True
-                    await self._session_died(live)
-                    self._spawn(failed.stop())  # don't leave a process behind that nothing tracks
-                else:
-                    live.session = None
-                if live.session is None:
-                    await self._set_typing(live, False)
-                live.voice_turn = False
-                # !retry sends live.last_message: offered only when that is this very text (not a poll or a
-                # notification, which never become last_message)
-                again = (" Send `!retry` to send your message again." if live.last_message is not None
-                         and live.last_message[0] is text else "")
-                await self.t.send(live.chat.room_id, f"Couldn't reach Claude: {exc}.{again}", notice=True)
+                    continue
+                try:
+                    if (live.session is None or not live.session.running) and started_for is not message:
+                        started_for = message  # once: a Claude that stops as soon as it starts is reported below
+                        await self._start_session(live)
+                        continue  # that can take a while, so look again whether it should still go
+                    # From here nothing waits until the session counts as busy, so a !stop comes either before this
+                    # (and the message isn't sent) or after it (and interrupts the turn)
+                    live.held.pop(0)
+                    # A spoken reply only when your latest message was a voice message. A program's message leaves
+                    # that alone while Claude works on yours
+                    if not (message.program and live.session is not None and live.session.busy):
+                        live.voice_turn = message.voice
+                    if live.chat.name_auto and not live.first_text and not message.program:
+                        live.first_text = message.words or (text if isinstance(text, str) else "")
+                    if live.session is None:
+                        raise BrokenPipeError("the Claude process has stopped")
+                    await live.session.send(text)
+                except OSError as exc:  # includes BrokenPipeError and a missing command
+                    if live.held and live.held[0] is message:
+                        live.held.pop(0)
+                    await self._not_reached(live, text, exc)
+
+    async def _not_reached(self, live: Live, text: str | list[dict[str, Any]], exc: OSError) -> None:
+        """A message couldn't be handed to Claude: tidy up after its process and say so. Called with live.life_lock
+        held."""
+        log.error("sending to claude failed", exc_info=exc)
+        failed = live.session
+        if failed is not None and failed.proc is not None and not failed.running and not failed.retired:
+            await self._session_died(live)  # it died: its ended() says how
+        elif failed is not None:
+            # It can't take messages but still counts as running: let go of it (the note below says
+            # why) and tidy up as after a crash, so its subagents stop with it
+            failed.retired = True
+            await self._session_died(live)
+            self._spawn(failed.stop())  # don't leave a process behind that nothing tracks
+        else:
+            live.session = None
+        if live.session is None:
+            await self._set_typing(live, False)
+        live.voice_turn = False
+        # !retry sends live.last_message: offered only when that is this very text (not a poll or a
+        # notification, which never become last_message)
+        again = (" Send `!retry` to send your message again." if live.last_message is not None
+                 and live.last_message[0] is text else "")
+        await self.t.send(live.chat.room_id, f"Couldn't reach Claude: {exc}.{again}", notice=True)
 
     async def side_question(self, live: Live, question: str, event_id: str = "", room: str = "",
                             about: Any = None) -> None:

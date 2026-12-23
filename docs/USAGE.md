@@ -37,7 +37,7 @@ its own text to it.
 
 | Command | What it does |
 |---|---|
-| `!stop` | interrupts Claude, and answers no to a waiting question |
+| `!stop` | interrupts Claude, and answers no to a waiting question. A message that hasn't reached Claude yet isn't sent, and the chat says so |
 | `!retry` | sends your last message to Claude again (after a crash, an error or a `!stop`), voice messages and files too |
 | `!restart` | restarts Claude with the conversation intact, so it picks up new tools and MCP servers. Asking Claude to "restart the chat" does the same once its reply is done: it runs `wrong-number restart` |
 | `!fresh` | starts a new conversation in this chat and folder. The old session ID is posted, so `claude --resume` still opens it. If Claude is working or waiting for you, it happens once the reply is done. You can also just ask Claude to start over: it runs `wrong-number fresh` |
