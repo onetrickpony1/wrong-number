@@ -126,10 +126,9 @@ class MatrixTransport:
         if reply_to:
             content["m.relates_to"] = {"m.in_reply_to": {"event_id": reply_to}}
         if _size(content) > MAX_EVENT_BYTES and len(text) > 1:
-            first, second = _halve(text)
-            ok = await self.send(room_id, first, notice=notice, reply_to=reply_to)
-            last = await self.send(room_id, second, notice=notice)
-            return last if ok and last else ""
+            sent = [await self.send(room_id, part, notice=notice, reply_to=reply_to if n == 0 else "")
+                    for n, part in enumerate(_halve(text))]
+            return sent[-1] if all(sent) else ""
         return await self._room_send(room_id, "m.room.message", content)
 
     async def edit(self, room_id: str, event_id: str, text: str, *, notice: bool = True) -> bool:
@@ -1055,16 +1054,14 @@ def _size(content: dict) -> int:
     return len(json.dumps(content, ensure_ascii=False).encode())
 
 
-def _halve(text: str) -> tuple[str, str]:
-    mid = len(text) // 2
-    cut = text.rfind("\n", 0, mid)
-    if cut < mid // 2:
-        cut = mid
-    first, second = text[:cut], text[cut:].lstrip("\n")
-    if first.count("```") % 2:
-        first += "\n```"
-        second = "```\n" + second
-    return first, second or " "
+def _halve(text: str) -> list[str]:
+    """The text in two (sometimes three) parts, split like any long message: a code block across a cut is closed
+    and opened again."""
+    parts = render.split_message(text, len(text) // 2 + 1)
+    if len(parts) > 1 and max(map(len, parts)) <= len(text) * 3 // 4:
+        return parts
+    # Fence lines so long that repeating them makes the parts hardly smaller: cut in the middle, so this ends
+    return [text[:len(text) // 2], text[len(text) // 2:]]
 
 
 _safe = safe_name  # kept under its old name: tests and older code use it

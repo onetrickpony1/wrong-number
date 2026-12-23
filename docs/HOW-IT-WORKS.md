@@ -440,8 +440,9 @@ after a wait or an outage.
 
 - Each Matrix event is handled in its own task. A failure is logged and never stops the bridge, and each room's
   messages are still handled in order.
-- Long messages are split to stay under Matrix's event size limit. If a question can't be delivered, the request
-  is answered no, so Claude never waits on a prompt you can't see.
+- Long messages are split to stay under Matrix's event size limit. A code block across a cut is closed, and
+  opened again with its language in the next part. If a question can't be delivered, the request is answered
+  no, so Claude never waits on a prompt you can't see.
 - If the server stops accepting the bot's sign-in, `wrong-number run` exits with code 3 and asks you to run
   `setup` again. The service file in SETUP.md doesn't restart on that code, so start it again after setup.
 - `wrong-number setup` refuses while the bridge runs, since it would sign it out and both write `state.json`. It saves
@@ -695,8 +696,8 @@ do this one in TypeScript
   and `]` are swapped for look-alikes, and invisible, direction-changing, control and private-use characters
   are taken out, so a quoted message can't end the quote and pass for your words.
 - A long reply is posted in parts, and replying to one part quotes that part. A part still too big for one
-  Matrix event is split in two once more: replying to its second half quotes the whole part, and replying to
-  the first half quotes that half (fetched from the server).
+  Matrix event is split once more: replying to the last piece quotes the whole part, and replying to an earlier
+  piece quotes that piece (fetched from the server).
 - Replying to one of Claude's spoken replies quotes what it said.
 - Messages in a thread aren't replies: they go to Claude without a quote.
 - A reply on the waiting question answers it as before (see Permissions). A reply to another message, typed or

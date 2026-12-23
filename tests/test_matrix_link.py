@@ -1,5 +1,6 @@
 """The Matrix link: server outages, cut-short syncs, the bridge's own events, and the account check."""
 import asyncio
+import json
 import sys
 import time
 from types import SimpleNamespace
@@ -8,8 +9,9 @@ import aiohttp
 import nio
 import pytest
 
+from wrong_number import render
 from wrong_number.config import State
-from wrong_number.matrix import GAP_NOT_SEEN, MatrixTransport, SignedOut
+from wrong_number.matrix import GAP_NOT_SEEN, MAX_EVENT_BYTES, MatrixTransport, SignedOut
 
 OWNER = "@me:test"
 BOT = "@bot:test"
@@ -69,6 +71,31 @@ def _transport(cfg, tmp_path, since="s0"):
     tr.client.room_send = room_send
     tr.sent = sent
     return tr
+
+
+@pytest.mark.parametrize("fence,language", [("~~~", "python"), ("````", "python"), ("```", "python"), ("```", "")])
+def test_a_long_reply_in_a_three_byte_script_keeps_its_code_across_the_split(cfg, tmp_path, fence, language):
+    prose = "\n".join(["这个页面已经修好了。"] * 345)
+    code = "# load the settings\nself.__init__()\n\n" * 8
+    text = f"{prose}\n\n{fence}{language}\n{code}{fence}\n\n{prose}"
+    assert len(text) < render.MAX_MESSAGE
+
+    async def go():
+        tr = _transport(cfg, tmp_path)
+        event_id = await tr.send(ROOM, text, reply_to="$asked")
+        parts = [content for _, _, content, _ in tr.sent]
+        assert len(parts) >= 2 and event_id == f"$sent{len(parts)}"
+        assert [("m.relates_to" in p) for p in parts] == [True] + [False] * (len(parts) - 1)
+        for part in parts:
+            assert len(json.dumps(part, ensure_ascii=False).encode()) <= MAX_EVENT_BYTES
+            assert "<h1>" not in part["formatted_body"] and "<strong>" not in part["formatted_body"]
+            assert render.open_fence_at_end(part["body"]) is None
+        with_code = [p for p in parts if "load the settings" in p["body"]]
+        assert len(with_code) == 2  # the cut is in the code
+        for part in with_code:
+            assert f"{fence}{language}\n" in part["body"]
+        assert sum(p["body"].count("self.__init__()") for p in parts) == 8
+    run(go())
 
 
 def _msg(n, ts, sender=OWNER, body=None):

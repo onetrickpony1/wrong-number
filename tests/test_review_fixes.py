@@ -179,6 +179,11 @@ def test_halving_long_messages():
 
     a, b = _halve("line\n" * 100)
     assert a and b and len(a) < 400
+    assert _halve("ab") == ["a", "b"]
+    # each part is a good deal smaller than the whole, whatever is in it, so sending always ends
+    for text in ("`" * 5000 + "py\n" + "x\n" * 900, "\n" * 50, "```" + "a" * 900, "a" * 101, "~~~\n" * 3):
+        parts = _halve(text)
+        assert len(parts) > 1 and all(len(p) <= max(len(text) * 3 // 4, 1) for p in parts)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX permissions")
