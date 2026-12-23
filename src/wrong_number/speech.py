@@ -81,6 +81,19 @@ _UNIT = re.compile(r"(?<![\w.])(\d+(?:[.,]\d+)*)(\s?)(" + _UNIT_NAMES + r")\b")
 _DURATION = re.compile(r"\b(?:(\d+)\s?h\s?)?(\d+)\s?m(?:in)?\b(?:\s?(\d+(?:\.\d+)?)\s?s\b)?")
 
 
+# 45m can be minutes, metres or millions. These say which it is; without them it stays as written, and only a spaced
+# "10 m" is metres by itself, except after a word that goes with both ("in 10 m")
+_ABOUT = (r"(?:\s+(?:about|around|roughly|only|just|over|under|nearly|almost|another|at least|at most|up to|less than|"
+          r"more than))*\s+(?:\d+(?:\.\d+)?\s?m?(?:\s+to\s+|\s?-\s?))?$")
+_TOOK = re.compile(r"\b(?:(?:took|takes?|taken|taking)(?:\s+(?:me|you|him|her|it|us|them))?|lasts|lasted|lasting|"
+                   rf"(?:waits?|waited|waiting|sleeps?|slept)(?:\s+for)?){_ABOUT}", re.IGNORECASE)
+_FOR = re.compile(rf"\b(?:in|for|after|within|every|last|next|first|spent|spend|lost|raised){_ABOUT}", re.IGNORECASE)
+_OF_TIME = re.compile(r"\s+(?:ago|timeout|meeting|nap)\b", re.IGNORECASE)
+_OF_LENGTH = re.compile(r"/(?:s|h|min)\b|\s+(?:high|tall|wide|deep|thick|cable|rope|hose|sprint)\b|"
+                        r"\s*(?:x|times|by)\s*\d+(?:\.\d+)?\s?m\b", re.IGNORECASE)
+_BY_LENGTH = re.compile(r"\d\s?m\s*(?:x|times|by)\s*$")
+
+
 _JOINERS = "\ufe0f\u200d\u20e3"  # emoji variation marks, joiners, and the keycap around 1️⃣
 
 
@@ -128,14 +141,17 @@ _PER_UNIT = re.compile(r"/(" + "|".join(sorted(map(re.escape, _PER), key=len, re
 _DAYS = {"mon": "Monday", "tue": "Tuesday", "tues": "Tuesday", "wed": "Wednesday", "weds": "Wednesday",
          "thu": "Thursday", "thur": "Thursday", "thurs": "Thursday", "fri": "Friday", "sat": "Saturday", "sun": "Sunday"}
 _DAY = r"(?:Mon|Tues?|Weds?|Thu(?:rs?)?|Fri|Sat|Sun)"
-# Sat and Sun are words too ("the Sun is up", "Sat down"): days only where no other word goes on from them
-_SHORT_DAY = re.compile(r"\b(?:(Mon|Tues?|Weds?|Thu(?:rs?)?|Fri)|(?<!\b[Tt]he )(Sat|Sun)(?=\W*$|[^\w\s]|\s+(?:\W|\d|[A-Z]|"
-                        r"(?:at|to|and|or|from|until|till|morning|afternoon|evening|night|only)\b)))\b\.?(?!\w)")
 _SHORT_MONTHS = {m[:3].lower(): m for m in _MONTHS} | {"sept": "September"}
 _MONTH = r"(?:Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec)"
 # Jan and Mar are names and words as well: months beside a number, a day or a word that goes with a time
 _SHORT_MONTH = re.compile(rf"(?<=\d )({_MONTH})\b\.?|\b({_MONTH})\b\.?(?=\s+\d)|"
                           rf"(?i:\b(in|since|until|till|early|late|mid|next|last|this|every)([\s-]))({_MONTH})\b\.?")
+# Sat and Sun are words too ("the Sun is up", "Sat down", "Sun's out"): days only where what follows goes with a day
+_ANY_DAY = rf"(?:{_DAY}|(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day)"
+_SHORT_DAY = re.compile(
+    rf"\b(?:(Mon|Tues?|Weds?|Thu(?:rs?)?|Fri)|(?<!\b[Tt]he )(Sat|Sun)(?=\W*$|/{_ANY_DAY}\b|[^\w\s](?![^\W\d])|"
+    rf"\s+(?:\W|\d|(?:{_MONTH}|{'|'.join(_MONTHS)}|AM|PM|morning|afternoon|evening|night)\b|only\W*$|"
+    rf"(?:at|from|until|till)\s+(?:\d|noon|midnight)|(?:and|or|to)\s+(?:\d|{_ANY_DAY}\b))))\b\.?(?!\w)")
 _DAY_OF_MONTH = re.compile(rf"\b([1-9]|[12]\d|3[01]) ({'|'.join(_MONTHS)})\b")
 _MONEY = {"€": ("euro", "euros"), "EUR": ("euro", "euros"), "£": ("pound", "pounds"), "GBP": ("pound", "pounds"),
           "$": ("dollar", "dollars"), "USD": ("dollar", "dollars")}
@@ -242,18 +258,34 @@ def _say_date(m: re.Match) -> str:
     return f"{day} {_MONTHS[month - 1]} {year}"
 
 
+_DAY_AND_DATE = re.compile(r"\b((?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day,?\s+)(\d{1,2})/(\d{1,2})\b(?!/)")
+
+
+def _say_day_and_date(m: re.Match) -> str:
+    """Friday 25/12 as Friday 25th of December. Friday 5/6 can be June, May or a count: "5 slash 6"."""
+    day, month = int(m[2]), int(m[3])
+    if 12 < day <= (29 if month == 2 else 30 if month in (4, 6, 9, 11) else 31) and 1 <= month <= 12:
+        return f"{m[1]}{_nth(day)} of {_MONTHS[month - 1]}"
+    if 1 <= min(day, month) <= 12 and max(day, month) <= 31:
+        return f"{m[1]}{m[2]} slash {m[3]}"
+    return m.group(0)
+
+
 def _say_slashes(t: str) -> str:
     """A slash is "or" between words, but a date, a count, a rate or N/A between other things."""
     t = re.sub(r"\bN/A\b", "not applicable", t, flags=re.IGNORECASE)
     t = re.sub(r"\b24/7\b", "24 7", t)
     t = re.sub(r"\b(\d{1,2})/(\d{1,2})/(\d{4}|\d{2})\b", _say_date, t)
+    t = _DAY_AND_DATE.sub(_say_day_and_date, t)
+    t = re.sub(r"\b(1[3-9]|2\d|3[01])/([1-9]|1[0-2])\b", r"\1 slash \2", t)  # a date, or 16/9
     t = re.sub(r"\b(\d+)/(\d+)\b", r"\1 out of \2", t)
     t = _PER_UNIT.sub(lambda m: f" per {_PER[m.group(1)]}", t)
     return re.sub(r"(?<=[A-Za-z])/(?=[A-Za-z])", " or ", t)
 
 
 def _count(number: str, word: str) -> str:
-    return f"{number} {word[:-1] if number == '1' and word.endswith('s') else word}"
+    """1 metre and 2 metres, or "" without a word."""
+    return f"{number} {word[:-1] if number == '1' and word.endswith('s') else word}" if word else ""
 
 
 def _say_unit(m: re.Match) -> str:
@@ -264,7 +296,19 @@ def _say_unit(m: re.Match) -> str:
     )
     if decade or before.endswith(("€", "£", "$")):  # the 1990s, the 90s; $5mm isn't a length
         return m.group(0)
-    return _count(number, _UNITS[unit])
+    return _count(number, _minutes_or_metres(m) if unit == "m" else _UNITS[unit]) or m.group(0)
+
+
+def _minutes_or_metres(m: re.Match) -> str:
+    """What the m of 45m stands for, or "" when the words around it don't say."""
+    before, after = m.string[max(0, m.start() - 80) : m.start()], m.string[m.end() :]
+    if _OF_LENGTH.match(after) or _BY_LENGTH.search(before):
+        return "metres"
+    if _OF_TIME.match(after):
+        return "minutes"
+    if _TOOK.search(before):  # but not "took 10m of rope", or "took 45m at the box office"
+        return "" if re.match(r"\s+(?:of|at|from)\b", after) else "minutes"
+    return "metres" if m.group(2) and not _FOR.search(before) else ""
 
 
 def _say_duration(m: re.Match) -> str:
@@ -293,6 +337,7 @@ def _say_line(t: str) -> str:
     t = re.sub(r"``+", "", t)
     t = re.sub(r"(\*\*|__|\*|~~)(?=\S)(.+?)(?<=\S)\1", r"\2", t)
     t = re.sub(r"(?<![\w/])_(?=\S)(.+?)(?<=\S)_(?!\w)", r"\1", t)
+    t = re.sub(r"(?<!\w)([A-G])#(?![\w#])", r"\1 sharp", t)  # C# and F#
     # A bare path reads like inline code: tests/test_load.py, ~/.config, /etc/hosts
     t = _PATH.sub(lambda m: _say_code(m.group(0)), t)
     t = _say_days(t)
@@ -350,16 +395,30 @@ def _fence_ends(line: str, fence: str) -> bool:
     return bool(re.fullmatch(re.escape(fence[0]) + "{%d,}" % len(fence), line.strip()))
 
 
-def _indented_code(lines: list[str], i: int) -> bool:
-    """A block indented by four spaces after a blank line, and not part of a list, is code."""
-    if not lines[i].startswith(("    ", "\t")) or not lines[i].strip() or _LIST_ITEM.match(lines[i]):
+def _indent(line: str) -> int:
+    line = line.expandtabs(4)
+    return len(line) - len(line.lstrip())
+
+
+def _code_indents(lines: list[str]) -> list[int]:
+    """For each line, how far it must be indented to be code: four spaces, or under a list item four more than the
+    item's own text. With less it is a paragraph of that item."""
+    needs, out = 4, []
+    for n, line in enumerate(lines):
+        out.append(needs)
+        item = re.match(rf"{_LIST_ITEM.pattern}(?: {{0,3}}(?=\S))?", line.expandtabs(4))
+        if item:
+            needs = len(item.group()) + 4
+        elif line.strip() and not line[0].isspace() and (n == 0 or not lines[n - 1].strip()):
+            needs = 4  # a paragraph that isn't indented ends the list
+    return out
+
+
+def _indented_code(lines: list[str], i: int, needs: int) -> bool:
+    """A block indented by ``needs`` spaces after a blank line is code, unless it is a list."""
+    if _indent(lines[i]) < needs or not lines[i].strip() or _LIST_ITEM.match(lines[i]):
         return False
-    if i == 0:
-        return True
-    if lines[i - 1].strip():
-        return False
-    before = next((line for line in reversed(lines[:i]) if line.strip()), "")
-    return not _LIST_ITEM.match(before)
+    return i == 0 or not lines[i - 1].strip()
 
 
 def _table(rows: list[str]) -> list[str]:
@@ -390,6 +449,7 @@ def speakable(markdown_text: str) -> str:
 
     cut = len(markdown_text) > MAX_READ or any(len(line) > MAX_LINE for line in markdown_text[:MAX_READ].split("\n"))
     lines = [line[:MAX_LINE] for line in markdown_text[:MAX_READ].replace("\r\n", "\n").split("\n")]
+    code_indents = _code_indents(lines)
     said = 0
     i = 0
     while i < len(lines) and said <= MAX_SPOKEN:
@@ -403,8 +463,9 @@ def speakable(markdown_text: str) -> str:
             new_paragraph()
             paragraphs[-1].append("There's some code in the chat.")
             new_paragraph()
-        elif _indented_code(lines, i):
-            while i < len(lines) and (lines[i].startswith(("    ", "\t")) or not lines[i].strip()):
+        elif _indented_code(lines, i, code_indents[i]):
+            needs = code_indents[i]
+            while i < len(lines) and (_indent(lines[i]) >= needs or not lines[i].strip()):
                 i += 1
             new_paragraph()
             paragraphs[-1].append("There's some code in the chat.")
