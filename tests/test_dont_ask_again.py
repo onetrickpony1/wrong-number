@@ -261,6 +261,20 @@ def test_more_launchers_quotes_and_assignments_are_refused():
         assert kept_rules("Bash", {"command": f"{prefix} -q"}, rule("Bash", f"{prefix}:*")) == [f"{prefix}:*"], prefix
 
 
+def test_a_star_in_the_command_itself_is_not_an_exact_rule():
+    """Claude Code reads every * in a shell rule as "any text", so the command's own text is a wide rule."""
+    for tool in ("Bash", "PowerShell"):
+        for command in ("rm build/*", "rm *", "python3 *", "ls build/*.txt", "cp * ../backup", "git * main",
+                        "find . -name '*.tmp' -delete", r"rm build/\*", "echo a*b"):
+            assert kept_rules(tool, {"command": command}, rule(tool, command)) == [], command
+            both = {"command": f"cd site && {command}"}
+            assert kept_rules(tool, both, rule(tool, command)) == [], command
+        # a * at the end after a plain command is the ordinary prefix rule, and other glob characters are plain text
+        assert kept_rules(tool, {"command": "git add *"}, rule(tool, "git add *")) == ["git add *"]
+        assert kept_rules(tool, {"command": "rm build/a?.txt"}, rule(tool, "rm build/a?.txt")) == ["rm build/a?.txt"]
+        assert kept_rules(tool, {"command": "npm test"}, rule(tool, "npm test")) == ["npm test"]
+
+
 def test_web_rules_without_wide_wildcards():
     ok = ("domain:example.com", "domain:*.example.com", "domain:docs.python.org")
     for content in ok:

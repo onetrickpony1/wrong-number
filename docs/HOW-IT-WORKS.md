@@ -298,7 +298,9 @@ itself stops asking. Only these are offered (`render.safe_suggestions`), rebuilt
   `timeout`, `pwsh`, `npx`, `uvx`, `bunx`, `busybox`, `awk`, `find`, `ssh`, `docker`, `podman`, PowerShell `&`
   and `Start-Process`), runner subcommands with nothing after them (`uv run`, `pnpm dlx`, `npm exec`; `uv run
   pytest:*` is fine), `rm` (an exact `rm` command may still be offered), and any prefix with quotes, `$`, a
-  backslash or a `VAR=value` in front. No other wildcard is allowed. A rule that names a path (such as
+  backslash or a `VAR=value` in front. No other wildcard is allowed, also not when the command itself has a `*` in
+  it: Claude Code reads every `*` in a shell rule as "any text", so the rule `rm build/*` would let
+  `rm build/a.txt -r ../photos` through too. Such a command is asked each time. A rule that names a path (such as
   `Read(//etc/**)`) is dropped when it covers `/`, a drive, your home folder or anything above it, or has `..` in
   it. A wildcard counts from the last whole folder before it, so `//home/me/proj/**` is offered but `//h*/**` is
   not. On Windows, Claude Code's `/c/Users/me` form, `C:\Users\me` and `/C:/Users/me` are all read as drive paths

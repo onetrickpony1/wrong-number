@@ -346,13 +346,14 @@ def _plain_prefix(prefix: str) -> bool:
 def _shell_rule_ok(content: str, command: str) -> bool:
     """A Bash/PowerShell rule the CLI suggested is offered only when it is the command asked about (or one
     of its parts), or "PREFIX:*" / "PREFIX *" where the command (or a part) starts with PREFIX and PREFIX is a
-    plain command, not a launcher that runs anything. Labels like "mv files and folders in ..." and wildcard
-    rules are dropped."""
+    plain command, not a launcher that runs anything. Labels like "mv files and folders in ..." and other wildcard
+    rules are dropped, also when they are the command itself: Claude Code reads every * in a shell rule as "any
+    text" and documents no way to write a plain one, so Bash(rm build/*) allows `rm build/a -r ../photos` too."""
     content, command = content.strip(), command.strip()
     if not content or not command:
         return False
     parts = [command] + [p.strip() for p in re.split(r"&&|\|\||[;|\n]", command) if p.strip()]
-    if content in parts:
+    if content in parts and "*" not in content:
         return True
     for tail in (":*", " *"):
         if content.endswith(tail):
