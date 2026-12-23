@@ -307,3 +307,24 @@ def test_quiet_adds_nothing_to_what_a_program_just_posted(make_bridge, tmp_path,
         await t.wait_for(lambda: t.texts(room).count("OK.") == 1)
         await b.shutdown()
     asyncio.run(go())
+
+
+@pytest.mark.parametrize("program", [True, False])
+def test_quiet_adds_nothing_to_a_file_a_program_just_sent(make_bridge, tmp_path, program):
+    """`wrong-number send` counts like `notify`. A file you asked for yourself with `!get` doesn't."""
+    async def go():
+        b, t, s, room = await opened(make_bridge, tmp_path)
+        (tmp_path / "chart.png").write_bytes(b"x")
+        await b.on_message(room, OWNER, "hush")
+        await t.until(lambda: room in b.live and b.live[room].session and b.live[room].session.busy)
+        if program:
+            await b.post_file("box", str(tmp_path / "chart.png"), "This month")
+        else:
+            await b.on_message(room, OWNER, "!get chart.png")
+        assert len(t.files) == 1
+        await t.until(lambda: not b.live[room].session.busy and not b._tasks)
+        assert t.texts(room).count("OK.") == (0 if program else 1)
+        await b.on_message(room, OWNER, "hush")  # the file was in the turn before this one
+        await t.wait_for(lambda: t.texts(room).count("OK.") == (1 if program else 2))
+        await b.shutdown()
+    asyncio.run(go())

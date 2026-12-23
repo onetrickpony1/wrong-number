@@ -1182,16 +1182,19 @@ class Bridge(NotifyControls, Posts):
     def usage_text(self) -> str:
         return render.usage_text(self.usage)
 
-    async def send_file(self, target: str, path: str, caption: str = "") -> str:
+    async def send_file(self, target: str, path: str, caption: str = "", asked: bool = False) -> str:
         """Post a file from this computer into a chat (the send command). Returns the room."""
-        return (await self.post_file(target, path, caption))["room"]
+        return (await self.post_file(target, path, caption, asked=asked))["room"]
 
     async def post_file(self, target: str, path: str, caption: str = "", react: list[str] | None = None,
-                        fallback: str = "") -> dict[str, Any]:
-        """send_file, with reactions to tap under it. Returns room, post (its event ID) and reactions, as post does."""
+                        fallback: str = "", asked: bool = False) -> dict[str, Any]:
+        """send_file, with reactions to tap under it. Returns room, post (its event ID) and reactions, as post does.
+        asked: you asked for it yourself (`!get`), so it isn't a program having the last word (posts.QUIET)."""
         chat = self.state.find(target) if target else None
         if target and chat is None:
             raise LookupError(f"no open chat called {target!r}")
+        live = self.live.get(chat.room_id) if chat else None
+        turn = live.turn_gen if live else 0  # taken now: a big file can take until the next turn to upload
         import stat as stat_mod
 
         from .config import config_dir
@@ -1239,6 +1242,8 @@ class Bridge(NotifyControls, Posts):
                 raise RuntimeError("the chat server didn't take the file")
         finally:
             fh.close()
+        if live and not asked:
+            live.posted_in = turn
         if keys and not await self._put_reactions(room, event_id, keys):
             keys = []
             if fallback:  # a caption isn't edited: the words that go without reactions follow it
@@ -2652,7 +2657,7 @@ class Bridge(NotifyControls, Posts):
             await self.t.send(room, f"{shown} isn't a regular file.", notice=True)
             return
         try:
-            await self.send_file(room, str(real), "")
+            await self.send_file(room, str(real), "", asked=True)
         except (OSError, PermissionError, LookupError, RuntimeError) as exc:
             await self.t.send(room, f"I didn't send {shown}: {render.plain(str(exc), 200)}.", notice=True)
     async def _chat_spinoff(self, live: Live, cmd: str, name: str) -> None:

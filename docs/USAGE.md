@@ -174,9 +174,9 @@ refuses a reaction. `send` takes the same three options, with the caption as its
 the last 500 such messages, and ends with exit code 2 when it doesn't know the message. When the wrong-number that is
 running is from before this, `notify --react` posts nothing and ends with exit code 2.
 
-When a program that Claude runs has posted all there is to say, Claude can end its turn with only `[quiet]`: nothing
-more is posted then, no "Done" line either. When nothing was posted in that turn, `[quiet]` shows as "OK.", so a
-question of yours never goes unanswered. The program tells Claude so in what it gives back.
+When a program that Claude runs has posted all there is to say (with `notify` or `send`), Claude can end its turn with
+only `[quiet]`: nothing more is posted then, no "Done" line either. When nothing was posted in that turn, `[quiet]`
+shows as "OK.", so a question of yours never goes unanswered. The program tells Claude so in what it gives back.
 
 `--voice` also sends the message as a voice message, read the way spoken replies are, with the same `tts_voice`.
 It needs the voice extra and `voice_replies`; without them, or when the voice can't be made, only the text goes
