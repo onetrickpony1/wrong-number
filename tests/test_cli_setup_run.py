@@ -7,7 +7,7 @@ import nio
 import pytest
 
 from wrong_number import cli, matrix
-from wrong_number.config import Config, State, load_config, save_config
+from wrong_number.config import Chat, Config, State, load_config, save_config
 
 
 def setup_args(**kw):
@@ -22,8 +22,11 @@ class FakeClient:
     instances: list = []
     login_ok = True
     room_ok = True
+    real_id = ""  # the ID the server gives, when it isn't the one typed
+    rooms: list = []  # the rooms the bot is in there
+    down: tuple = ()  # servers that don't answer
 
-    def __init__(self, homeserver, user_id=""):
+    def __init__(self, homeserver, user_id="", config=None):
         self.homeserver, self.user_id = homeserver, user_id
         self.access_token = ""
         self.closed = False
@@ -33,9 +36,17 @@ class FakeClient:
 
     async def login(self, password, device_name=""):
         self.password = password
+        self._answer()
         if not FakeClient.login_ok:
             return nio.LoginError("M_FORBIDDEN: bad password")
-        return nio.LoginResponse(self.user_id, "DEV1", "newtoken")
+        return nio.LoginResponse(FakeClient.real_id or self.user_id, "DEV1", "newtoken")
+
+    def _answer(self):
+        if self.homeserver in FakeClient.down:
+            raise ConnectionRefusedError(111, "refused")
+
+    async def joined_rooms(self):
+        return nio.JoinedRoomsResponse(list(FakeClient.rooms))
 
     async def room_create(self, **kw):
         self.created.append(kw)
@@ -44,7 +55,9 @@ class FakeClient:
         return nio.RoomCreateResponse("!lobby:test")
 
     async def logout(self):
+        self._answer()
         self.logged_out = True
+        return nio.LogoutResponse()
 
     async def close(self):
         self.closed = True
@@ -53,6 +66,7 @@ class FakeClient:
 @pytest.fixture
 def fake_client(monkeypatch):
     FakeClient.instances, FakeClient.login_ok, FakeClient.room_ok = [], True, True
+    FakeClient.real_id, FakeClient.rooms, FakeClient.down = "", [], ()
     monkeypatch.setattr(nio, "AsyncClient", FakeClient)
     monkeypatch.setenv("WRONG_NUMBER_PASSWORD", "pw")
     return FakeClient
@@ -93,6 +107,265 @@ def test_setup_lobby_failure_is_reported(fake_client, capsys):
     fake_client.room_ok = False
     assert cli.cmd_setup(setup_args()) == 1
     assert "Could not create the lobby" in capsys.readouterr().err
+
+
+def set_up_before(**kw):
+    """What an earlier setup left, with a lobby and an open chat."""
+    base = dict(homeserver="https://old.test", user_id="@bot:old", owner="@me:test", access_token="oldtoken",
+                device_id="OLD")
+    base.update(kw)
+    save_config(Config(**base))
+    state = State()
+    state.lobby, state.lobby_look, state.since = "!oldlobby:old", 9, "s_old"
+    state.chats["!c:old"] = Chat("!c:old", "site", "/tmp", session_id="abc")
+    state.save()
+
+
+def files():
+    from wrong_number.config import config_dir
+    return {p.name: p.read_bytes() for p in config_dir().iterdir()}
+
+
+def test_setup_that_fails_leaves_the_earlier_sign_in_working(fake_client, capsys):
+    set_up_before()
+    before = files()
+    fake_client.room_ok = False
+    assert cli.cmd_setup(setup_args()) == 1
+    assert "Nothing was changed" in capsys.readouterr().err
+    assert files() == before
+    assert [c.access_token for c in fake_client.instances] == [""]  # the old device wasn't signed out
+    assert fake_client.instances[0].logged_out  # the sign-in made just now was
+
+
+def test_setup_with_another_bot_makes_a_new_lobby_and_signs_out_on_the_old_server(fake_client, capsys):
+    set_up_before()
+    assert cli.cmd_setup(setup_args()) == 0
+    state = State()
+    assert (state.lobby, state.lobby_look, state.since) == ("!lobby:test", 0, "")
+    assert state.chats["!c:old"].closed and state.chats["!c:old"].session_id == "abc"
+    old = fake_client.instances[1]
+    assert (old.homeserver, old.user_id, old.access_token) == ("https://old.test", "@bot:old", "oldtoken")
+    assert old.logged_out
+    assert "can't come along" in capsys.readouterr().out
+
+
+def test_setup_says_when_the_old_device_could_not_be_signed_out(fake_client, capsys):
+    set_up_before()
+    fake_client.down = ("https://old.test",)
+    assert cli.cmd_setup(setup_args()) == 0
+    out = capsys.readouterr().out
+    assert "Couldn't sign the bot's old device out at https://old.test" in out
+
+
+def test_setup_with_the_same_server_at_a_new_address_keeps_lobby_and_chats(fake_client):
+    set_up_before(user_id="@bot:test")
+    fake_client.rooms = ["!oldlobby:old", "!c:old"]
+    assert cli.cmd_setup(setup_args()) == 0
+    state = State()
+    assert state.lobby == "!oldlobby:old" and state.since == "s_old" and state.find("site")
+    assert not any(c.created for c in fake_client.instances)
+    assert fake_client.instances[1].homeserver == "http://127.0.0.1:6167"  # where that account is now
+
+
+def test_setup_with_another_owner_invites_them_to_a_new_lobby(fake_client):
+    set_up_before(user_id="@bot:test", owner="@mee:test")
+    fake_client.rooms = ["!oldlobby:old", "!c:old"]
+    assert cli.cmd_setup(setup_args()) == 0
+    assert fake_client.instances[0].created[0]["invite"] == ["@me:test"]
+    assert State().lobby == "!lobby:test" and not State().open_chats()
+
+
+def test_setup_says_when_auto_join_must_be_set_up_again(fake_client, monkeypatch, capsys):
+    monkeypatch.setattr("wrong_number.core.autojoin_active", lambda: True)
+    set_up_before()
+    assert cli.cmd_setup(setup_args()) == 0
+    assert "wrong-number auto-join setup" in capsys.readouterr().out
+    assert cli.cmd_setup(setup_args()) == 0  # the same accounts and server now
+    assert "auto-join" not in capsys.readouterr().out
+
+
+def test_setup_makes_a_lobby_when_the_bot_is_no_longer_in_it(fake_client):
+    set_up_before(user_id="@bot:test")
+    fake_client.rooms = ["!c:old"]
+    assert cli.cmd_setup(setup_args()) == 0
+    assert State().lobby == "!lobby:test" and State().find("site")
+
+
+def test_setup_does_not_touch_a_running_bridge(fake_client, capsys):
+    from wrong_number.control import acquire_run_lock
+
+    set_up_before()
+    before = files()
+    lock = acquire_run_lock()
+    try:
+        assert cli.cmd_setup(setup_args()) == 2
+    finally:
+        lock.close()
+    err = capsys.readouterr().err
+    assert "wrong-number is running" in err and "Stop it first" in err
+    assert fake_client.instances == []
+    assert {k: v for k, v in files().items() if k != "run.lock"} == before
+
+
+def test_setup_stops_when_the_bridge_is_started_meanwhile(fake_client, monkeypatch):
+    set_up_before()
+    running = iter([False, False, True])
+    monkeypatch.setattr("wrong_number.control.bridge_running", lambda: next(running))
+    assert cli.cmd_setup(setup_args()) == 2
+    assert load_config().access_token == "oldtoken" and State().lobby == "!oldlobby:old"
+
+
+def test_setup_again_ends_with_how_to_start_it_again(fake_client, capsys):
+    set_up_before()
+    assert cli.cmd_setup(setup_args()) == 0
+    assert "start wrong-number again" in capsys.readouterr().out
+
+
+def test_setup_refuses_your_own_account_as_the_bots(fake_client, capsys):
+    assert cli.cmd_setup(setup_args(bot="@sam:example.org", owner="@sam:example.org")) == 2
+    assert "account of its own" in capsys.readouterr().err
+    assert fake_client.instances == []
+
+
+def test_setup_compares_the_accounts_again_after_signing_in(fake_client, capsys):
+    fake_client.real_id = "@sam:example.org"
+    assert cli.cmd_setup(setup_args(bot="sam", owner="@sam:example.org")) == 2
+    assert "account of its own" in capsys.readouterr().err
+    assert fake_client.instances[0].logged_out and not fake_client.instances[0].created
+    assert load_config().access_token == ""
+
+
+def free_port():
+    import socket
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def test_setup_ends_when_nothing_answers_at_the_address(monkeypatch, capsys):
+    import time
+
+    monkeypatch.setenv("WRONG_NUMBER_PASSWORD", "pw")
+    url = f"http://127.0.0.1:{free_port()}"
+    start = time.monotonic()
+    assert cli.cmd_setup(setup_args(homeserver=url)) == 1  # the real nio client
+    assert time.monotonic() - start < 20
+    err = capsys.readouterr().err
+    assert f"Can't reach {url}: connection refused" in err and "Check the address" in err
+
+
+def test_setup_says_when_what_answers_is_not_a_matrix_server(monkeypatch, capsys):
+    import http.server
+    import threading
+
+    class Page(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(b"<p>hello</p>")
+
+        def log_message(self, *a):
+            pass
+
+    monkeypatch.setenv("WRONG_NUMBER_PASSWORD", "pw")
+    server = http.server.HTTPServer(("127.0.0.1", 0), Page)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        assert cli.cmd_setup(setup_args(homeserver=f"http://127.0.0.1:{server.server_port}")) == 1
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert "not as a Matrix server" in capsys.readouterr().err
+
+
+def test_setup_gives_the_reason_a_server_cannot_be_reached():
+    import socket
+    import ssl
+
+    assert "by that name" in cli._why_unreachable(socket.gaierror(-2, "Name or service not known"))
+    assert "in time" in cli._why_unreachable(asyncio.TimeoutError())
+    assert "https" in cli._why_unreachable(ssl.SSLError(1, "wrong version number"))
+
+
+@pytest.mark.parametrize("url", ["https://", "https://[bad", "https://host:port", "matrix.example.org"])
+def test_setup_refuses_an_address_that_is_none(fake_client, url):
+    assert cli.cmd_setup(setup_args(homeserver=url)) == 2
+    assert fake_client.instances == []
+
+
+def test_ctrl_c_at_a_question_or_the_password_is_one_line(fake_client, monkeypatch, capsys):
+    def interrupted(prompt=""):
+        raise KeyboardInterrupt
+
+    set_up_before()
+    before = files()
+    monkeypatch.setattr("builtins.input", interrupted)
+    assert cli.cmd_setup(setup_args(homeserver="")) == 130
+    assert capsys.readouterr().err.strip() == "Setup stopped; nothing was changed."
+    monkeypatch.delenv("WRONG_NUMBER_PASSWORD")
+    monkeypatch.setattr("getpass.getpass", interrupted)
+    assert cli.cmd_setup(setup_args()) == 130
+    assert "nothing was changed" in capsys.readouterr().err
+    assert files() == before
+
+
+@pytest.mark.parametrize("missing", ["homeserver", "bot", "owner", "folder"])
+def test_no_input_names_the_option_that_was_missing(fake_client, monkeypatch, capsys, missing):
+    def ended(prompt=""):
+        raise EOFError
+
+    monkeypatch.setattr("builtins.input", ended)
+    assert cli.cmd_setup(setup_args(**{missing: ""})) == 2
+    assert f"--{missing}" in capsys.readouterr().err
+
+
+def test_no_password_names_the_variable(fake_client, monkeypatch, capsys):
+    def ended(prompt=""):
+        raise EOFError
+
+    monkeypatch.delenv("WRONG_NUMBER_PASSWORD")
+    monkeypatch.setattr("getpass.getpass", ended)
+    assert cli.cmd_setup(setup_args()) == 2
+    assert "WRONG_NUMBER_PASSWORD" in capsys.readouterr().err
+
+
+def test_setup_asks_again_for_an_answer_that_cannot_be_right(fake_client, monkeypatch, capsys, isolated_home):
+    (isolated_home / "Projects").mkdir()
+    answers = iter(["matrix.example.org", "https://matrix.example.org", "", "~/Nowhere", "~/Projects"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+    save_config(Config(owner="@me:test"))
+    assert cli.cmd_setup(setup_args(homeserver="", owner="", folder="")) == 0
+    out = capsys.readouterr().out
+    assert "must start with https://" in out and "There is no folder ~/Nowhere" in out
+    cfg = load_config()
+    assert (cfg.homeserver, cfg.owner) == ("https://matrix.example.org", "@me:test")
+    assert cfg.cwd == str(isolated_home / "Projects")
+
+
+def test_setup_refuses_a_folder_option_that_does_not_exist(fake_client, tmp_path, capsys):
+    assert cli.cmd_setup(setup_args(folder=str(tmp_path / "nowhere"))) == 2
+    assert "There is no folder" in capsys.readouterr().err
+
+
+def test_setup_saves_a_folder_beside_the_terminal_in_full(fake_client, tmp_path, monkeypatch):
+    (tmp_path / "work").mkdir()
+    monkeypatch.chdir(tmp_path)
+    assert cli.cmd_setup(setup_args(folder="work")) == 0
+    assert load_config().default_cwd == str(tmp_path / "work")
+
+
+def test_setup_keeps_a_file_it_cannot_read(fake_client, capsys):
+    save_config(Config())
+    from wrong_number.config import config_dir
+    path = config_dir() / "config.toml"
+    path.write_text("idle_minutes = \n")
+    assert cli.cmd_setup(setup_args()) == 2
+    err = capsys.readouterr().err
+    assert str(path) in err and "line 1" in err
+    assert path.read_text() == "idle_minutes = \n" and fake_client.instances == []
 
 
 def test_setup_refuses_plain_http_to_another_computer(fake_client, capsys):
@@ -148,6 +421,12 @@ def test_run_stops_on_a_setting_it_cannot_do_without(capsys):
     assert cli.cmd_run(run_args()) == 2
     err = capsys.readouterr().err
     assert "`extra_args` (line 6) must be a list" in err
+
+
+def test_run_refuses_a_bot_that_is_you(capsys):
+    ready_config(user_id="@me:test")
+    assert cli.cmd_run(run_args()) == 2
+    assert "account of its own" in capsys.readouterr().err
 
 
 def test_run_starts_with_a_lesser_mistake_and_logs_it(monkeypatch, caplog):

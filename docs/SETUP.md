@@ -106,8 +106,12 @@ wrong-number setup
 ```
 
 It asks for the server address, the bot's ID (`@claude:your-pc.your-tailnet.ts.net`), your ID, the folder new
-chats start in, and the bot's password. The password is used once to sign in and is not stored. Accept the lobby
-invite in Element.
+chats start in (it must exist; `~/Projects` is fine), and the bot's password. The password is used once to sign in
+and is not stored. Accept the lobby invite in Element.
+
+An answer that can't be right is asked again. If setup can't reach the server, or you stop it with Ctrl+C, it says so
+in a line or two and nothing is saved. Each answer can also be given as an option (`--homeserver`, `--bot`, `--owner`,
+`--folder`), and the password in the environment variable `WRONG_NUMBER_PASSWORD`.
 
 Try it in the foreground first:
 
@@ -122,6 +126,23 @@ Send `help` in the lobby, then `new test`, and say hello in the new chat.
 Open new chats with `new NAME` in the lobby. Element turns on encryption for direct chats you start from the app,
 and wrong-number can't read encrypted rooms, so it leaves them with a message saying so.
 
+### Running setup again
+
+Run `wrong-number setup` again when the server signed the bot out, or to change the server, an account or the default
+folder. The other settings stay as they are.
+
+1. Stop wrong-number first (`systemctl --user stop wrong-number`, or Ctrl+C in its terminal). Setup signs the bot in
+   again and its old sign-in out, which would cut off a running wrong-number and the chats at work, so it refuses
+   while one runs.
+2. Run `wrong-number setup`. Press Enter to keep an answer. The old sign-in keeps working until the new one, and a new
+   lobby if one is needed, are there and saved.
+3. Start it again (`systemctl --user start wrong-number`).
+
+The lobby and the chats stay when it is the same bot account, also when its server has a new address. With another bot
+account, a server that was set up anew, or another account of yours, setup makes a new lobby and the old chats don't
+come along: they stay in your app, but nothing answers there any more. Their conversations are still on the computer,
+so `recent` in the new lobby lists the last ones to `resume`. If you use auto-join, set that up again too.
+
 ### Run it in the background (Linux)
 
 Save as `~/.config/systemd/user/wrong-number.service`:
@@ -135,7 +156,7 @@ After=network-online.target continuwuity.service
 ExecStart=%h/.local/bin/wrong-number run
 Restart=on-failure
 RestartSec=10
-# Exit code 3: the server signed the bot out. Restarting won't help; run wrong-number setup.
+# Exit code 3: the server signed the bot out. Restarting won't help: run wrong-number setup, then start it again.
 RestartPreventExitStatus=3
 
 [Install]
@@ -148,6 +169,7 @@ systemctl --user enable --now wrong-number
 journalctl --user -u wrong-number -f      # the log
 ```
 
+After exit code 3 the service stays stopped, also once setup is done: `systemctl --user start wrong-number` starts it.
 With a mistake in `config.toml` that stops the start (see [CONFIGURATION.md](CONFIGURATION.md#mistakes-in-the-file)),
 the service tries again every 10 seconds, so it comes up by itself once you correct the file.
 

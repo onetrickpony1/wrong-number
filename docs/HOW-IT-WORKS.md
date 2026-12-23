@@ -443,7 +443,11 @@ after a wait or an outage.
 - Long messages are split to stay under Matrix's event size limit. If a question can't be delivered, the request
   is answered no, so Claude never waits on a prompt you can't see.
 - If the server stops accepting the bot's sign-in, `wrong-number run` exits with code 3 and asks you to run
-  `setup` again. The service file in SETUP.md doesn't restart on that code.
+  `setup` again. The service file in SETUP.md doesn't restart on that code, so start it again after setup.
+- `wrong-number setup` refuses while the bridge runs, since it would sign it out and both write `state.json`. It saves
+  nothing and signs nothing out until the new sign-in works and has a lobby. It asks the server which rooms the bot is
+  in to tell whether the lobby and chats still work, and otherwise closes those chats in `state.json` and makes a new
+  lobby.
 - A setting of the wrong type is named and replaced by a safe value, or stops the start (see CONFIGURATION.md).
 - Each step of the minute check (idle chats, unused chats, resident chats, quiet hours, old files) is on its own, so
   one that fails doesn't keep the others from running.

@@ -719,6 +719,26 @@ class State:
         )
         _write_private(self.path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
+    def leave_rooms(self, keep: set[str]) -> int:
+        """The bot is another account now, or yours is: only the rooms in `keep` still work. Chats in other rooms are
+        closed (their session IDs stay, for `resume`), and what else was tied to those rooms or to the old server is
+        dropped. Returns how many chats that closed."""
+        gone = [c for c in self.open_chats() if c.room_id not in keep]
+        for chat in gone:
+            chat.closed = True
+        if self.lobby not in keep:
+            self.lobby, self.lobby_look, self.lobby_joined = "", 0, True
+        self.since = ""  # a place in the old account's sync means nothing to another
+        self.picture_urls = {}  # uploaded to the old server
+        self.away = {}
+        self.mirrors = {k: m for k, m in self.mirrors.items() if m.room_id in keep}
+        self.subrooms = {k: r for k, r in self.subrooms.items() if k in keep}
+        self.posts = {k: p for k, p in self.posts.items() if p.get("room") in keep}
+        self.taps_waiting = [t for t in self.taps_waiting if t.get("room") in keep]
+        self.leave_due = {k: w for k, w in self.leave_due.items() if k in keep}
+        self.replaced_by = {k: r for k, r in self.replaced_by.items() if k in keep}
+        return len(gone)
+
     def open_chats(self) -> list[Chat]:
         return [c for c in self.chats.values() if not c.closed]
 

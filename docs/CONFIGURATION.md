@@ -135,6 +135,7 @@ wrong-number checks `config.toml` when it starts. It names the setting and its l
 - `homeserver`, `user_id`, `access_token`, `device_id`, `owner`, `default_cwd`, `claude_command` or `extra_args` is of
   the wrong type. `extra_args` can hold limits for Claude, so it is never left out or guessed: it must be a list with
   each word in its own quotes
+- `owner` is the bot's own account, since the bot never answers itself
 
 **It starts, with a warning** in the log and in the lobby each time, for any other setting of the wrong type:
 

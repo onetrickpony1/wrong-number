@@ -8,6 +8,7 @@ import getpass
 import json
 import logging
 import os
+import re
 import shutil
 import signal
 import sys
@@ -27,85 +28,283 @@ def _ask(prompt: str, default: str = "") -> str:
 def _safe_server(url: str) -> bool:
     from urllib.parse import urlparse
 
-    u = urlparse(url)
+    try:
+        u = urlparse(url)
+        host, _ = u.hostname, u.port
+    except ValueError:  # a port that isn't a number, say
+        return False
     if u.scheme == "https":
-        return True
-    return u.scheme == "http" and (u.hostname or "") in ("127.0.0.1", "localhost", "::1")
+        return bool(host)
+    return u.scheme == "http" and (host or "") in ("127.0.0.1", "localhost", "::1")
 
 
 EXIT_SIGNED_OUT = 3  # the service file tells systemd not to restart on this one
+GUIDE = "https://github.com/onetrickpony1/wrong-number/blob/main/docs/SETUP.md"
+SETUP_WAIT = 60  # seconds for one request in setup, with the waits a busy server asks for
+SIGN_OUT_WAIT = 10
+SAME_ACCOUNT = ("The bot needs a Matrix account of its own: messages from the bot's account are never answered, so it "
+                f"can't be yours too. Make a second account for it (section 2 of {GUIDE}).")
+
+
+class SetupStop(Exception):
+    """Setup can't go on. Says what is wrong and what to do about it; nothing was saved."""
+
+    def __init__(self, why: str, code: int = 2):
+        super().__init__(why)
+        self.code = code
+
+
+def _how(action: str) -> str:
+    """How to stop or start wrong-number on this system."""
+    if action == "stop":
+        where = {"linux": "if it runs in the background, with: systemctl --user stop wrong-number",
+                 "win32": "if it runs in the background, by ending its task in Task Scheduler"}.get(sys.platform)
+        return "Stop it first: press Ctrl+C where it runs" + (f", or {where}" if where else "") + "."
+    where = {"linux": "(in the background: systemctl --user start wrong-number)",
+             "win32": "(in the background: start its task in Task Scheduler)"}.get(sys.platform, "")
+    return f"wrong-number run   {where}".rstrip()
+
+
+def _setting(given: str, option: str, prompt: str, default: str, wrong: Callable[[str], str]) -> str:
+    """The option's value, or your answer. An answer that can't be right is asked again; an option stops setup."""
+    while True:
+        try:
+            value = given.strip() if given else _ask(prompt, default)
+        except EOFError:
+            raise SetupStop(f"There was no answer to \"{prompt}\". You can give it as an option: {option}") from None
+        why = wrong(value)
+        if not why:
+            return value
+        if given or not value:
+            raise SetupStop(why)
+        print(why + "\n")
+
+
+def _needed(value: str) -> str:
+    return "" if value else "The server, the bot account and your account are all needed."
+
+
+def _wrong_server(url: str) -> str:
+    return _needed(url) or ("" if _safe_server(url) else (
+        "The server address must start with https:// (plain http:// is only allowed for this computer, "
+        "like http://127.0.0.1:6167), or the password and token would cross the network unencrypted."))
+
+
+def _wrong_owner(account: str) -> str:
+    return _needed(account) or ("" if re.fullmatch(r"@[^:\s]+:\S+", account) else (
+        "Write your account in full, with the @ and the server's name, like @you:example.org. "
+        "Your Matrix app shows it in its settings."))
+
+
+def _wrong_folder(folder: str) -> str:
+    if os.path.isdir(os.path.expanduser(folder)):
+        return ""
+    return f"There is no folder {folder} on this computer. Give one that exists, or make it first."
+
+
+def _state_to_change() -> State:
+    """state.json, when setup may change it: a running bridge would be signed out, and would write over it."""
+    from .control import bridge_running
+
+    if bridge_running():
+        raise SetupStop("wrong-number is running, and setup would sign it out while chats may be at work. "
+                        + _how("stop"))
+    try:
+        return State()
+    except (OSError, ValueError) as exc:
+        raise SetupStop(f"{config_dir() / 'state.json'}, which holds your chats, can't be read: {exc}") from None
 
 
 def cmd_setup(args: argparse.Namespace) -> int:
-    from nio import AsyncClient, LoginResponse
+    saved: list[bool] = []  # not empty once the new settings are on disk
+    try:
+        _setup(args, saved)
+        return 0
+    except SetupStop as exc:
+        print(f"\n{exc}", file=sys.stderr)
+        if not saved:
+            print("Nothing was changed. After that, run setup again: wrong-number setup", file=sys.stderr)
+        return exc.code
+    except KeyboardInterrupt:
+        print("\nSetup stopped; " + ("the new settings were already saved." if saved else "nothing was changed."),
+              file=sys.stderr)
+        return 130
 
+
+def _setup(args: argparse.Namespace, saved: list[bool]) -> None:
     try:
         cfg = load_config()
     except ConfigError as exc:
-        print(f"{exc}\nNothing was changed.", file=sys.stderr)
-        return 2
+        raise SetupStop(str(exc)) from None
+    _state_to_change()
+    old = Config(homeserver=cfg.homeserver, user_id=cfg.user_id, owner=cfg.owner, access_token=cfg.access_token)
+    for mistake in cfg.mistakes + cfg.stops:
+        print(f"Note: in {config_dir() / 'config.toml'}, {mistake}", file=sys.stderr)
     print("wrong-number setup. Press Enter to keep the value in brackets.\n")
-    cfg.homeserver = (args.homeserver or _ask("Matrix server address (https://...)", cfg.homeserver)).rstrip("/")
-    cfg.user_id = args.bot or _ask("Bot account, like @claude:example.org", cfg.user_id)
-    cfg.owner = args.owner or _ask("Your own account, like @you:example.org", cfg.owner)
-    cfg.default_cwd = args.folder or _ask("Folder new chats start in", cfg.default_cwd or str(Path.home()))
-    if not (cfg.homeserver and cfg.user_id and cfg.owner):
-        print("The server, the bot account and your account are all needed.", file=sys.stderr)
-        return 2
-    if not _safe_server(cfg.homeserver):
-        print("The server address must start with https:// (plain http:// is only allowed for this computer, "
-              "like http://127.0.0.1:6167), or the password and token would cross the network unencrypted.", file=sys.stderr)
-        return 2
-    old_token = cfg.access_token
-    password = env("PASSWORD") or getpass.getpass(f"Password for {cfg.user_id}: ")
-
-    async def login_and_lobby() -> int:
-        client = AsyncClient(cfg.homeserver, cfg.user_id)
-        try:
-            resp = await client.login(password, device_name="wrong-number")
-            if not isinstance(resp, LoginResponse):
-                print(f"Sign-in failed: {getattr(resp, 'message', resp)}", file=sys.stderr)
-                return 1
-            cfg.access_token, cfg.device_id, cfg.user_id = resp.access_token, resp.device_id, resp.user_id
-            path = save_config(cfg)
-            print(f"Signed in. Settings saved to {path}")
-            if old_token and old_token != cfg.access_token:
-                # Sign out the device from the last setup, so its token stops working
-                old = AsyncClient(cfg.homeserver, cfg.user_id)
-                old.access_token = old_token
-                try:
-                    await old.logout()
-                except Exception:
-                    pass
-                finally:
-                    await old.close()
-            state = State()
-            if not state.lobby:
-                from nio import RoomCreateError, RoomPreset
-
-                from .core import LOBBY_TOPIC
-
-                room = await client.room_create(
-                    name="Lobby",
-                    topic=LOBBY_TOPIC,
-                    invite=[cfg.owner],
-                    is_direct=True,
-                    preset=RoomPreset.trusted_private_chat,
-                )
-                if isinstance(room, RoomCreateError):
-                    print(f"Could not create the lobby room: {room.message}", file=sys.stderr)
-                    return 1
-                state.lobby = room.room_id
-                state.save()
-                print(f"Created the lobby room and invited {cfg.owner}. Accept the invite in your app.")
-            return 0
-        finally:
-            await client.close()
-
-    code = asyncio.run(login_and_lobby())
-    if code == 0:
+    cfg.homeserver = _setting(args.homeserver, "--homeserver", "Matrix server address (https://...)", cfg.homeserver,
+                              _wrong_server).rstrip("/")
+    cfg.user_id = _setting(args.bot, "--bot", "Bot account, like @claude:example.org", cfg.user_id, _needed)
+    cfg.owner = _setting(args.owner, "--owner", "Your own account, like @you:example.org", cfg.owner, _wrong_owner)
+    if cfg.user_id.casefold() == cfg.owner.casefold():
+        raise SetupStop(SAME_ACCOUNT)
+    folder = _setting(args.folder, "--folder", "Folder new chats start in", cfg.default_cwd or str(Path.home()),
+                      _wrong_folder)
+    # A folder relative to this one would mean another folder to the background service
+    cfg.default_cwd = folder if os.path.isabs(os.path.expanduser(folder)) else os.path.abspath(folder)
+    try:
+        password = env("PASSWORD") or getpass.getpass(f"Password for {cfg.user_id}: ")
+    except EOFError:
+        raise SetupStop("There was no password. You can give it in the environment variable "
+                        "WRONG_NUMBER_PASSWORD.") from None
+    asyncio.run(_sign_in(cfg, password, old, saved))
+    if old.access_token:
+        print("\nNext, start wrong-number again: " + _how("start"))
+    else:
         print("\nNext: wrong-number run   (or install the background service: see docs/SETUP.md)")
-    return code
+
+
+def _setup_client(server: str, user_id: str) -> Any:
+    from nio import AsyncClient, AsyncClientConfig
+
+    # nio's own settings try again for ever. No second try after a lost connection: it could make a second lobby.
+    return AsyncClient(server, user_id, config=AsyncClientConfig(
+        store_sync_tokens=False, encryption_enabled=False, max_timeouts=0, max_limit_exceeded=3, request_timeout=30))
+
+
+def _why_unreachable(exc: Exception) -> str:
+    import errno
+    import socket
+    import ssl
+
+    cause = getattr(exc, "os_error", None) or getattr(exc, "certificate_error", None) or exc
+    if isinstance(exc, asyncio.TimeoutError):
+        return "it didn't answer in time"
+    if isinstance(cause, ssl.SSLCertVerificationError):
+        return f"its certificate isn't valid ({cause.verify_message})"
+    if isinstance(cause, ssl.SSLError):
+        return "something answers there, but not over https"
+    if isinstance(cause, socket.gaierror):
+        return "there is no server by that name, or this computer is offline"
+    if isinstance(cause, ConnectionRefusedError) or getattr(cause, "errno", None) == errno.ECONNREFUSED:
+        return "connection refused, so nothing is listening there"
+    return str(cause) or type(cause).__name__
+
+
+async def _reach(request: Any, server: str) -> Any:
+    """The server's answer to one request of setup."""
+    import aiohttp
+
+    try:
+        return await asyncio.wait_for(request, SETUP_WAIT)
+    except (aiohttp.ClientError, OSError, asyncio.TimeoutError) as exc:
+        raise SetupStop(f"Can't reach {server}: {_why_unreachable(exc)}. Check the address (with its port, if it has "
+                        "one), and that the server is running.", 1) from None
+
+
+async def _sign_out(client: Any) -> bool:
+    """End a client's sign-in on the server. False when it may still be valid."""
+    from nio import LogoutResponse
+
+    try:
+        resp = await asyncio.wait_for(client.logout(), SIGN_OUT_WAIT)
+    except Exception:
+        return False
+    return isinstance(resp, LogoutResponse) or getattr(resp, "status_code", "") == "M_UNKNOWN_TOKEN"
+
+
+async def _sign_in(cfg: Config, password: str, old: Config, saved: list[bool]) -> None:
+    """Sign the bot in and make the lobby. Only once all of that worked are the settings saved and the old device
+    signed out, so setup that fails or is stopped leaves what worked before."""
+    from nio import LoginResponse
+
+    print(f"Signing in to {cfg.homeserver} ...")
+    client = _setup_client(cfg.homeserver, cfg.user_id)
+    signed_in = False
+    try:
+        resp = await _reach(client.login(password, device_name="wrong-number"), cfg.homeserver)
+        if not isinstance(resp, LoginResponse):
+            why = str(getattr(resp, "message", resp))
+            if why == "unknown error" and not getattr(resp, "status_code", None):
+                raise SetupStop(f"Sign-in failed: something answers at {cfg.homeserver}, but not as a Matrix server. "
+                                "Check the address (with its port, if it has one).", 1)
+            raise SetupStop(f"Sign-in failed: {why}. Check the bot's account and its password.", 1)
+        signed_in = True
+        cfg.access_token, cfg.device_id, cfg.user_id = resp.access_token, resp.device_id, resp.user_id
+        if cfg.user_id.casefold() == cfg.owner.casefold():
+            raise SetupStop(SAME_ACCOUNT)
+        state = _state_to_change()
+        left = await _leave_old_rooms(client, cfg, old, state)
+        new_lobby = not state.lobby
+        if new_lobby:
+            state.lobby = await _make_lobby(client, cfg)
+        _state_to_change()  # it may have been started meanwhile
+        try:
+            path = save_config(cfg)
+            saved.append(True)
+            state.save()
+        except OSError as exc:
+            raise SetupStop(f"Couldn't save the settings in {config_dir()}: {exc.strerror or exc}."
+                            + (" Run wrong-number setup again once that is solved." if saved else ""), 1) from None
+    finally:
+        if signed_in and not saved:
+            await _sign_out(client)
+        await client.close()
+    print(f"Signed in. Settings saved to {path}")
+    if new_lobby:
+        print(f"Created the lobby room and invited {cfg.owner}. Accept the invite in your app.")
+    if left:
+        print(f"Your {left} open chat{'s' if left != 1 else ''} from before can't come along: "
+              f"{'they stay' if left != 1 else 'it stays'} in your app, but nothing answers there any more. Send "
+              "`recent` in the new lobby to carry on a conversation.")
+    from .core import autojoin_active
+
+    before_now = [(c.homeserver, c.user_id, c.owner) for c in (old, cfg)]
+    if old.access_token and before_now[0] != before_now[1] and await asyncio.to_thread(autojoin_active):
+        print("Auto-join still uses the server and accounts from before: run `wrong-number auto-join setup` again.")
+    if old.access_token and old.access_token != cfg.access_token:
+        # Sign out the device from the last setup, so its token stops working: where that account is
+        server = cfg.homeserver if old.user_id == cfg.user_id else old.homeserver or cfg.homeserver
+        before = _setup_client(server, old.user_id or cfg.user_id)
+        before.access_token = old.access_token
+        try:
+            if not await _sign_out(before):
+                print(f"Couldn't sign the bot's old device out at {server}. If that server still runs, sign in there "
+                      f"as {old.user_id or cfg.user_id} and remove the session \"wrong-number\".")
+        finally:
+            await before.close()
+
+
+async def _leave_old_rooms(client: Any, cfg: Config, old: Config, state: State) -> int:
+    """After a change of server or account the old lobby and chats can't be reached any more: take them out of state,
+    so that a new lobby is made. Returns how many open chats that closed."""
+    from nio import JoinedRoomsResponse
+
+    rooms = {r for r in (state.lobby, *(c.room_id for c in state.open_chats())) if r}
+    if not rooms:
+        return 0
+    other_bot = bool(old.user_id) and old.user_id != cfg.user_id
+    other_owner = bool(old.owner) and old.owner != cfg.owner
+    resp = await _reach(client.joined_rooms(), cfg.homeserver)
+    # The server knows best: the same server at a new address keeps its rooms, one that was made anew has none
+    joined = set(resp.rooms) if isinstance(resp, JoinedRoomsResponse) else set() if other_bot else rooms
+    if other_bot or other_owner or not joined & rooms:
+        return state.leave_rooms(set() if other_owner else joined)  # rooms of another owner aren't yours to read
+    if state.lobby not in joined:
+        state.lobby, state.lobby_look, state.lobby_joined = "", 0, True
+    return 0
+
+
+async def _make_lobby(client: Any, cfg: Config) -> str:
+    from nio import RoomCreateResponse, RoomPreset
+
+    from .core import LOBBY_TOPIC
+
+    room = await _reach(client.room_create(name="Lobby", topic=LOBBY_TOPIC, invite=[cfg.owner], is_direct=True,
+                                           preset=RoomPreset.trusted_private_chat), cfg.homeserver)
+    if not isinstance(room, RoomCreateResponse):
+        raise SetupStop(f"Could not create the lobby room and invite {cfg.owner}: {getattr(room, 'message', room)}. "
+                        "Check that this is your account, in full.", 1)
+    return room.room_id
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -121,6 +320,9 @@ def cmd_run(args: argparse.Namespace) -> int:
         return 2
     if not (cfg.homeserver and cfg.access_token and cfg.owner):
         print("Not set up yet. Run: wrong-number setup", file=sys.stderr)
+        return 2
+    if cfg.user_id == cfg.owner:
+        print(f"{SAME_ACCOUNT} Then run: wrong-number setup", file=sys.stderr)
         return 2
     if not shutil.which(cfg.claude_command) and not Path(cfg.claude_command).exists():
         print(f"Can't find the Claude command {cfg.claude_command!r}. Set claude_command in {path}", file=sys.stderr)
