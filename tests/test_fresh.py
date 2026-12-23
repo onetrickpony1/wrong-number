@@ -2,6 +2,8 @@
 import asyncio
 import threading
 
+import pytest
+
 from wrong_number import cli, session
 from wrong_number.config import State
 
@@ -254,6 +256,32 @@ def test_restart_lets_a_waiting_fresh_start_and_message_go(make_bridge):
         await b.on_message(ROOM, OWNER, "!restart")
         await t.wait_for(lambda: "echo:next" in t.texts(ROOM))
         assert len(fresh_notes(t)) == 1
+        await b.shutdown()
+    run(go())
+
+
+@pytest.mark.parametrize("message_first", [False, True])
+def test_a_fresh_start_that_waits_survives_a_restart(make_bridge, message_first):
+    async def go():
+        b, t, s = make_bridge()
+        old = await chat_with_session(b, t, s)
+        await busy(b, t)
+        await b.on_message(ROOM, OWNER, "!fresh")
+        await b.shutdown()
+        assert s.chats[ROOM].session_id == old  # not in the middle of stopping
+        b, t, s = make_bridge()
+        if message_first:  # it comes in before the bridge has looked at what waited
+            await b.on_message(ROOM, OWNER, "next")
+            await b.after_restart()
+        else:
+            await b.after_restart()
+            await t.wait_for(lambda: fresh_notes(t))
+            await b.on_message(ROOM, OWNER, "next")
+        await t.wait_for(lambda: "echo:next" in t.texts(ROOM))
+        await t.until(lambda: not b.live[ROOM].session.busy and not b._tasks)
+        assert old in fresh_notes(t)[0] and len(fresh_notes(t)) == 1
+        assert t.texts(ROOM).index(fresh_notes(t)[0]) < t.texts(ROOM).index("echo:next")
+        assert s.chats[ROOM].session_id != old and not s.chats[ROOM].fresh_pending
         await b.shutdown()
     run(go())
 

@@ -481,6 +481,12 @@ class Chat:
     context_warned: bool = False  # the "context nearly full" note was posted; cleared when it drops below again
     resident: bool = False  # kept open by a [[resident]] entry in config.toml: never closed for being idle
     fresh_at: float = 0.0  # when a resident chat last started a fresh session (fresh_daily)
+    # What waits for the chat to be idle, kept so that a restart doesn't drop it (core.Bridge.apply_fresh)
+    fresh_pending: bool = False  # !fresh or `wrong-number fresh` while Claude worked: start fresh once idle
+    # own commands sent while Claude worked: {"word", "args", "sent" (time.time()), "after_fresh": sent while a fresh
+    # start waited, "started": it is running, so it isn't run again after a restart}
+    own_pending: list[dict[str, Any]] = field(default_factory=list)
+    cut_off: str = ""  # what the chat is still to be told about a restart (core.Bridge.after_restart)
 
 
 @dataclass

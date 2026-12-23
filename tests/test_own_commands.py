@@ -90,6 +90,99 @@ def test_while_claude_works_it_waits_for_the_reply(make_bridge, tmp_path, monkey
     asyncio.run(go())
 
 
+def test_a_command_that_waits_survives_a_restart(make_bridge, tmp_path, monkeypatch):
+    async def go():
+        b, t, s, room = await opened(make_bridge, tmp_path, monkeypatch)
+        await b.on_message(room, OWNER, "hold")
+        await t.until(lambda: b.live[room].session and b.live[room].session.busy)
+        await b.on_message(room, OWNER, "!tidy 10 minutes", sent=time.time() - 30)
+        await b.shutdown()
+        await b.apply_fresh()  # a check that comes as it stops starts nothing any more
+        assert not ran(t, room)
+        b, t, s = make_bridge()
+        assert s.chats[room].own_pending
+        await b.after_restart()
+        await t.wait_for(lambda: ran(t, room))
+        assert ran(t, room) == ['ran ["first", "10", "minutes"]'] and not s.chats[room].own_pending
+        env = json.loads((tmp_path / "env.json").read_text())
+        assert time.time() - float(env["WRONG_NUMBER_ASKED_AT"]) > 25  # still counts from when you sent it
+        await b.shutdown()
+        b, t, s = make_bridge()
+        await b.after_restart()
+        await t.until(lambda: not b._tasks)
+        assert not ran(t, room)  # once is enough
+        await b.shutdown()
+    asyncio.run(go())
+
+
+def test_a_command_cut_off_by_a_restart_is_said_and_not_run_again(make_bridge, tmp_path, monkeypatch):
+    async def go():
+        b, t, s, room = await opened(make_bridge, tmp_path, monkeypatch)
+        running = asyncio.Event()
+
+        async def slow(*a, **kw):
+            running.set()
+            await asyncio.Event().wait()
+        with monkeypatch.context() as patch:
+            patch.setattr(own_commands, "run", slow)
+            command = asyncio.create_task(b.on_message(room, OWNER, "!tidy"))
+            await running.wait()
+        saved = s.path.read_text()  # what a power cut would leave
+        command.cancel()
+        await asyncio.gather(command, return_exceptions=True)
+        await b.shutdown()
+        assert '"started": true' in saved and '"started": true' in s.path.read_text()
+        b, t, s = make_bridge()
+        await b.after_restart()
+        await t.until(lambda: not b._tasks)
+        assert len(t.texts(room)) == 1 and t.texts(room)[0].startswith("`!tidy` was running when wrong-number stopped")
+        assert not ran(t, room) and not s.chats[room].own_pending and not s.chats[room].cut_off
+        await b.shutdown()
+    asyncio.run(go())
+
+
+def test_a_waiting_command_that_cant_run_any_more_says_so(make_bridge, tmp_path, monkeypatch):
+    async def go():
+        for how in ("gone", "close"):
+            b, t, s, room = await opened(make_bridge, tmp_path, monkeypatch)
+            await b.on_message(room, OWNER, "hold")
+            await t.until(lambda: b.live[room].session and b.live[room].session.busy)
+            await b.on_message(room, OWNER, "!tidy")
+            if how == "gone":  # taken out of config.toml since
+                b.cfg.resident[0]["commands"] = {}
+                await b.on_message(room, OWNER, "release")
+                await t.wait_for(lambda: any("isn't one of this chat's commands any more" in x for x in t.texts(room)))
+                await b.on_message(room, OWNER, "!close")
+            else:
+                await b.on_message(room, OWNER, "!close")
+                assert t.texts(room)[-1].startswith("`!tidy` didn't run. Chat closed.")
+            assert not s.chats[room].own_pending and not ran(t, room)
+            await b.shutdown()
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("broken", [None, "x", [None, {"word": "tidy"}, {"word": 3, "args": [], "sent": 1},
+                                                 {"word": "tidy", "args": [1], "sent": 1}]])
+def test_a_state_file_edited_by_hand_or_from_before_is_read(make_bridge, tmp_path, monkeypatch, broken):
+    async def go():
+        b, t, s, room = await opened(make_bridge, tmp_path, monkeypatch)
+        await b.shutdown()
+        data = json.loads(s.path.read_text())
+        for chat in data["chats"]:
+            for key in ("fresh_pending", "own_pending", "cut_off", "past", "working", "on_way"):
+                chat.pop(key, None)
+            if broken is not None:
+                chat.update(own_pending=broken, fresh_pending="yes", cut_off=3, past=broken, working="x", on_way="x")
+        s.path.write_text(json.dumps(data))
+        b, t, s = make_bridge()
+        await b.after_restart()
+        await b.on_message(room, OWNER, "again")
+        await t.wait_for(lambda: t.texts(room))
+        assert t.texts(room)[0] == "resumed echo:again"
+        await b.shutdown()
+    asyncio.run(go())
+
+
 def test_commands_a_fresh_start_and_messages_go_in_the_order_you_sent_them(make_bridge, tmp_path, monkeypatch):
     async def go():
         b, t, s, room = await opened(make_bridge, tmp_path, monkeypatch)

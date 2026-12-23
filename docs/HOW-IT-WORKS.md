@@ -454,6 +454,12 @@ message sent meanwhile waits and then resumes the conversation from whatever the
 deleted the transcript, the session ID is dropped and the next message starts a new conversation. The time you sent
 the command comes from the Matrix event, so "the last 10 minutes" means the same after a wait or an outage.
 
+What waits is kept with the chat in `state.json`, so a restart of wrong-number doesn't drop it: a fresh start and
+commands that waited are done right after the start, or before your next message if that comes first. A command is
+marked as started before its program runs. One that was cut off isn't run again, as it may be half done: the chat says
+so instead. A command that waits when the chat is closed doesn't run, which the closing note says. `restart_pending` is
+in memory only, as Claude starts again after a restart anyway.
+
 ## Reliability
 
 - Each Matrix event is handled in its own task. A failure is logged and never stops the bridge, and each room's

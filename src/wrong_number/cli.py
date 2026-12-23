@@ -425,6 +425,10 @@ async def _run(cfg: Config) -> None:
             except Exception:
                 logging.exception("telling the lobby about config.toml failed")
         try:
+            await bridge.after_restart()  # what the last stop cut off, and what waited then
+        except Exception:
+            logging.exception("carrying on after the restart failed")
+        try:
             await bridge.dress_all()
         except Exception:
             logging.exception("giving chats their pictures failed")
