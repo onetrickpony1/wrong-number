@@ -112,6 +112,28 @@ def test_notify_voice_is_left_out_in_quiet_hours(make_bridge, monkeypatch):
     run(go())
 
 
+def test_notify_voice_is_left_out_under_mute(make_bridge, monkeypatch):
+    no_quiet(monkeypatch)
+
+    async def go():
+        b, t, s = make_bridge()
+        b.speaker = FakeSpeaker()
+        await b.on_message(s.lobby, OWNER, "new box")
+        room = "!room1:test"
+        for mute in ("!mute", "!mute all"):
+            await b.on_message(room, OWNER, mute)
+            await b.notify("box", "late news", voice=True)
+            await asyncio.sleep(0.1)
+            assert t.texts(room)[-1].endswith("late news")
+            assert not t.files and not b.speaker.said
+        await b.on_message(room, OWNER, "!unmute")
+        await b.notify("box", "morning news", voice=True)
+        await t.wait_for(lambda: bool(t.files))
+        assert b.speaker.said == ["morning news."]
+        await b.shutdown()
+    run(go())
+
+
 def test_notify_voice_flag_reaches_the_control_request(home, monkeypatch):
     sent = []
     monkeypatch.setattr(control, "_request", lambda state, path, body=None, **kw: sent.append((path, body)) or {})

@@ -1471,8 +1471,8 @@ class Bridge(NotifyControls, Posts):
         were asked for or none. With none, the message reads as fallback says, when that is given.
 
         With ``voice`` the text is also sent as a voice message, read like a spoken reply. It is made in the
-        background, so the caller isn't kept waiting, and left out when it can't be made or when the message
-        doesn't buzz (quiet hours, !mute), as a voice message can't be sent quietly.
+        background, so the caller isn't kept waiting, and left out when it can't be made, in quiet hours and under
+        any !mute, as a voice message can't be sent quietly.
 
         A message for a chat that has closed since (a detached watcher outliving its chat) goes to the lobby,
         saying which chat it was for and how to open it again. Raises LookupError for a chat never known."""
@@ -1510,7 +1510,7 @@ class Bridge(NotifyControls, Posts):
                 await self.t.edit(room, event_id, render.split_message(head + fallback + foot)[-1], notice=notice)
         if notice and chat is not None:
             self.note_away(chat, "notified")  # quiet hours: the summary afterwards says it came
-        if voice and not notice:
+        if voice and self.buzzes(chat, "reply"):  # under a plain !mute the text above still buzzes
             if self.speaker is None:
                 self._voice_notify_trouble("a notify asked for a voice message, but the voice extra isn't installed "
                                            "or voice_replies is off: sent the text alone")

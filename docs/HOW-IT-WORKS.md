@@ -839,7 +839,8 @@ to their own room, so `wrong-number notify` run by Claude goes into its own chat
 is also sent to Claude as a message starting with `[notification]`. With `--voice` (`"voice": true` in the
 request) the bridge also reads the text aloud with the same `Speaker` and text cleaning as spoken replies, in a
 background task once the text is posted, and sends it as a voice message. Without a voice, or if making it fails,
-the text stands alone and a warning is logged once. It is left out when the message doesn't buzz.
+the text stands alone and a warning is logged once. It is left out in quiet hours, under `!mute` (though the text
+still buzzes then) and under `!mute all`.
 
 A message for a chat that has closed since (a watcher can outlive its chat, which closes after `close_idle_days`)
 goes to the lobby instead, naming the chat and giving `resume SESSION-ID` to open it again. `--wake` never starts
