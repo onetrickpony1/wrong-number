@@ -53,6 +53,10 @@ def clean(keys: Any) -> list[str]:
     return found
 
 
+# Claude's whole reply when a program of its own has just posted what there is to say
+QUIET = re.compile(r"[\s`*]*\[quiet\][\s`*.]*", re.I)
+
+
 class Posts:
     """Mixed into Bridge: needs cfg, state, t, closing, _spawn, _save and buzzes."""
 
@@ -65,12 +69,20 @@ class Posts:
         self._posts_lock = asyncio.Lock()  # one change to reactions at a time
         self._tap_locks: dict[str, asyncio.Lock] = {}
 
-    def on_reaction_of(self, chat: Any) -> list[str]:
-        """The program a tap in this chat runs, from its [[resident]] table; [] without one."""
+    def _entry_of(self, chat: Any) -> dict[str, Any]:
+        """The chat's [[resident]] table; {} without one."""
         for entry in self.cfg.resident if chat and chat.resident and isinstance(self.cfg.resident, list) else []:
             if isinstance(entry, dict) and str(entry.get("name", "")).strip().casefold() == chat.name.casefold():
-                return own_commands.program_of(entry.get("on_reaction"), "on_reaction")
-        return []
+                return entry
+        return {}
+
+    def on_reaction_of(self, chat: Any) -> list[str]:
+        """The program a tap in this chat runs, from its [[resident]] table; [] without one."""
+        return own_commands.program_of(self._entry_of(chat).get("on_reaction"), "on_reaction")
+
+    def own_posts(self, chat: Any) -> bool:
+        """Whether what programs post in this chat is the chat itself speaking to you (own_posts), so it needs no heading."""
+        return self._entry_of(chat).get("own_posts") is True
 
     async def _put_reactions(self, room: str, post: str, keys: list[str]) -> bool:
         """Puts the reactions under a post that was just made. All of them, or none and False."""

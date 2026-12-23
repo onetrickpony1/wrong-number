@@ -9,6 +9,7 @@ Each user message is answered according to its text:
 - "crash": exits with code 3
 - "hold": a turn that runs until the message "release" comes (side questions are answered meanwhile)
 - "agents2": two subagents at once, the second starting one of its own
+- "hush": a tool call that takes a moment, then only "[quiet]"
 - "numbered": after a second, a numbered list (which must not count as a vote in a poll sent meanwhile)
 - "sleepcrash": exits with code 3 after a second
 - "bgagent": a subagent in the background, finished by task_updated and then task_notification
@@ -337,6 +338,12 @@ for line in sys.stdin:
         text("started it")
     elif body == "effort?":
         text("effort:" + (effort or "none"))
+    elif body == "hush":
+        import time
+        tool_use(None, "toolu_h", "Bash", {"command": "true"})
+        time.sleep(0.5)
+        tool_result(None, "toolu_h", "ok")
+        text("[quiet]")
     elif body == "numbered":
         import time
         time.sleep(1.0)  # still working: a poll sent now waits in stdin

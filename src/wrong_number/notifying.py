@@ -153,6 +153,8 @@ class NotifyControls:
         text with context.MARK where the context figure goes, notice) when it posted a Done line that shows it."""
         room = live.chat.room_id
         self.note_away(live.chat, "done")
+        if end.get("hushed"):
+            return None  # a program has just posted what there is to say
         mode = getattr(live.chat, "buzz", "")
         at_end = self._ends_buzz(live.chat)
         after = 0 if mode == "all" else self.cfg.buzz_after_seconds

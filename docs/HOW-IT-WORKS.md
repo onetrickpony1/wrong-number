@@ -247,7 +247,7 @@ Which message answers a question:
   do it, so "Yes please." works, but not "Yes?") or a plain "no". Anything else, like a misheard "Okay.", is a no
   with the words as the reason, and "always" can't be said.
 - `wrong-number notify` messages are marked as coming from a program on your computer, so one can't pass for a
-  question.
+  question. In a resident chat with `own_posts = true` they are marked only while a question is waiting.
 - Lines typed in `wrong-number open` never answer a question (see Terminal and phone).
 
 wrong-number starts Claude with `--permission-prompt-tool stdio`, so anything Claude Code would ask about in a

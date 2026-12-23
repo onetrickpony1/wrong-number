@@ -69,6 +69,7 @@ fresh_daily = "04:00"
 | `fresh_daily` | optional. After this time each day (`"HH:MM"`, the computer's clock) the chat's next message starts a new conversation. A chat that is working or waiting for you is left until it isn't. The old session ID is posted in the chat, so `claude --resume` can still open it. `!fresh` starts one at any time, in any chat |
 | `picture` | optional. A PNG (256×256 is best) used as the chat's picture and as Claude's picture in that chat, instead of one from the usual set. Set or change the path, or edit the file, and the chat gets it within a minute. A missing file is logged once and the chat keeps its usual picture |
 | `on_reaction` | optional. The program to run when you tap a reaction under a message that a program posted with `--react` (below) |
+| `own_posts` | optional, `false`. With `true`, what programs post in this chat (`wrong-number notify`) comes without the heading "Message from a program on your computer", for a chat that belongs to a program. While Claude waits for your answer to a question the heading stays, so a post can't pass for that question |
 | `help` | optional. A text file (Markdown) with what this chat is for and what to say in it. `!help` shows it first, before the chat commands. It is read each time, so edits show at once |
 
 A resident chat can have commands of its own, each a word and the program it runs on this computer:

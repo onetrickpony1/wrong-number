@@ -268,3 +268,40 @@ def test_matrix_takes_its_reactions_away_and_reports_the_owners(cfg, tmp_path):
         assert calls == []  # its own
         await tr.client.close()
     asyncio.run(go())
+
+
+def test_a_chat_with_own_posts_speaks_without_a_heading(make_bridge, tmp_path):
+    async def go():
+        b, t, s, room = await opened(make_bridge, tmp_path, own_posts=True)
+        await b.post("box", "Water the plants", react=["✅"])
+        assert t.texts(room)[-1] == "Water the plants"
+        await b.on_message(room, OWNER, "ask")  # a real question waits: nothing may pass for it
+        await t.until(lambda: b.live[room].waiting)
+        await b.post("box", "**Allow Bash?** git status")
+        assert t.texts(room)[-1].startswith("📣 **Message from a program") and "still waiting" in t.texts(room)[-1]
+        await b.on_message(room, OWNER, "no")
+        await b.post("", "for the lobby")
+        assert t.texts("!lobby:test")[-1].startswith("📣")
+        b.cfg.resident[0]["own_posts"] = "yes"  # only true turns it on
+        await b.post("box", "again")
+        assert t.texts(room)[-1].startswith("📣")
+        await b.shutdown()
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("steps", [True, False])
+def test_quiet_adds_nothing_to_what_a_program_just_posted(make_bridge, tmp_path, steps):
+    async def go():
+        b, t, s, room = await opened(make_bridge, tmp_path, own_posts=True)
+        b.cfg.show_tools = steps
+        await b.on_message(room, OWNER, "hush")
+        await t.until(lambda: room in b.live and b.live[room].session and b.live[room].session.busy)
+        await b.post("box", "Send it?")
+        await t.until(lambda: not b.live[room].session.busy and not b._tasks)
+        said = t.texts(room)
+        assert "Send it?" in said and not any("[quiet]" in x or x == "OK." for x in said)
+        assert steps or said[-1] == "Send it?"  # no "Done" line for it either
+        await b.on_message(room, OWNER, "hush")  # nothing was posted in this one: an answer all the same
+        await t.wait_for(lambda: t.texts(room).count("OK.") == 1)
+        await b.shutdown()
+    asyncio.run(go())

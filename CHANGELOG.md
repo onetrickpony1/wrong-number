@@ -3,6 +3,9 @@
 ## Unreleased
 
 ### Features
+- **A chat that speaks for itself.** With `own_posts = true` in its `[[resident]]` table, what programs post in that chat has
+  no "Message from a program on your computer" above it, except while Claude waits for your answer. And Claude can end with
+  only `[quiet]` when a program has just posted what there is to say, so nothing is said twice.
 - **Programs can ask with a tap.** `wrong-number notify --react 👍 --react 👎 "Add it?"` puts those reactions under the
   message, and your tap on one runs the program set as `on_reaction` in the chat's `[[resident]]` table. Taking your
   reaction away runs it too, so a tap can be undone. `wrong-number react POST ✅` changes the reactions later, to show

@@ -25,7 +25,7 @@ from .activity import Activity, Subagent
 from .config import Chat, Config, State, chat_files_folder, private_dir, safe_name, write_new
 from .mirror import project_folder
 from .notifying import LOBBY_NOTIFY_COMMANDS, NOTIFY_COMMANDS, NotifyControls
-from .posts import Posts
+from .posts import QUIET, Posts
 from .session import ClaudeSession, Decision, Handlers
 from .subchats import SubagentChats
 from .trust import Trust
@@ -471,6 +471,8 @@ class Live:
     prompt_files: set[str] = field(default_factory=set)  # files posted with the waiting question (diffs, plans)
     prompt_gap: bool = False  # the sync skipped events while this question was being asked: changes may be missed
     turn_text: list[str] = field(default_factory=list)
+    posted_in: int = -1  # the turn (turn_gen) in which a program last posted here
+    hushed: bool = False  # Claude ended this turn with [quiet], as a program had just said it (posts.QUIET)
     last_prompt: tuple[str, str] = ("", "")  # (event ID, text) of the question answered last
     voice_turn: bool = False  # the turn was started by a voice message
     first_text: str = ""  # the first message of a chat still called by its automatic name (for its title)
@@ -1456,12 +1458,16 @@ class Bridge(NotifyControls, Posts):
                     f"a chat that has closed.{woke} {again}.\n\n")
         live = self.live.get(room)
         foot = "\n\n_A question above is still waiting for your answer._" if live and live.waiting else ""
+        if not foot and gone is None and self.own_posts(chat):
+            head = ""
         notice = not self.buzzes(chat, "question")
         event_id = ""
         for part in render.split_message(head + text + foot):
             event_id = await self.t.send(room, part, notice=notice)
             if not event_id:
                 raise RuntimeError("the chat server didn't take the message")
+        if live:
+            live.posted_in = live.turn_gen
         if keys and not await self._put_reactions(room, event_id, keys):
             keys = []
             if fallback:
@@ -2848,6 +2854,11 @@ class Bridge(NotifyControls, Posts):
                 live.activity.new_segment()
                 live.segment += 1
                 live.progress_event = ""
+            if QUIET.fullmatch(t):
+                if live.posted_in == live.turn_gen:
+                    live.hushed = True
+                    return
+                t = "OK."  # nothing was posted: you never get silence for an answer
             if live.polls and await self._poll_reply(live, t):
                 return
             live.turn_text.append(t)
@@ -2921,6 +2932,7 @@ class Bridge(NotifyControls, Posts):
                 live.activity.reset_turn()
                 live.progress_event = ""
                 live.turn_text = []
+                live.hushed = False
                 live.waited = 0.0
             ending = not on and current()  # decided now: a stop during the await below doesn't cancel it
             if ending:
@@ -3269,6 +3281,7 @@ class Bridge(NotifyControls, Posts):
             "session": live.session,
             "tools": live.activity.turn_tools,
             "turn_text": list(live.turn_text),
+            "hushed": live.hushed and not live.turn_text,
             "voice": live.voice_turn or live.chat.voice,
             "voice_chosen": live.chat.voice and not live.voice_turn,  # spoken only because of !voice on
             "task": live.progress_task,
