@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from wrong_number import config, render, speech
 from wrong_number.config import State, load_config, save_config
 
@@ -161,6 +163,32 @@ def test_a_table_right_after_a_list_stays_a_table():
     assert "<li>b</li>" in out and "<table>" in out and "<td>1</td>" in out and "| x |" not in out
     # a line in an item that merely starts with a bar is still lazy text in the item
     assert "<table>" not in html("- a\n- b\n| not a row")
+
+
+@pytest.mark.parametrize("table", [
+    "| Page | Status |\n|------|--------|\n| Home | fixed |",
+    "Page | Status\n--- | :---:\nHome | fixed",
+    "  | Page | Status |\n  |---|---|\n  | Home | fixed |",
+    "| Page | `a|b` \\| Status |\n|---|---|\n| Home | fixed |",
+])
+@pytest.mark.parametrize("before", ["**Results**", "## Results", "Two lines\nof text", "- a\n- b"])
+def test_a_table_right_after_text_is_a_table(before, table):
+    out = html(f"{before}\n{table}\n\nafter")
+    assert out.count("<table>") == 1 and "Home</td>" in out and "fixed</td>" in out and "--" not in out
+    assert "<p>after</p>" in out and "Results</t" not in out and "text</t" not in out
+
+
+def test_a_table_right_after_text_in_a_list_item_is_a_table_in_that_item():
+    out = html("- Results:\n  | Page | Status |\n  |---|---|\n  | Home | fixed |\n- Next\n\nDone.")
+    assert out.count("<ul>") == 1 and out.count("<li>") == 2 and "<p>Done.</p>" in out
+    assert "<table>" in out.split("<li>")[1] and "<td>fixed</td>" in out and "Next" in out.split("<li>")[2]
+
+
+def test_text_with_bars_stays_text():
+    for text in ("one\na | b\nc | d", "one\ntwo\n---", "one\na | b | c\n---|---", "one\n```\na | b\n---|---\n```"):
+        assert "<table>" not in html(text)
+    table = "| x | y |\n|---|---|\n| 1 | 2 |"
+    assert html(table) == html(f"{table}\n") and html(table).count("<tr>") == 2
 
 
 def test_a_fence_in_a_nested_item_is_code_in_that_item():

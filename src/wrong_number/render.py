@@ -702,6 +702,20 @@ def parse_question_reply(question: dict[str, Any], text: str) -> str:
 _LIST_ITEM = re.compile(r"^([ \t]*)([-*+]|\d{1,9}[.)])[ \t]+\S")
 _RULE = re.compile(r"^ {0,3}([-*_][ \t]*){3,}$")
 _TABLE_ROW = re.compile(r"^\|.*\|[ \t]*$")
+_TABLE_SEPARATOR = re.compile(r"^[ \t]*\|?[ \t]*:?-+:?[ \t]*(\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$")
+
+
+def _cells(row: str) -> int:
+    """How many cells a table row has: bars in inline code or after a backslash don't count."""
+    row = re.sub(r"\\.|(`+)(?!`).*?(?<!`)\1(?!`)", "x", row.strip())
+    return row.removeprefix("|").removesuffix("|").count("|") + 1
+
+
+def _starts_table(line: str, after: str) -> bool:
+    """Whether this line is a table's first row: it has a bar, and the next line is a separator (``|---|---|``)
+    with as many cells."""
+    return ("|" in line and "|" in after and bool(_TABLE_SEPARATOR.match(after)) and not _TABLE_SEPARATOR.match(line)
+            and _cells(line) == _cells(after))
 
 
 def _dedent(line: str, columns: int) -> str:
@@ -717,7 +731,8 @@ def fix_lists(text: str) -> str:
     A list straight after a text line gets a blank line before it, a numbered list straight after a
     bullet list (or the other way round) starts a new list, and nested items indented by 2 or 3
     spaces are indented by 4 per level. A code fence inside an item (which Python-Markdown only knows at the
-    top level) becomes an indented code block in the item, and a table straight after a list ends the list."""
+    top level) becomes an indented code block in the item. A table straight after a text line gets a blank line
+    before it, and one straight after a list ends the list."""
     out: list[str] = []
     fence: tuple[str, int] | None = None
     code: tuple[int, str] | None = None  # in a fence inside an item: the fence's indent, the code's new indent
@@ -725,7 +740,8 @@ def fix_lists(text: str) -> str:
     levels: list[tuple[int, int]] = []  # per open list level: its marker's indent and where its text starts
     prev_kind = ""  # "item" or "text" for the last line, "" after a blank line
     prev_marker: dict[int, bool] = {}  # indent level -> whether the last item there was numbered
-    for line in text.split("\n"):
+    lines = text.split("\n")
+    for n, line in enumerate(lines):
         if fence is not None and code is not None:
             if fence_closes(_dedent(line, code[0]), fence):
                 fence = code = None
@@ -782,10 +798,13 @@ def fix_lists(text: str) -> str:
             out.append("    " * depth + line[len(m.group(1)):])
             prev_kind = "item"
             continue
+        table = bool(prev_kind) and _starts_table(line, lines[n + 1] if n + 1 < len(lines) else "")
         if line[0] not in " \t":
-            if levels and prev_kind and _TABLE_ROW.match(line):  # a table right after a list isn't part of it
+            if levels and prev_kind and (table or _TABLE_ROW.match(line)):  # a table right after a list isn't part of it
                 out.append("")
                 prev_kind = ""
+            elif table:
+                out.append("")
             if prev_kind == "":  # after a blank line, plain text ends the list; right after an item it continues it
                 levels.clear()
                 prev_marker.clear()
@@ -795,8 +814,13 @@ def fix_lists(text: str) -> str:
             ind = len(line[: len(line) - len(line.lstrip(" \t"))].expandtabs(4))
             owners = [d for d, (start, _col) in enumerate(levels) if start < ind]
             if owners:
+                if table:
+                    out.append("")
+                    loose = True
                 d = owners[-1]
                 line = " " * (4 * (d + 1) + max(0, ind - levels[d][1])) + line.lstrip(" \t")
+        elif table:  # indented by a few spaces
+            out.append("")
         out.append(line)
         prev_kind = "text"
     return "\n".join(out)
