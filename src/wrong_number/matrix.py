@@ -68,6 +68,7 @@ MAX_EVENT_BYTES = 48_000  # Matrix allows 65,536 for the whole event, envelope i
 SYNC_FILTER = {"room": {"timeline": {"limit": 100}}}
 CATCH_UP_MAX = 500  # events fetched back per room when a sync skipped some
 CATCH_UP_PAGE = 100
+PLACES_KEEP = 1000  # messages per room whose place in the room is remembered, to tell late answers
 LAST_SEEN_KEEP = 2000  # rooms whose newest seen event is remembered in state.json
 OUTAGE_NOTE = 60  # seconds without the server before the lobby is told it is back
 GAP_NOT_SEEN = ("The server skipped some earlier messages in this chat while I was out of touch, and I couldn't "
@@ -107,6 +108,10 @@ class MatrixTransport:
         self._handlers: list[tuple] = []  # (handler, event types), as given to nio
         self._gates: dict[str, asyncio.Task] = {}  # room -> its catch-up after a cut-short sync
         self._handled: OrderedDict[str, None] = OrderedDict()  # event IDs already handed to handlers
+        # room -> message -> (its number in the order the room has them, when it was handled here, server time in
+        # ms, whose server gave that time)
+        self._places: dict[str, OrderedDict[str, tuple[int, float, int, str]]] = {}
+        self._placed = 0
         self._stopping = False
         self._invites: dict[str, str] = {}  # invited room -> "ok", "forged" or "refused", from its invite_state
         self._down_since = 0.0  # when the server stopped answering (monotonic), 0 while it answers
@@ -484,6 +489,7 @@ class MatrixTransport:
         def callback(room, event):
             # Decided here, before the sync's own callback marks it done.
             if self._skip_backlog and not self._synced and not backlog:
+                self._note_place(room.room_id, event)
                 return
             self._note_handled(getattr(event, "event_id", "") or "")
             gate = self._gates.get(room.room_id)
@@ -500,6 +506,7 @@ class MatrixTransport:
             try:
                 if gate is not None:
                     await asyncio.wait([gate])  # the room's skipped events go first
+                self._note_place(room.room_id, event)
                 await handler(room, event)
             except Exception:
                 log.exception("handling %s in %s failed", type(event).__name__, room.room_id)
@@ -507,6 +514,42 @@ class MatrixTransport:
         task = asyncio.create_task(safe())
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+
+    def _note_place(self, room_id: str, event) -> None:
+        """Remember where a message of yours or the bridge's comes in its room. Events are handled in the room's
+        order, so counting them gives it. Edits have no place of their own: one can't answer a question."""
+        source = getattr(event, "source", None)
+        if not isinstance(source, dict) or source.get("type") != "m.room.message":
+            return
+        event_id, sender = source.get("event_id"), source.get("sender")
+        content = source.get("content")
+        relates = content.get("m.relates_to") if isinstance(content, dict) else None
+        if (not isinstance(event_id, str) or sender not in (self.cfg.owner, self.cfg.user_id)
+                or isinstance(relates, dict) and relates.get("rel_type") == "m.replace"):
+            return
+        places = self._places.setdefault(room_id, OrderedDict())
+        if event_id in places:
+            return  # each kind of handler gets the event
+        self._placed += 1
+        ts = source.get("origin_server_ts")
+        places[event_id] = (self._placed, time.monotonic(), ts if isinstance(ts, int) else 0, sender.partition(":")[2])
+        while len(places) > PLACES_KEEP:
+            places.popitem(last=False)
+
+    def seconds_after(self, room_id: str, event_id: str, earlier: str) -> float | None:
+        """How long after `earlier` (one of the bridge's messages) your message was sent, as the server has it.
+        None when it was sent before it, or when that can't be told. A message the sync hasn't brought back yet
+        comes after everything it has brought, so a question not seen here is later than your message.
+
+        The times compared are the server's own. If your account is on another server than the bot, the two clocks
+        can differ, so then only the room's order counts, and the time between is taken from when each came in."""
+        places = self._places.get(room_id, {})
+        mine, question = places.get(event_id), places.get(earlier)
+        if mine is None or question is None or mine[0] < question[0]:
+            return None
+        if mine[2] and question[2] and mine[3] == question[3]:
+            return (mine[2] - question[2]) / 1000 if mine[2] >= question[2] else None
+        return mine[1] - question[1]
 
     def _note_handled(self, event_id: str) -> bool:
         """Remember an event as handed to the handlers. False when it already was."""
@@ -576,6 +619,7 @@ class MatrixTransport:
             seen[""] = ["", max(newest, before)]
         for room_id in rooms.leave:
             seen.pop(room_id, None)
+            self._places.pop(room_id, None)
         while len(seen) > LAST_SEEN_KEEP:
             del seen[next(k for k in seen if k != "")]
 
@@ -872,7 +916,8 @@ class MatrixTransport:
         relates = content.get("m.relates_to")
         reply_to = _reply_to(relates) if isinstance(relates, dict) else ""
         await self.bridge.on_media(room.room_id, event.sender, kind, fetch, name, mime, caption,
-                                   reply_to=reply_to, event_id=event_id)
+                                   reply_to=reply_to, event_id=event_id,
+                                   sent=(getattr(event, "server_timestamp", 0) or 0) / 1000)
 
     async def _download_to(self, mxc: str, path: Path, limit: int) -> None:
         import aiohttp

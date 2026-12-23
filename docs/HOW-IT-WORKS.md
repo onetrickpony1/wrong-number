@@ -239,8 +239,16 @@ Prompts are built so what you see is what runs:
 
 Which message answers a question:
 
-- Only messages that arrive after the question appeared. A "yes" you wrote to something else, still waiting
-  behind a download or a transcription, goes to Claude as a message instead.
+- Only messages sent after the question was in the room. A "yes" you wrote to something else goes to Claude as a
+  message instead, whether it is still waiting behind a download or a transcription, or the sync brings it late
+  (after the computer slept, or an outage). One that comes in late under the question gets a note saying so.
+- The server decides what came first: its order of the room's messages, and its own times for both. The clocks of
+  the computer and the phone don't matter. When it can't be told, the message doesn't count, and the note says to tap
+  the question, reply to it or answer again. If your account is on another server than the bot, only the order
+  counts, as the two servers' clocks can differ.
+- A message your phone held back while it had no connection counts from when it reached the server: Matrix doesn't say
+  when it was written.
+- A tap, a vote or a reply names the question, so it always came after it. An edit never answers a question.
 - A reply (your app's Reply, typed or spoken) counts only when it is on the question itself. A reply to another
   message goes to Claude with that message quoted (see Replies).
 - A voice message answers a permission question only when it is "yes" (alone or with please, thanks, go ahead or

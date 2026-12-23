@@ -85,9 +85,9 @@ runs. Long edits come with the whole change attached as a `.diff` file.
 Claude's multiple-choice questions arrive as numbered lists you can tap, and single-choice ones also as a poll
 you can vote in. A poll you post in a chat goes to Claude, and Claude votes in it.
 
-Answers count only when they arrive after the question, so a "yes" you wrote to something else never approves a
-request. A reply (the app's Reply) counts only on the question itself. Spoken answers must be a plain "yes" or
-"no".
+Answers count only when they were sent after the question, so a "yes" you wrote to something else never approves a
+request, also when it arrives late. It goes to Claude as a message, and the chat says so. A reply (the app's Reply)
+counts only on the question itself. Spoken answers must be a plain "yes" or "no".
 
 ### Trust
 

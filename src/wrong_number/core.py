@@ -18,7 +18,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Protocol
+from typing import Any, Callable, NamedTuple, Protocol
 
 from . import context, own_commands, places, polls, quotes, registry, render, screenshot, search, titles
 from .activity import Activity, Subagent
@@ -158,6 +158,8 @@ def _or_list(items: list[str]) -> str:
 TERMINAL_COMMANDS = {"stop", "status", "help", "agents", "agent", "usage", "context", "diff"}
 TERMINAL_REFUSED = ("came from the computer, so I didn't run it. Answers to questions, and commands that change "
                     "permissions, settings or the chat itself, only count from your phone.")
+LATE_NOT_ANSWER = ("That reached me late: it was sent before the waiting question, or I can't tell when, so it went to "
+                   "Claude as a message. To answer the question, tap it, reply to it, or send your answer again.")
 TERMINAL_NOT_ANSWER = ("That came from the computer, so it went to Claude as a message, not as the answer to the "
                        "waiting question. Answers only count from your phone.")
 
@@ -354,6 +356,9 @@ class Transport(Protocol):
     # optional: send(..., reply_to=EVENT) posts the message as a reply to that event
     # optional: async def get_event(self, room_id: str, event_id: str) -> dict | None
     #   a message from the server, for quoting the one you replied to: {"sender", "msgtype", "body", "filename"}
+    # optional: def seconds_after(self, room_id: str, event_id: str, earlier: str) -> float | None
+    #   how long after `earlier` a message was sent, as the server has it (None: before it, or not known). Without
+    #   this method, answers go by when they arrive, and by the computer's clock when on_message is given `sent`
     async def send_file(self, room_id: str, path: str, caption: str = "", voice_seconds: float | None = None,
                         fileobj: Any = None) -> str: ...
     async def edit(self, room_id: str, event_id: str, text: str, *, notice: bool = True) -> bool: ...
@@ -463,7 +468,8 @@ class Live:
     mcp_noted: frozenset = frozenset()  # MCP servers last noted as not working, so a restart doesn't repeat it
     prompt_event: str = ""  # the question waiting for an answer
     prompt_keys: tuple[str, ...] = ()  # the reactions that answer it
-    prompt_at: float = 0.0  # when it appeared; only messages that arrive after it can answer it
+    prompt_at: float = 0.0  # when it appeared; only messages sent after it can answer it (Bridge._since_question)
+    prompt_clock: float = 0.0  # the same moment on the computer's clock
     prompt_text: str = ""
     prompt_buried: bool = False  # something was posted below it since
     user_stopped_at: float = 0.0  # your last !stop: messages queued before it are dropped
@@ -487,6 +493,15 @@ class Live:
     @property
     def waiting(self) -> bool:
         return self.reply is not None and not self.reply.done()
+
+
+class Came(NamedTuple):
+    """When a message of yours came, to tell whether it was sent after a question."""
+
+    arrived: float  # when the bridge got it (monotonic)
+    event_id: str = ""
+    sent: float = 0.0  # when you sent it, as the transport was told (0: not known)
+    local: bool = False  # typed in `wrong-number open`
 
 
 class Feed:
@@ -626,6 +641,7 @@ class Bridge(NotifyControls, Posts):
         if sender != self.cfg.owner:
             return
         arrived = time.monotonic()
+        came = Came(arrived, event_id, sent, local=origin == "terminal")
         sent = min(sent or time.time(), time.time())
         text = text.strip()
         if not text:
@@ -648,7 +664,7 @@ class Bridge(NotifyControls, Posts):
         # These skip the room's queue, so they work while a file is still downloading
         # or a voice message is being transcribed: !stop, and answers to a waiting question.
         chat = self.state.chats.get(room_id)
-        noted: str | None = None  # the question the "reply is to another message" note was already posted for
+        noted: str | None = None  # the question this message was already found not to answer, with a note
         if chat and not chat.closed:
             self._touch(chat)
             live = self._live(chat)
@@ -684,9 +700,9 @@ class Bridge(NotifyControls, Posts):
             if terminal and not known and live.waiting:
                 await self.t.send(room_id, TERMINAL_NOT_ANSWER, notice=True, quiet=True)
             elif not terminal and not known:
-                if live.waiting and reply_to and reply_to != live.prompt_event:
+                if live.waiting:
                     noted = live.prompt_event
-                if await self._answer(live, text, arrived, reply_to):
+                if await self._answer(live, text, came, reply_to):
                     return
         # One message at a time per room, in order, without holding up other rooms.
         async with self._inbox.setdefault(room_id, asyncio.Lock()):
@@ -708,7 +724,7 @@ class Bridge(NotifyControls, Posts):
                 if not terminal:  # refused above
                     await self._own_command(live, word, parts[1:], sent)
                 return
-            if not terminal and await self._answer(live, text, arrived, reply_to, noted=noted):
+            if not terminal and await self._answer(live, text, came, reply_to, noted=noted):
                 return
             if ESCAPED.match(text):
                 text = text[1:]  # `!!word` sends `!word` to Claude, past the "did you mean"
@@ -746,15 +762,27 @@ class Bridge(NotifyControls, Posts):
             self.remembered.add(room_id, reply_to, role, body)
         return quotes.frame(role, body, text)
 
-    async def _answer(self, live: Live, text: str, arrived: float, reply_to: str = "", spoken: bool = False,
+    def _since_question(self, live: Live, came: Came) -> float | None:
+        """How many seconds after the waiting question a message was sent. None: before it, or that can't be told.
+        The server's order and times decide (see MatrixTransport.seconds_after), never the computer's clock against
+        the server's. A line typed on the computer isn't on the server and is never late: it goes by its arrival."""
+        since = getattr(self.t, "seconds_after", None)
+        if since is not None and not came.local:
+            return since(live.chat.room_id, came.event_id, live.prompt_event)
+        if came.arrived < live.prompt_at or (came.sent and came.sent < live.prompt_clock):
+            return None
+        return came.arrived - live.prompt_at
+
+    async def _answer(self, live: Live, text: str, came: Came, reply_to: str = "", spoken: bool = False,
                       noted: str | None = None) -> bool:
         """Use a message as the answer to the waiting question, if it is one.
 
-        Only a message that arrived after the question appeared counts, so a
-        "yes" written to something else (still queued behind a download, or
-        being transcribed) never approves a request you hadn't seen. A reply to
-        any other message doesn't count either. Returns True when the message
-        was dealt with here."""
+        Only a message sent after the question was in the room counts, so a
+        "yes" written to something else (brought late by the sync, still queued
+        behind a download, or being transcribed) never approves a request you
+        hadn't seen. A reply to any other message doesn't count either; one to the
+        question itself can only have been written after it. Returns True when
+        the message was dealt with here."""
         if not live.waiting:
             return False
         room = live.chat.room_id
@@ -765,10 +793,15 @@ class Bridge(NotifyControls, Posts):
                               "a message. To answer the question, tap it, reply to it, or send your answer on its own.",
                               notice=True, quiet=True)
             return False
-        if arrived < live.prompt_at:
-            return False  # written before the question appeared: it goes to Claude as a message
         on_it = reply_to == live.prompt_event and bool(reply_to)
-        if not on_it and arrived - live.prompt_at < self.answer_gap:
+        since = self._since_question(live, came)
+        if not on_it and since is None:
+            # Written before the question appeared: it goes to Claude as a message. Said only when it came in under
+            # the question, where it looks like an answer
+            if came.arrived >= live.prompt_at and noted != live.prompt_event:
+                await self.t.send(room, LATE_NOT_ANSWER, notice=True, quiet=True)
+            return False
+        if not on_it and since < self.answer_gap:
             # Too soon to have read it (a second "yes" meant for the question before)
             await self.t.send(room, "That came straight after a new question appeared, so I didn't take it as its answer. "
                               "Read the question above and answer again.", notice=True, quiet=True)
@@ -824,6 +857,7 @@ class Bridge(NotifyControls, Posts):
             return
         self._spawn(self._mark_prompt(live, old, live.prompt_text, "■ Asked again below."))
         live.prompt_event, live.prompt_at, live.prompt_buried = event_id, time.monotonic(), False
+        live.prompt_clock = time.time()
         for key in live.prompt_keys:
             try:
                 await self.t.react(room, event_id, key)
@@ -831,9 +865,11 @@ class Bridge(NotifyControls, Posts):
                 log.debug("adding a reaction failed", exc_info=True)
 
     async def on_media(self, room_id: str, sender: str, kind: str, path: str | Callable[[str], Any],
-                       name: str, mimetype: str, caption: str = "", reply_to: str = "", event_id: str = "") -> None:
+                       name: str, mimetype: str, caption: str = "", reply_to: str = "", event_id: str = "",
+                       sent: float = 0.0) -> None:
         """The owner sent a photo, file, video or voice message. reply_to: the event it replies to, when it is
-        a reply (quoted for Claude). event_id: the message's own ID, so a reply to it can be quoted.
+        a reply (quoted for Claude). event_id: the message's own ID, so a reply to it can be quoted. sent: when
+        you sent it (0: just now).
 
         ``kind`` is image, voice, audio, video or file. ``path`` is the saved file,
         or a coroutine function the transport gives to download it: it is called
@@ -879,7 +915,7 @@ class Bridge(NotifyControls, Posts):
                 if text is None:
                     return
                 self.remember(room_id, event_id, quotes.OWNER, quotes.file_text("a voice message", name, path, transcript=text))
-                if await self._answer(live, text, arrived, reply_to, spoken=True):
+                if await self._answer(live, text, Came(arrived, event_id, sent), reply_to, spoken=True):
                     return
                 message = f"[Voice message, transcribed on this computer]\n{text}\n\n(The recording is saved at {path})"
                 if reply_to:
@@ -3045,7 +3081,7 @@ class Bridge(NotifyControls, Posts):
             live.prompt_event = event_id if isinstance(event_id, str) else ""
             live.prompt_keys = reactions
             live.prompt_kind = kind
-            live.prompt_at = time.monotonic()
+            live.prompt_at, live.prompt_clock = time.monotonic(), time.time()
             live.prompt_text = prompt
             live.prompt_buried = False
             asked = live.prompt_at

@@ -127,6 +127,9 @@
   backslashes and couldn't be started (#74).
 - **`--json` works with emoji on Windows.** `notify` and `send` posted the message and then crashed when a program read what
   they print, so it could be posted twice (#119).
+- **A "yes" that arrives late no longer approves a question you hadn't seen.** After the computer slept or lost the
+  server, a "yes" typed or spoken before a permission question could come in after it and allow the request. Now the
+  server's order and times decide: such a message goes to Claude as a message, and the chat says how to answer (#80).
 - A `wrong-number notify` into a chat during quiet hours is now in the summary when they end, so a message that
   came silently at night isn't missed.
 - A resident chat's own picture that failed to upload is tried again the next minute, instead of never.

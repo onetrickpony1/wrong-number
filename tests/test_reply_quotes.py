@@ -299,7 +299,7 @@ def test_matrix_get_event_and_media_reply(cfg, tmp_path):
                                                    "org.matrix.msc3245.voice": {},
                                                    "m.relates_to": {"m.in_reply_to": {"event_id": "$r"}}}})
         await tr._on_media(nio.MatrixRoom("!r:test", cfg.user_id), event)
-        assert got == {"reply_to": "$r", "event_id": "$v"}
+        assert got == {"reply_to": "$r", "event_id": "$v", "sent": 0.001}
         await tr.client.close()
     run(go())
 
