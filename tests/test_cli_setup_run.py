@@ -2,6 +2,7 @@
 import argparse
 import asyncio
 import sys
+import tempfile
 
 import nio
 import pytest
@@ -11,7 +12,8 @@ from wrong_number.config import Chat, Config, State, load_config, save_config
 
 
 def setup_args(**kw):
-    base = dict(homeserver="http://127.0.0.1:6167/", bot="@bot:test", owner="@me:test", folder="/tmp")
+    base = dict(homeserver="http://127.0.0.1:6167/", bot="@bot:test", owner="@me:test",
+                folder=tempfile.gettempdir())  # setup wants a folder that exists on every system
     base.update(kw)
     return argparse.Namespace(**base)
 
@@ -405,7 +407,7 @@ def write_config(extra):
     config_dir().mkdir(parents=True, exist_ok=True)
     path = config_dir() / "config.toml"
     path.write_text('homeserver = "http://127.0.0.1:6167"\nuser_id = "@bot:test"\nowner = "@me:test"\n'
-                    f'access_token = "sekrit"\nclaude_command = {sys.executable!r}\n{extra}\n', encoding="utf-8")
+                    f"access_token = 'sekrit'\nclaude_command = '{sys.executable}'\n{extra}\n", encoding="utf-8")
     return path
 
 

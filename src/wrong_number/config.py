@@ -49,6 +49,11 @@ def config_dir() -> Path:
     return new
 
 
+def full_path(path: str) -> str:
+    """A folder with its ~ written out, and on Windows with backslashes throughout: ~/a would become C:\\Users\\you/a."""
+    return str(Path(os.path.expanduser(path))) if path else path
+
+
 @dataclass
 class Config:
     homeserver: str = ""
@@ -102,7 +107,7 @@ class Config:
 
     @property
     def cwd(self) -> str:
-        return os.path.expanduser(self.default_cwd) if self.default_cwd else str(Path.home())
+        return full_path(self.default_cwd) or str(Path.home())
 
     @property
     def files(self) -> Path:
@@ -678,8 +683,9 @@ class State:
                 chat = Chat(**{k: v for k, v in raw.items() if k in known})
             except (AttributeError, TypeError):
                 continue
-            if isinstance(chat.cwd, str):  # default_cwd used to be taken over with its ~, where Claude can't start
-                chat.cwd = os.path.expanduser(chat.cwd)
+            if isinstance(chat.cwd, str) and chat.cwd.startswith("~"):
+                # default_cwd used to be taken over with its ~, where Claude can't start
+                chat.cwd = full_path(chat.cwd)
             if "files_folder" not in raw and isinstance(chat.name, str):
                 # From before chats had their own folder: keep the one named after the chat, where its files are
                 legacy = safe_name(chat.name)
