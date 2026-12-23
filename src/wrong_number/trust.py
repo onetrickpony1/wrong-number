@@ -362,8 +362,8 @@ class Trust:
             if not end:
                 return False
             for part in render.split_message(f"{body}\n\n**→ Allowed (trusted until {clock(end)})**", RECORD_PART):
-                if not await self.bridge.t.send(room, part, notice=True, quiet=True):
-                    raise RuntimeError("the record couldn't be sent to the chat")
+                if not await self.bridge.t.send(room, part, notice=True, quiet=True, keep=False):
+                    raise RuntimeError("the record couldn't be sent to the chat")  # nor later: it is asked now
         except Exception:
             log.warning("posting the record of a trusted request failed, asking instead", exc_info=True)
             return False
