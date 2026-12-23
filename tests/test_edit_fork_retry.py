@@ -253,3 +253,35 @@ def test_fork_and_resume_may_read_the_conversations_earlier_files(make_bridge, c
     assert str(files / other.files_folder) not in copy_dirs + back_dirs
     assert add_dirs(args["other"]) == [str(files / other.files_folder)]
     assert copy.read_folders == [site.files_folder]  # kept in the state, so later starts still get it
+
+
+def test_a_fresh_start_ends_what_a_fork_may_read_and_resume_brings_it_back(make_bridge, cfg, tmp_path):
+    async def go():
+        b, t, s, args = recording(make_bridge)
+        await b.on_message(s.lobby, OWNER, "new money")
+        money = s.find("money")
+        await b.on_message(money.room_id, OWNER, "hi")
+        await t.wait_for(lambda: any("echo:hi" in x for x in t.texts(money.room_id)))
+        origin = money.session_id
+        await b.on_message(money.room_id, OWNER, "!fork budget")
+        budget = s.find("budget")
+        await b.on_message(budget.room_id, OWNER, "!fresh")  # before it started: the ID is still money's
+        assert not budget.past and budget.read_folders == []
+        await b.on_message(money.room_id, OWNER, "!fork plans")
+        plans = s.find("plans")
+        await b.on_message(plans.room_id, OWNER, "hello")
+        await t.wait_for(lambda: any("echo:hello" in x for x in t.texts(plans.room_id)))
+        await t.until(lambda: not b.live[plans.room_id].session.busy)
+        plans.session_id = old = str(uuid.uuid4())  # the fake CLI keeps the ID on --fork-session, the real one doesn't
+        await b.on_message(plans.room_id, OWNER, "!fresh")
+        assert plans.read_folders == []
+        await b.on_message(plans.room_id, OWNER, "something else")
+        await t.wait_for(lambda: any("echo:something else" in x for x in t.texts(plans.room_id)))
+        assert add_dirs(args["plans"]) == [str(Path(cfg.files) / plans.files_folder)]
+        b.state = type(s)(s.path)  # what was saved is what counts
+        await b.on_message(s.lobby, OWNER, f"resume {old} back in {plans.cwd}")
+        assert b.state.find("back").read_folders == [plans.files_folder, money.files_folder]
+        b.state.find("plans").past = [None, {"session": old}, {"session": old, "folders": [3]}]  # a hand edit
+        await b.on_message(s.lobby, OWNER, f"resume {origin} again in {plans.cwd}")
+        await b.shutdown()
+    asyncio.run(go())

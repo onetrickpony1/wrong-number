@@ -731,7 +731,10 @@ when two open chats used the same one (say "a/b" and "a_b"): the first keeps it 
 folder when wrong-number starts. The stored folder name is cleaned like a chat name before use. Each chat's
 Claude may read its own folder without asking (`--add-dir`), but not other chats' folders or `outgoing`. A chat
 opened with `!fork` or `resume` also may read the folders of the earlier chats of that conversation (the chat it
-was forked from, or closed chats on that session ID), kept in `read_folders` in `state.json`.
+was forked from, closed chats on that session ID, or a chat that had it before `!fresh`), kept in `read_folders` in
+`state.json`. A fresh start ends that: the new conversation may read only its own chat's folder. Which folders the old
+one could read is kept in `past` for the chat's last 50 conversations, so `resume` with the ID `!fresh` posted still
+finds them.
 Then:
 
 - **Photos** (JPEG, PNG, GIF, WebP up to 3.5 MB) go to Claude as images, with the saved path and your caption.

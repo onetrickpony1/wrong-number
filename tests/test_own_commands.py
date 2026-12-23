@@ -63,8 +63,10 @@ def test_a_conversation_the_program_deleted_starts_anew(make_bridge, tmp_path, m
         b, t, s, room = await opened(make_bridge, tmp_path, monkeypatch)
         await b.on_message(room, OWNER, "/btw what was the name of the clinic?")
         await t.wait_for(lambda: any("history:0" in x for x in t.texts(room)))
+        s.chats[room].read_folders = ["Other 1a2b3c4d"]  # it came from another chat, whose files it could read
         await b.on_message(room, OWNER, "!tidy wipe")
         assert ran(t, room) and s.chats[room].session_id == ""
+        assert not s.chats[room].read_folders and not s.chats[room].past  # gone: nothing to resume
         await b.on_message(room, OWNER, "!retry")
         assert not any(x == "echo:hello" for x in t.texts(room)[-1:])
         await b.on_message(room, OWNER, "/btw and now?")  # nor are the side questions passed on

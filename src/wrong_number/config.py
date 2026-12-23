@@ -474,6 +474,8 @@ class Chat:
     last_used: float = 0.0  # when you last wrote in it or Claude last worked in it (wall clock; 0: not known yet)
     files_folder: str = ""  # its own folder in the files folder, named once and kept (see chat_files_folder)
     read_folders: list[str] = field(default_factory=list)  # files folders of earlier chats of its conversation
+    # its conversations before a fresh start, oldest first: {"session": ID, "folders": the files folders it could read}
+    past: list[dict[str, Any]] = field(default_factory=list)
     voice: bool = False  # !voice on: every reply in this chat is also spoken (not only answers to voice messages)
     name_auto: bool = False  # still called by the automatic "Chat N": takes Claude's session title once it has one
     context_warned: bool = False  # the "context nearly full" note was posted; cleared when it drops below again

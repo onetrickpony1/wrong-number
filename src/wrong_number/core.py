@@ -78,6 +78,7 @@ A typo like `!stpo` gets "did you mean"; `!!word` sends `!word` to Claude. An ed
 More: https://github.com/onetrickpony1/wrong-number/blob/main/docs/USAGE.md"""
 
 HELP_CHARS = 6000  # of a resident chat's own help file
+PAST_KEEP = 50  # conversations before a fresh start remembered per chat, for the files they may read when resumed
 
 FRESH_NOTE = "Fresh session. The last one is saved: `claude --resume {old}` opens it in a terminal."
 FRESH_DAILY_NOTE = "New day, fresh session. Yesterday's is saved: `claude --resume {old}` opens it in a terminal."
@@ -1842,7 +1843,7 @@ class Bridge(NotifyControls, Posts):
             finally:
                 await self._set_typing(live, False)
             if had is not None and not had.exists():
-                chat.session_id, chat.fork = "", False  # the program deleted the conversation: a new one starts
+                self._end_conversation(chat, gone=True)  # the program deleted it: a new one starts
             live.last_message = None  # not sent again by !retry: it may be what was just removed
             live.btw = []  # nor passed along with the next /btw
             self._save()
@@ -1865,7 +1866,7 @@ class Bridge(NotifyControls, Posts):
         there was none), or None when the chat turned out to be in use: nothing was done."""
         live = self.live.get(chat.room_id)
         if live is None:
-            old, chat.session_id, chat.fork = chat.session_id, "", False
+            old = self._end_conversation(chat)
         else:
             # The ID is cleared before the lock is let go, so a message waiting on the lock starts the new
             # conversation. (Clearing it just after would work too while nothing awaits in between; this way it
@@ -1876,11 +1877,22 @@ class Bridge(NotifyControls, Posts):
                 live.fresh_pending = live.restart_pending = False  # a fresh start restarts Claude too
                 if live.session is not None:
                     await self._stop_session(live, wait_for_start=False)
-                old, chat.session_id, chat.fork = chat.session_id, "", False
+                old = self._end_conversation(chat)
                 live.btw = []  # side questions about the old conversation stay with it
         self._save()
         if old:
             await self.t.send(chat.room_id, note.format(old=old), notice=True, quiet=True)
+        return old
+
+    def _end_conversation(self, chat: Chat, gone: bool = False) -> str:
+        """The chat's next message starts a new conversation, which may not read the files of the chats the old one
+        came from. The folders the old one could read are remembered for a `resume` of it, unless it is gone (its
+        transcript was deleted) or is another chat's (a fork not started yet). Returns its session ID."""
+        old = chat.session_id
+        if old and not gone and not chat.fork:
+            chat.past = [*(p for p in _past(chat) if p["session"] != old),
+                         {"session": old, "folders": self._conversation_folders([chat])}][-PAST_KEEP:]
+        chat.session_id, chat.fork, chat.read_folders = "", False, []
         return old
 
     async def _fresh(self, live: Live) -> bool:
@@ -2117,10 +2129,13 @@ class Bridge(NotifyControls, Posts):
         if running:
             await self.t.send(self.state.lobby, f"Session `{sid}` is still running on the computer, so the "
                               "new chat carries on as a copy (the two continue separately).", notice=True)
-        # The closed chats of this conversation: its Claude may read the files sent in them, as before
-        earlier = [c for c in self.state.chats.values() if c.session_id == sid]
+        # The closed chats of this conversation, and chats that had it before a fresh start: its Claude may read the
+        # files sent in them, as before
+        chats = list(self.state.chats.values())
+        folders = self._conversation_folders([c for c in chats if c.session_id == sid])
+        folders += [f for c in chats for p in _past(c) if p["session"] == sid for f in p["folders"]]
         await self._new_chat(name or default_name or f"Resumed {sid[:8]}", cwd, session_id=sid, fork=running,
-                             read_folders=self._conversation_folders(earlier))
+                             read_folders=list(dict.fromkeys(folders))[:20])
 
     @staticmethod
     def _conversation_folders(chats: list[Chat]) -> list[str]:
@@ -3749,6 +3764,13 @@ class Bridge(NotifyControls, Posts):
         task = asyncio.create_task(coro)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+
+
+def _past(chat: Chat) -> list[dict[str, Any]]:
+    """The chat's conversations before a fresh start, without entries a hand edit of state.json broke."""
+    return [p for p in (chat.past if isinstance(chat.past, list) else [])
+            if isinstance(p, dict) and isinstance(p.get("session"), str) and isinstance(p.get("folders"), list)
+            and all(isinstance(f, str) for f in p["folders"])]
 
 
 def _effort_name(chat: Chat) -> str:
