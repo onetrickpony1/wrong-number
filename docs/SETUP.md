@@ -191,10 +191,13 @@ refuses to run from anywhere else. It reads `config.toml` only if it is a plain 
 you. It then shows the server address your password will go to, with its host by itself below it, and asks you to
 type yes: `config.toml` is yours, so a Claude session could have changed the address to one that collects your
 password, so check it is your own server. An address or account name that could read on the screen as another one is
-refused: one with a user name in it (`https://NAME@HOST`), a `?` or `#` part, spaces, or other than plain characters. (With `--password-stdin`, give the address yourself with `--server URL`; it must match
-`config.toml`.) Then it asks for your Matrix password once, signs the helper in, and sets up its user and
-service. The helper's previous sign-in, if any, is signed out, also when a later step fails, but only on the same
-server. Running `setup` again after an update prints the same steps, which replace the files.
+refused: one with a user name in it (`https://NAME@HOST`), a `?` or `#` part, spaces, or other than plain characters.
+(With `--password-stdin`, give the address yourself with `--server URL`; it must match `config.toml`.) Then it asks
+for your Matrix password once, signs the helper in, and sets up its user and service. The helper's previous sign-in,
+if any, is signed out, also when a later step fails, but only on the same server. Have the Matrix server running when
+you remove the helper: only the server can end its sign-in. If that fails, the last line says so, and you remove
+"wrong-number auto-join" in your app's sessions list yourself. Running `setup` again after an update prints the same
+steps, which replace the files.
 
 **Why not just `sudo wrong-number auto-join setup`?** wrong-number is installed in your home folder, which Claude
 sessions can change. Run as root, a changed copy would get root and your password. Earlier versions worked that

@@ -290,6 +290,23 @@ def write_config(data: dict, uid: int, gid: int, state: Path | None = None, conf
     os.replace(tmp, config)
 
 
+def helper_user() -> tuple[int, int]:
+    """The helper's system user and group, made if they aren't there yet."""
+    import pwd
+
+    if subprocess.run(["id", "-u", USER], capture_output=True).returncode != 0:
+        nologin = next((p for p in ("/usr/bin/nologin", "/usr/sbin/nologin", "/sbin/nologin") if Path(p).exists()), "/bin/false")
+        try:
+            _run("useradd", "--system", "--user-group", "--no-create-home", "--home-dir", str(STATE),
+                 "--shell", nologin, USER)
+        except (OSError, subprocess.CalledProcessError) as exc:
+            raise SystemExit(f"Making the helper's system user failed (see above): {exc}\nNothing was signed in. If a "
+                             f"group with that name is left over, remove it with `sudo groupdel {USER}`. Then run "
+                             "this again.") from None
+    pw = pwd.getpwnam(USER)
+    return pw.pw_uid, pw.pw_gid
+
+
 def setup(config: str = "", password_stdin: bool = False, server_given: str = "") -> int:
     _check_self()
     server, owner, bot = read_settings(Path(config) if config else _invoking_user_config())
@@ -297,6 +314,7 @@ def setup(config: str = "", password_stdin: bool = False, server_given: str = ""
 
     print(f"Auto-join signs in as {owner} and accepts invites from {bot}, nothing else.")
     confirm_server(server, server_given, password_stdin)
+    uid, gid = helper_user()  # before signing in: a sign-in made first would be left behind if this fails
     password = sys.stdin.readline().rstrip("\n") if password_stdin else getpass.getpass(f"Password for {owner}: ")
     try:
         login = _post(server + "/_matrix/client/v3/login", {
@@ -310,15 +328,8 @@ def setup(config: str = "", password_stdin: bool = False, server_given: str = ""
     if not token:
         raise SystemExit("The server didn't give a sign-in token.")
 
-    if subprocess.run(["id", "-u", USER], capture_output=True).returncode != 0:
-        nologin = next((p for p in ("/usr/bin/nologin", "/usr/sbin/nologin", "/sbin/nologin") if Path(p).exists()), "/bin/false")
-        _run("useradd", "--system", "--user-group", "--no-create-home", "--home-dir", str(STATE),
-             "--shell", nologin, USER)
-    import pwd
-
-    pw = pwd.getpwnam(USER)
     new = {"homeserver": server, "owner": owner, "bot": bot, "access_token": token}
-    install(new, python, pw.pw_uid, pw.pw_gid)
+    install(new, python, uid, gid)
     print(f"Done. New chats now appear in your list without an invite to accept.\n"
           f"Your sign-in for it is in {CONFIG}, readable only by the {USER} user.\n"
           "This only keeps it from Claude sessions if they can't become root: check that sudo asks for a password.")
@@ -331,8 +342,8 @@ def install(new: dict, python: str, uid: int, gid: int) -> None:
     is signed out even when a systemctl step fails (it is only the helper's, and joiner.json no longer
     holds it). The old one is only sent to its server when that is the same server as the new one: the
     file is the helper user's, so its server address can't be trusted otherwise."""
-    old = _read_config()
     try:
+        old = _read_config()
         write_config(new, uid, gid)
     except BaseException:
         _logout(new)
@@ -371,20 +382,25 @@ def _read_config() -> dict:
         os.close(fd)
 
 
-def _logout(cfg: dict) -> None:
+def _logout(cfg: dict) -> bool:
+    """Sign one of the helper's sign-ins out. False, and a line saying so, when it may still work."""
     try:
         _post(cfg["homeserver"].rstrip("/") + "/_matrix/client/v3/logout", {}, cfg["access_token"])
+        return True
     except Exception as exc:
-        print(f"Signing the old auto-join device out failed ({exc}); remove it in Element's sessions list.")
+        if isinstance(exc, urllib.error.HTTPError) and exc.code == 401:
+            return True  # the server had already ended it
+        print(f"Signing an auto-join sign-in out failed ({exc}); remove \"{DEVICE_NAME}\" in your app's sessions "
+              "list.")
+        return False
 
 
 def remove() -> int:
     _check_self()
     subprocess.run(["systemctl", "disable", "--now", f"{USER}.service"], capture_output=True)
     cfg = _read_config()
-    if cfg.get("access_token"):
-        _logout(cfg)
-    for path in (UNIT, CONFIG, CODE, SETUP):
+    signed_out = _logout(cfg) if cfg.get("access_token") else None
+    for path in (UNIT, CONFIG, CONFIG.with_name(CONFIG.name + ".tmp"), CODE, SETUP):
         try:
             path.unlink()
         except FileNotFoundError:
@@ -397,8 +413,17 @@ def remove() -> int:
     subprocess.run(["systemctl", "daemon-reload"], capture_output=True)
     if subprocess.run(["id", "-u", USER], capture_output=True).returncode == 0:
         subprocess.run(["userdel", USER], capture_output=True)
-    print("Auto-join removed and its sign-in signed out. Invites need accepting again.")
-    return 0
+    if signed_out:
+        print("Auto-join removed and its sign-in signed out. Invites need accepting again.")
+        return 0
+    print("Auto-join removed. Invites need accepting again.")
+    if signed_out is None:
+        print(f"No saved sign-in was found to sign out. If your app's sessions list (all sessions of your account) "
+              f"shows \"{DEVICE_NAME}\", remove it there.")
+        return 0
+    print(f"Its sign-in still works on the server, and running this again can't end it: remove \"{DEVICE_NAME}\" "
+          "in your app's sessions list once the server is running.")
+    return 1
 
 
 def main(argv: list[str]) -> int:

@@ -251,6 +251,122 @@ def test_the_new_sign_in_is_signed_out_when_it_cant_be_saved(installer, monkeypa
     assert installer.logged_out == ["new"] and installer.ran == []
 
 
+@pytest.fixture
+def root_step(tmp_path, monkeypatch):
+    """The whole root step, with the server, the system commands and the root-owned folders replaced."""
+    import pwd
+    import urllib.error
+
+    from wrong_number import joiner_setup as js
+
+    out = SimpleNamespace(js=js, happened=[], server="", user=False, useradd_works=True, state=tmp_path / "state")
+
+    def post(url, body, token=""):
+        what = url.rsplit("/", 1)[1]
+        out.happened.append((what, token) if token else what)
+        if out.server == "down":
+            raise urllib.error.URLError("connection refused")
+        if out.server:
+            raise urllib.error.HTTPError(url, int(out.server), "no", {}, None)
+        return {"access_token": "new"} if what == "login" else {}
+
+    def run(cmd, check=False, capture_output=False):
+        out.happened.append(cmd[0] if cmd[0] != "systemctl" else " ".join(cmd[:2]))
+        code = 0
+        if cmd[0] == "id":
+            code = 0 if out.user else 1
+        elif cmd[0] == "useradd":
+            code, out.user = (0, True) if out.useradd_works else (9, False)
+        if check and code:
+            raise js.subprocess.CalledProcessError(code, cmd)
+        return SimpleNamespace(returncode=code)
+
+    def getpwnam(name):
+        if not out.user:
+            raise KeyError(name)
+        return SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid())
+
+    for name, path in {"STATE": "state", "CONFIG": "state/joiner.json", "UNIT": "unit.service", "CODE_DIR": "code",
+                       "CODE": "code/joiner.py", "SETUP": "code/joiner_setup.py"}.items():
+        monkeypatch.setattr(js, name, tmp_path / path)
+    monkeypatch.setattr(js, "_check_self", lambda: None)
+    monkeypatch.setattr(js, "root_owned_python", lambda: "/usr/bin/python3")
+    monkeypatch.setattr(js, "config_owner", lambda path: os.getuid())
+    monkeypatch.setattr(js, "_post", post)
+    monkeypatch.setattr(js, "subprocess", SimpleNamespace(run=run, CalledProcessError=js.subprocess.CalledProcessError))
+    monkeypatch.setattr(js.getpass, "getpass", lambda prompt: "secret")
+    monkeypatch.setattr(pwd, "getpwnam", getpwnam)
+    config = str(_toml(tmp_path / "config.toml"))
+    out.setup = lambda: js.setup(config, server_given="https://matrix.example")
+
+    def saved(text='{"homeserver": "https://matrix.example", "access_token": "old"}'):
+        out.user = True
+        out.state.mkdir()
+        (out.state / "joiner.json").write_text(text)
+
+    out.saved = saved
+    return out
+
+
+def test_setup_makes_the_helpers_user_and_signs_in(root_step, capsys):
+    assert root_step.setup() == 0
+    assert json.loads((root_step.state / "joiner.json").read_text())["access_token"] == "new"
+    assert ("logout", "new") not in root_step.happened and root_step.happened[-1] == "systemctl restart"
+    assert "Done." in capsys.readouterr().out
+
+
+def test_no_sign_in_is_made_when_the_helpers_user_cant_be(root_step):
+    """useradd fails while its lock file is held, or when a group with that name is left over."""
+    root_step.useradd_works = False
+    with pytest.raises(SystemExit, match="Nothing was signed in") as err:
+        root_step.setup()
+    assert "login" not in root_step.happened
+    assert "groupdel wrong-number-joiner" in str(err.value)
+
+
+def test_the_new_sign_in_is_signed_out_whatever_fails_before_it_is_saved(root_step, monkeypatch):
+    def broken():
+        raise RecursionError("an odd joiner.json")
+
+    monkeypatch.setattr(root_step.js, "_read_config", broken)
+    with pytest.raises(RecursionError):
+        root_step.setup()
+    assert root_step.happened[-1] == ("logout", "new")
+
+
+def test_remove_signs_the_helper_out(root_step, capsys):
+    root_step.saved()
+    assert root_step.js.remove() == 0
+    assert ("logout", "old") in root_step.happened and not root_step.state.exists()
+    assert "Auto-join removed and its sign-in signed out." in capsys.readouterr().out
+
+
+def test_remove_says_so_when_the_sign_in_still_works(root_step, capsys):
+    root_step.saved()
+    root_step.server = "down"
+    assert root_step.js.remove() == 1
+    out = capsys.readouterr().out
+    assert "signed out." not in out and "still works" in out.splitlines()[-1]
+    assert "sessions list" in out.splitlines()[-1] and '"wrong-number auto-join"' in out.splitlines()[-1]
+    assert not root_step.state.exists()
+
+
+def test_remove_counts_a_sign_in_the_server_already_ended_as_signed_out(root_step, capsys):
+    root_step.saved()
+    root_step.server = "401"
+    assert root_step.js.remove() == 0
+    out = capsys.readouterr().out
+    assert "failed" not in out and "its sign-in signed out" in out
+
+
+@pytest.mark.parametrize("text", ["", "{}", '{"access_token": "old"}'])
+def test_remove_doesnt_claim_to_have_signed_out_what_it_couldnt_read(root_step, capsys, text):
+    root_step.saved(text)
+    root_step.js.remove()
+    out = capsys.readouterr().out
+    assert "signed out." not in out and "sessions list" in out
+
+
 def test_the_printed_steps_never_carry_the_server_from_config(monkeypatch, capsys, tmp_path):
     from wrong_number import autojoin
 
