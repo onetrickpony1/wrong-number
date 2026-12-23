@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### Security
+- **The auto-join installer can't be shown one server and send your password to another.** A server address in `config.toml`
+  that is more than a scheme, a host, a port and a path, or that holds anything but plain characters, is refused, as are
+  account names that could change what the screen says. The host is also shown on a line by itself (#81).
+- **"Do not ask again for this" is no longer offered for a command with a `*` in it.** Claude Code reads every `*` in
+  such a rule as "any text", so one tap on `rm build/*` also allowed `rm build/a.txt -r ../photos`. These commands are
+  now asked each time. A rule like `Bash(git add *)`, a plain command with the `*` at its end, is still offered (#82).
+- **`!trust` sees through links to your settings.** With `~/.bashrc` or `~/.claude` linked into a dotfiles folder, a
+  trusted chat in that folder could change them without a question. Now both the link and the file behind it are
+  asked, also for links inside `~/.config` or a project's `.claude` or `.git` folder. A file change with a relative
+  path is asked too, since it can't be told which folder it is meant for (#83).
+- **Commands run by Claude's Monitor tool and by PowerShell get the same checks as Bash.** `!trust` asks about the
+  listed words (`sudo`, `.claude` and so on) and about padded commands in all three, and a prompt shows a padded
+  command collapsed and counted, with the whole command as a file. `!trust` also asks about a listed word hidden by a
+  line break or by codes, and about encoded text given to a shell (#93).
+
 ### Features
 - **A chat that speaks for itself.** With `own_posts = true` in its `[[resident]]` table, what programs post in that chat has
   no "Message from a program on your computer" above it, except while Claude waits for your answer. And Claude can end with
@@ -257,6 +273,130 @@
 - **Stopping wrong-number right after `new NAME: message` no longer hangs on Python 3.11 and 3.12.** The Claude
   being started for that message is let finish starting (up to 10 seconds) and then stopped with the others. A
   `wrong-number notify --wake` that arrives while wrong-number stops posts its message but starts no Claude.
+- **The auto-join helper leaves a closed chat even when the server was down just then.** It asked once and forgot, so the
+  chat stayed on your list. Now it tries again until it has left (#84).
+- **The auto-join installer leaves no unused sign-in behind.** It makes the helper's system user before signing in, so
+  when that fails there is nothing to sign out. `remove` with the server down no longer says the sign-in was signed
+  out: it says that it still works and where to remove it (#85).
+- **A failed download during an update no longer takes voice messages away.** The installer tries once more, then stops
+  and keeps what you have. Without voice messages before, it still installs the rest, and says that running it
+  again may add them (#110).
+- **The docs say which version they describe.** README, USAGE and CONFIGURATION point to this "Unreleased" part for what
+  isn't in a release yet, and the installer links to the guide of the version it installs (#112).
+- **How to update and uninstall is written down.** The installers say to restart a wrong-number that is running, and
+  SETUP.md has the steps to remove all of it: the auto-join helper, the service, the bot's sign-in and the settings (#122).
+- **Another bot account or server gets a lobby that works.** Setup kept the old lobby, which the new bot isn't in, and sent
+  the old device's sign-out to the new server. Now it makes a new lobby, says the old chats don't come along, and signs the
+  old device out where it was. The same bot at a new address keeps its lobby and chats. Another account of yours gets a new
+  lobby too (#32).
+- **Adding a `[[resident]]` table to the file setup wrote no longer stops wrong-number.** Setup wrote `resident = []`, and TOML
+  allows no table after that. It now writes tables, and files with the old line work too. The same for `[folders]` (#103).
+- **`~/Projects` as the default folder works.** The `~` was saved and never replaced, so no chat could open there. Setup also
+  asks again when the folder doesn't exist (#104).
+- **Setup stops when the server can't be reached**, and says why (connection refused, no such name, not a Matrix server),
+  instead of trying for ever. A setup that fails or is stopped leaves the earlier sign-in working (#105).
+- **Setup refuses while wrong-number is running**, and says how to stop it and start it again. It used to sign the running
+  copy out, which then stayed stopped (#106).
+- **A mistake in `config.toml` is named, with its line.** A setting of the wrong type gets a safe value and a warning in the
+  log and the lobby, or stops the start when it can't be done without, such as `extra_args`. A file that isn't valid TOML
+  gives one plain message, and one saved with a byte order mark is read. One failing step of the minute check no longer
+  keeps the others from running (#108).
+- **Setup and `run` refuse your own account as the bot's**, since the bot never answers itself (#120).
+- **Ctrl+C in setup is one line, not a traceback**, and without input it names the option that was missing (#121).
+- **The record of what `!trust` allowed is complete.** Text in a command that looked like the prompt's last line cut
+  the record short, and long changes were shortened. Now a long change is posted in full in several quiet messages,
+  and past 24,000 characters the whole of it is saved on the computer, with the `!get` that sends it. If the record
+  can't be posted, the request is asked instead of allowed. An edit of over 200,000 characters is always asked (#94).
+- **Commands and `!fresh` that wait survive a restart.** One of a chat's own commands, or a `!fresh`, sent while Claude
+  worked was forgotten when wrong-number restarted before the reply was done. It now runs right after the start, or
+  before your next message if that comes first. A command that was cut off while it ran isn't run again: the chat says
+  it may be half done. Closing the chat says which commands didn't run. (#72)
+- **Replies written while the Matrix server is away reach you later.** They were lost without a word. They are now sent
+  once the server is back, in order and once, up to 100 per chat. If wrong-number stops before then, or there were more,
+  the chat says how many messages are lost. Questions are still answered no when they can't be shown. (#76)
+- **`!stop` also stops a message on its way.** Sent while Claude was being started, or while a file came in, it said
+  "Nothing is running." and Claude did the work anyway. It now says "Stopping.", and the message isn't sent, which the
+  chat tells you. (#95)
+- **A restart says what it cut off.** With `!steps off`, or after a power cut, a reply that was under way just never
+  came. The chat now says the reply was cut off, or that your last message hadn't reached Claude, and to send it
+  again. Nothing is sent again by itself. (#96)
+- **`/btw` forgets with the chat.** After `!fresh`, or after a chat's own command removed something from the
+  conversation, a side question still got the earlier side questions and answers to read. It no longer does. (#97)
+- **What you send after `!fresh` opens the new conversation.** Sent while Claude was still working, it went to the old
+  conversation, which was then forgotten. It now waits for the new one, and the chat says so. Answers to a waiting
+  question and commands still go through at once, and `!stop` drops what waits. If Claude stops by itself, what waits
+  goes on without you. (#98)
+- **`!fresh` in a forked chat ends its access to the other chat's files.** The new conversation could still read the
+  files you sent in the chat it was forked from. Resuming the old session ID can read them again, as before. (#99)
+- **No stray "OK." after a file.** When a program sent a file and Claude then ended with `[quiet]`, the chat still got
+  "OK.". It doesn't any more. A file you get with `!get` meanwhile doesn't count, so the reply is still marked. (#102)
+- **A program that fails says so, whatever it printed.** When a chat's own command or the program behind a tap printed
+  something and then failed, the chat showed only what it printed, as if it went well. Now the failure and the reason
+  follow below it, also when the output is long (#71).
+- **A command that leaves something running no longer blocks the chat.** `!sync` whose program starts a helper in the
+  background and ends kept the chat waiting for 15 minutes, lost what it printed and stopped the helper. Now the
+  output comes as soon as the program itself ends, and the helper goes on. What a program printed before the time limit
+  is posted too, and on Windows everything a program started is stopped at that limit, not only the program (#73).
+- **A tap cut off by a restart of the service is really handed over again.** The service manager stops the chat's program
+  at the same moment as wrong-number. That was taken as a failure: the tap was dropped and the chat got "failed (exit
+  code -15)". Now it waits for the next start, as the docs say. A `!command` of your own that is cut off isn't run
+  again, and the chat says that it may be half done (#75).
+- **A message in the lobby at night is in the morning's summary.** `wrong-number notify` without `--chat`, or for a chat
+  that has closed, came silently during quiet hours and nothing told you afterwards. The summary now has a line for the
+  lobby, above the chats, and buzzes for it (#78).
+- **Fixing the caption of a photo or file no longer sends it to Claude twice.** An edited caption is answered like any other
+  edit: "Edits don't reach Claude. Send the fixed text as a new message." (#86).
+- **A file with an old, odd name can be sent.** On Linux, `wrong-number send` failed on a name that isn't valid UTF-8 (from
+  an old archive or disk), and said only that the connection closed. It is sent now, with a `�` for each part of the
+  name that can't be read. When a request can't be handled, `send` and `notify` say why (#117).
+- **A file you send keeps its name.** `.gitignore` was saved as `gitignore.txt` and `.env` as `env.bin`: the dot in front is
+  kept now, and no ending is made up for a name like that or like `Makefile`. A photo without an ending still gets one.
+  A name with half an emoji in it no longer makes the download fail (#118).
+- **The clean-up of old files deletes only what wrong-number made.** With `files_dir` set to a folder you use yourself, such as
+  `~/Documents`, files of yours whose names start with a date and time were deleted after `files_keep_days`, also in folders
+  that belong to no chat. wrong-number now lists what it saves and makes (`.wrong-number-files` in each folder) and deletes
+  nothing else. In a `files_dir` of your own, older files stay when it isn't sure that they are its own. It also no longer
+  takes away others' access to a folder that was already there (#114).
+- **A file from a program no longer buzzes your phone at night.** `wrong-number send` buzzed in quiet hours and in a chat on
+  `!mute all`, as Matrix can't send a file quietly. The file waits now: a quiet message says so, a tap on 📥 under it
+  brings it at once, and else it comes when quiet hours end or after `!unmute`. The summary counts it. The file of a long
+  permission prompt is offered in the same way. `!get`, `!diff` and `!screen` still answer at once (#92).
+- **A reply that starts with `>` reaches Claude whole.** Your own lines starting with `>` were taken for the quote older
+  apps put before a reply, so they were lost, or the whole message was. Now only a real one, which names who wrote it, is
+  taken off (#77).
+- **Names, paths and commands no longer show stray backslashes**, in the chat and in notifications: `my_module.py` was
+  `my\_module.py` in `!diff`. The `!get --force` hint can be copied as it is, also for a long path, and Claude's questions
+  in a poll read as Claude wrote them (#87).
+- A table straight after a line of text shows as a table, also inside a list item, instead of as raw pipes and dashes (#88).
+- Text cut short inside a code block (a long subagent report, a plan, a subagent chat, a program's output) stays code
+  instead of turning into headings and bold text. A code block that is never closed is code to the end, and a question
+  with code in it keeps its options apart from the code (#89).
+- A code block with a file name or title after its language (such as `python:src/app.py`), or indented by a few spaces, is
+  shown as code. The file name or title is shown above it (#90).
+- A long question in a script such as Japanese is marked "→ Allowed" or "→ Denied" once you answer it, instead of looking
+  open. If a question is ever too long to mark, a quiet reply to it says how it ended (#91).
+- The numbers `!agents` shows are always the ones `!agent N` and `!agent N stop` take. With many subagents an app could
+  number them itself, so the wrong one could be stopped (#115).
+- A long reply in a script such as Chinese keeps its code blocks whole when it is split to fit Matrix: `~~~` and longer
+  fences are closed and opened again, and the next part keeps the language (#116).
+- **A program no longer stops the answer to your voice message from being read out.** When a `wrong-number notify --wake` came
+  while Claude worked on your voice message, the reply came as text only (#100).
+- **A chat that starts with a voice message or a file gets a name you know.** It could be called "[Voice message, transcribed
+  on this". Now the name comes from what you said, the caption or the file name, and a message from a program no longer
+  names the chat (#101).
+- **`notify --voice` keeps quiet under `!mute`.** The voice message still came, though only the text should. Under a plain
+  `!mute` the text of a notification still buzzes, as before (#109).
+- **`notify --voice` says what the chat shows.** When the reactions were refused and the message was changed to its
+  `--fallback` words, the voice, and Claude with `--wake`, still got the first words (#111).
+- **Spoken replies say prices right.** "$10-$20" is "10 to 20 dollars" and no longer a subtraction, "€5m" is "5 million euros"
+  and not metres, and "$3 million" is "3 million dollars" (#79).
+- **Code in three backticks on one line no longer silences the rest of a spoken reply** (#107).
+- **Spoken replies misread less.** "took 45m" is 45 minutes, "C#" is "C sharp", "Sun's out" isn't about Sunday, "Fri 25/12" is
+  "Friday 25th of December", and all indented paragraphs of a list item are read. What can be read in two ways, like
+  "in 45m" or "Mon 5/6", is said as it is written (#113).
+- **Claude is told when a message had to wait.** In a resident chat, a message that waited behind Claude's turn, or a voice
+  message that took a while, has a line in front with the time it came. A program with a hook in that chat can tell a "yes" from
+  before its question by it (onetrickpony1/black-box#63).
 
 ## 0.3.0 - 2026-11-28
 
