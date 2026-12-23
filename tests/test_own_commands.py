@@ -114,6 +114,8 @@ def test_a_program_that_fails_or_hangs_says_so(tmp_path):
     assert "exit code 3" in said(sys.executable, "-c", code) and "bad day" in said(sys.executable, "-c", code)
     assert "stopped it" in said(sys.executable, "-c", "import time; time.sleep(30)", timeout=0.3)
     assert said(sys.executable, "-c", "print('x' * 9000)").endswith("(cut here)")
+    code = "print('```\\n' + 'x = 1\\n' * 2000)"
+    assert said(sys.executable, "-c", code).endswith("\n```\n… (cut here)")
     assert said(sys.executable, "-c", "") == "Done."
 
 

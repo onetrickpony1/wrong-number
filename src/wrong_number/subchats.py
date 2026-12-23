@@ -118,7 +118,7 @@ class View:
         notices; beyond MAX_SHOWN the rest is saved on the computer and its path given."""
         self.close_steps()
         if len(text) > MAX_SHOWN and save_as:
-            shown = render.split_message(text[:MAX_SHOWN], PART)
+            shown = render.split_message(render.cut_text(text, MAX_SHOWN), PART)
             for part in shown[:-1]:
                 self.items.append(_Item("text", text=part))
             self.items.append(_Item("text", text=shown[-1], save=text))

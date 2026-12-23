@@ -170,6 +170,42 @@ def test_a_fence_with_a_title_or_an_indent_is_code(opener, language, title, inde
     assert "<p>after</p>" in out
 
 
+@pytest.mark.parametrize("text", [
+    "Before.\n```python\n# load\nself.__init__()", "Before.\n\n  ~~~~\n  # load\n  self.__init__()\n  ~~~",
+    "1. Item\n   ```python\n   # load\n   self.__init__()", "- a\n  - b\n    ```\n    # load\n    self.__init__()\n",
+])
+def test_a_code_block_never_closed_is_code_to_the_end(text):
+    for shown in (text, render.close_fence(text)):
+        out = html(shown)
+        assert "# load\nself.__init__()\n" in out and "<h1>" not in out and "<strong>" not in out
+    after = html(render.close_fence(text) + "\n\n[The rest is **left out**]")
+    assert "<strong>left out</strong>" in after and after.count("<pre>") == 1
+    assert render.close_fence(render.close_fence(text)) == render.close_fence(text)
+
+
+def test_text_without_an_open_code_block_is_not_given_a_fence():
+    for text in ("", "plain", "```\nx\n```", "```\nx\n```\n", "- a\n  ```\n  x\n  ```\n- b", "Use ``` here"):
+        assert render.close_fence(text) == text
+
+
+def test_a_plan_with_open_code_leaves_the_rest_of_the_question_alone():
+    for plan in ("Steps\n\n```python\n" + "# load the settings\nself.__init__()\n" * 300, "Run\n```sh\n# make\nmake"):
+        prompt = render.permission_prompt("ExitPlanMode", {"plan": plan})
+        out = html(prompt)
+        assert "<h1>" not in out and out.count("<pre>") == 1
+        assert "Tap" in out.split("</pre>")[1] and "<strong>yes</strong>" in out
+        assert ("more characters not shown" in out.split("</pre>")[1]) == (len(plan) > 6000)
+    short = render.permission_prompt("ExitPlanMode", {"plan": "1. Look\n2. **Fix**"})
+    assert short.startswith("**Ready to start on this plan?**\n\n1. Look\n2. **Fix**\n\nTap")
+
+
+def test_a_question_with_code_in_it_keeps_its_options():
+    q = {"question": "Which one?\n```py\n__a__ = 1\n```", "options": [{"label": "Red"}, {"label": "Blue"}]}
+    out = html(render.question_prompt(q, 0, 1))
+    assert "__a__ = 1\n</code>" in out and "<li>Red</li>" in out and "Tap a number" in out.split("</pre>")[1]
+    assert render.question_prompt(dict(q, question="Which?"), 0, 1).startswith("**Which?**\n1. Red\n")
+
+
 def test_a_title_on_a_fence_in_an_item_is_kept_as_well():
     out = html("- a\n  ```python:src/app.py\n  x = 1\n  ```\n- b")
     assert "<p><code>src/app.py</code></p>" in out and "<pre><code>x = 1\n</code></pre>" in out

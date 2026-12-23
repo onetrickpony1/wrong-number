@@ -2,6 +2,8 @@ import asyncio
 import json
 from pathlib import Path
 
+from wrong_number import render
+
 OWNER = "@me:test"
 
 
@@ -40,6 +42,23 @@ def test_subagents_are_listed_and_their_report_shown(make_bridge):
         await b.on_message(room, OWNER, "!agent 1")
         detail = t.texts(room)[-1]
         assert "attached twice in form.js:12" in detail and "/tmp/agent.log" in detail
+        await b.shutdown()
+    run(go())
+
+
+def test_a_long_report_cut_short_in_a_code_block_stays_code(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        room = await chat(b, s)
+        await b.on_message(room, OWNER, "agent")
+        await t.wait_for(lambda: "found it" in t.texts(room))
+        report = "```python\n" + "# load the settings\nself.__init__()\n" * 300 + "```"
+        b.live[room].activity.find(1).result = report
+        await b.on_message(room, OWNER, "!agent 1")
+        out = render.to_html(t.texts(room)[-1])
+        assert "<h1>" not in out and "self.__init__()" in out and "```" not in out
+        assert "The full text is in the attached file" in out.split("</pre>")[1]
+        assert Path(t.files[-1][1]).read_text() == report
         await b.shutdown()
     run(go())
 

@@ -97,14 +97,33 @@ def split_message(text: str, limit: int = MAX_MESSAGE) -> list[str]:
     return parts
 
 
+def close_fence(text: str) -> str:
+    """Markdown text with a code block still open at its end closed, so what comes after it isn't code."""
+    left = _tidy(text)[1]
+    if left is None:
+        return text
+    char, size, indent = left
+    text = text.rstrip("\n")
+    return f"{text}\n{' ' * indent}{char * size}"
+
+
+def cut_text(text: str, limit: int) -> str:
+    """The start of Markdown text, with a code block that is open at the cut (or at its end) closed."""
+    return close_fence(text[:limit])
+
+
 def _short(value: Any, limit: int, note: bool = False) -> str:
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
     text = text.strip()
     if len(text) <= limit:
         return text
     if note:
-        return text[:limit] + f"\n[{len(text) - limit} more characters not shown]"
+        return text[:limit] + _left_out(text, limit)
     return text[: limit - 1] + "…"
+
+
+def _left_out(text: str, limit: int) -> str:
+    return f"\n[{len(text) - limit} more characters not shown]" if len(text) > limit else ""
 
 
 # Characters that reorder or hide text (Trojan Source style), shown as visible markers instead
@@ -470,7 +489,9 @@ def permission_prompt(name: str, tool_input: dict[str, Any], diff: str | None = 
             detail = (note + "\n\n" + detail).strip()
     elif name == "ExitPlanMode":
         head = "**Ready to start on this plan?**"
-        detail = reveal(_short(tool_input.get("plan", ""), 6000, note=True))
+        plan = tool_input.get("plan", "")
+        plan = (plan if isinstance(plan, str) else json.dumps(plan, ensure_ascii=False)).strip()
+        detail = close_fence(reveal(plan[:6000])) + _left_out(plan, 6000)
     else:
         head = f"**Allow {plain(name, 80)}?**"
         detail = code_block(reveal(_short(tool_input, 1500, note=True))) if tool_input else ""
@@ -674,7 +695,9 @@ def question_prompt(question: dict[str, Any], index: int, total: int) -> str:
     head = question.get("question", "")
     if total > 1:
         head = f"({index + 1}/{total}) {head}"
-    lines = [f"**{head}**"]
+    # A question with code in it isn't made bold: the asterisks would stop its fence from closing
+    code = any(fence_open(line) for line in head.split("\n"))
+    lines = [close_fence(head) + "\n" if code else f"**{head}**"]
     for n, opt in enumerate(question.get("options", []), 1):
         desc = opt.get("description")
         lines.append(f"{n}. {opt.get('label', '')}" + (f": {desc}" if desc else ""))
@@ -734,15 +757,18 @@ def _dedent(line: str, columns: int) -> str:
     return spaces[min(columns, len(spaces)):] + line[lead:]
 
 
-def fix_lists(text: str) -> str:
+def _tidy(text: str) -> tuple[str, tuple[str, int, int] | None]:
     """Make the lists Claude writes into lists Python-Markdown understands, outside code fences.
 
     A list straight after a text line gets a blank line before it, a numbered list straight after a
     bullet list (or the other way round) starts a new list, and nested items indented by 2 or 3
     spaces are indented by 4 per level. A code fence inside an item (which Python-Markdown only knows at the
-    top level) becomes an indented code block in the item. Any other fence is written the one way Python-Markdown
-    knows: not indented, with only a language after it. A file name or title there goes above the code. A table straight after a text line gets a blank line
-    before it, and one straight after a list ends the list."""
+    top level) becomes an indented code block in the item. Any other fence is written the one way
+    Python-Markdown knows: not indented, with only a language after it (a file name or title there goes above
+    the code), and closed at the end if it never was. A table straight after a text line gets a blank line
+    before it, and one straight after a list ends the list.
+
+    Returns the text, and that unclosed fence: its character, length and indent (None: there is none)."""
     out: list[str] = []
     fence: tuple[str, int] | None = None
     code: tuple[int, str] | None = None  # in a fence inside an item: the fence's indent, the code's new indent
@@ -843,7 +869,18 @@ def fix_lists(text: str) -> str:
             out.append("")
         out.append(line)
         prev_kind = "text"
-    return "\n".join(out)
+    if fence is None:
+        return "\n".join(out), None
+    if code is None:
+        while out[-1] == "":
+            out.pop()
+        out.append(fence[0] * fence[1])
+    return "\n".join(out), (*fence, lead if code is None else code[0])
+
+
+def fix_lists(text: str) -> str:
+    """Markdown as Claude writes it, made into what Python-Markdown understands (see _tidy)."""
+    return _tidy(text)[0]
 
 
 _SAFE_LINK = re.compile(r"(https?|mailto|matrix):", re.I)

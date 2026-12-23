@@ -20,6 +20,8 @@ import subprocess
 import sys
 from typing import Any
 
+from . import render
+
 log = logging.getLogger(__name__)
 
 TIMEOUT = 15 * 60  # seconds
@@ -83,7 +85,7 @@ async def run(argv: list[str], cwd: str, env: dict[str, str], timeout: float = T
         why = err.decode("utf-8", "replace").strip().splitlines()[-1:]
         text = f"⚠️ `{name}` failed (exit code {proc.returncode})" + (f": {why[0]}" if why else ".")
     if len(text) > OUTPUT_MAX:
-        text = text[:OUTPUT_MAX].rstrip() + "\n… (cut here)"
+        text = render.close_fence(text[:OUTPUT_MAX].rstrip()) + "\n… (cut here)"
     return text or ("" if silent else "Done.")
 
 

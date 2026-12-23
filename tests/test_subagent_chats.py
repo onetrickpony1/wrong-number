@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from wrong_number import subchats
+from wrong_number import render, subchats
 from wrong_number.config import State
 from wrong_number.core import Bridge
 
@@ -299,6 +299,20 @@ def test_reports_lose_the_hand_back_frame():
 def agent_event(aid, description="d"):
     return {"type": "assistant", "parent_tool_use_id": None, "message": {"content": [
         {"type": "tool_use", "id": aid, "name": "Agent", "input": {"description": description, "subagent_type": "Explore", "prompt": "p"}}]}}
+
+
+def test_a_report_cut_short_in_a_code_block_stays_code(make_bridge):
+    view = subchats.View("!c", None, "n", "t", 1, 0)
+    long = "Report\n\n```python\n" + "# load the settings\nself.__init__()\n\n" * 1000 + "```\nend"
+    assert len(long) > subchats.MAX_SHOWN
+    view.say(long, save_as="subagent-report.md")
+    assert view.items[-1].save == long and len(view.items) > 1
+    for item in view.items:
+        out = render.to_html(item.text + "\n\n[Cut short here.]")
+        assert "<h1>" not in out and "<strong>" not in out and "Cut short" in out.split("</pre>")[-1]
+    view.items.clear()
+    view.say("```\nx\n```\nshort", save_as="subagent-report.md")
+    assert [i.text for i in view.items] == ["```\nx\n```\nshort"]
 
 
 def test_nothing_is_written_after_shutdown(make_bridge):

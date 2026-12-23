@@ -1498,7 +1498,7 @@ class Bridge(NotifyControls, Posts):
             head = ""
         notice = not self.buzzes(chat, "question")
         event_id = ""
-        for part in render.split_message(head + text + foot):
+        for part in render.split_message(head + (render.close_fence(text) if foot else text) + foot):
             event_id = await self.t.send(room, part, notice=notice)
             if not event_id:
                 raise RuntimeError("the chat server didn't take the message")
@@ -2605,7 +2605,7 @@ class Bridge(NotifyControls, Posts):
             text += "\n```\n" + "\n".join(sl) + "\n```"
         if cut:
             text += "\nThe diff is cut short, because it is very large."
-        await self.t.send(room, text[:6000])
+        await self.t.send(room, render.cut_text(text, 6000))
         if diff.strip():
             path = self._outgoing(live, "changes.diff")
             await asyncio.to_thread(write_new, path, diff.encode("utf-8", "replace"))
@@ -2692,7 +2692,7 @@ class Bridge(NotifyControls, Posts):
             return
         path = self._outgoing(live, filename)
         await asyncio.to_thread(write_new, path, body.encode("utf-8"))
-        await self.t.send(room, f"{head}\n\n{body[:1500]}\n\n[The full text is in the attached file]")
+        await self.t.send(room, f"{head}\n\n{render.cut_text(body, 1500)}\n\n[The full text is in the attached file]")
         await self.t.send_file(room, str(path))
 
     def _outgoing(self, live: Live | None, name: str) -> Path:
