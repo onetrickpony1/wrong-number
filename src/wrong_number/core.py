@@ -3137,7 +3137,10 @@ class Bridge(NotifyControls, Posts):
         if not event_id or not isinstance(event_id, str):
             return
         try:
-            await self.t.edit(live.chat.room_id, event_id, f"{prompt}\n\n**{mark}**", notice=False)
+            if not await self.t.edit(live.chat.room_id, event_id, f"{prompt}\n\n**{mark}**", notice=False):
+                # Too long to edit: a quiet reply to it says so (it comes last, so nothing is "below" it)
+                await self.t.send(live.chat.room_id, f"**{mark.replace(' below', '')}**", notice=True, quiet=True,
+                                  reply_to=event_id)
         except Exception:
             log.debug("marking a question failed", exc_info=True)
 

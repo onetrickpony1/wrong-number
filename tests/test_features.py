@@ -81,6 +81,28 @@ def test_reactions_answer_prompts(make_bridge):
     run(go())
 
 
+def test_a_question_too_long_to_edit_gets_its_outcome_as_a_quiet_reply(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        room = await chat(b, s)
+
+        async def too_long(room_id, event_id, text, *, notice=True):
+            return False
+        t.edit = too_long
+        await b.on_message(room, OWNER, "ask")
+        await t.wait_for(lambda: any("Allow Bash?" in x for x in t.texts(room)))
+        first = b.live[room].prompt_event
+        await b._repost_prompt(b.live[room])
+        await t.wait_for(lambda: (room, "**■ Asked again.**", True) in t.sent)
+        assert t.replies[-1][2] == first and not b.live[room].prompt_buried
+        second = b.live[room].prompt_event
+        await b.on_message(room, OWNER, "yes")
+        await t.wait_for(lambda: (room, "**→ Allowed**", True) in t.sent)
+        assert t.replies[-1][2] == second != first
+        await b.shutdown()
+    run(go())
+
+
 def test_number_reaction_answers_a_question(make_bridge):
     async def go():
         b, t, s = make_bridge()

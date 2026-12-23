@@ -98,6 +98,27 @@ def test_a_long_reply_in_a_three_byte_script_keeps_its_code_across_the_split(cfg
     run(go())
 
 
+def test_a_long_question_in_a_three_byte_script_can_be_marked_answered(cfg, tmp_path):
+    mark = "**→ Allowed**"
+
+    async def go():
+        tr = _transport(cfg, tmp_path)
+        for plan in ("Fix the page.\n" * 5, "ページを直します。\n" * 440, "ページを直します。\n" * 600):
+            text = f"{render.permission_prompt('ExitPlanMode', {'plan': plan})}\n\n{mark}"
+            assert await tr.edit(ROOM, "$question", text, notice=False)
+            content = tr.sent[-1][2]
+            assert len(json.dumps(content, ensure_ascii=False).encode()) <= MAX_EVENT_BYTES
+            assert content["m.relates_to"] == {"rel_type": "m.replace", "event_id": "$question"}
+            new = content["m.new_content"]
+            assert new["body"] == text and new["formatted_body"].endswith("<strong>→ Allowed</strong></p>")
+            # an app that doesn't know edits sees what it is about and how it ended
+            assert content["body"].startswith("* **Ready to start on this plan?**") and content["body"].endswith(mark)
+            assert content["formatted_body"].endswith("<strong>→ Allowed</strong></p>")
+            assert (content["body"] == "* " + text) == (len(plan) < 100)  # a short one carries all of it, as before
+        assert not await tr.edit(ROOM, "$question", "直" * 9000)
+    run(go())
+
+
 def _msg(n, ts, sender=OWNER, body=None):
     return {"type": "m.room.message", "event_id": f"$m{n}", "sender": sender, "origin_server_ts": ts,
             "content": {"msgtype": "m.text", "body": body or f"msg {n}"}}

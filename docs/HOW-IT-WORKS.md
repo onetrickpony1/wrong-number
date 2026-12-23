@@ -235,7 +235,7 @@ Prompts are built so what you see is what runs:
 - Settings that change what runs are listed, with a warning for running outside the sandbox and for replacing
   every occurrence. A path with `..` in it is shown resolved, followed by the path as given.
 - Once answered, a question is marked (→ Allowed, → Denied), and one Claude withdraws is marked as no longer
-  waiting, so an old question never looks open.
+  waiting, so an old question never looks open. One too long to edit gets the mark as a quiet reply to it.
 
 Which message answers a question:
 

@@ -132,13 +132,18 @@ class MatrixTransport:
         return await self._room_send(room_id, "m.room.message", content)
 
     async def edit(self, room_id: str, event_id: str, text: str, *, notice: bool = True) -> bool:
-        """Replace an earlier message's text (edits never buzz the phone)."""
+        """Replace an earlier message's text (edits never buzz the phone). False when it is too big or failed."""
         new = await asyncio.to_thread(_message, text, notice)
-        if _size(new) * 2 > MAX_EVENT_BYTES:  # the edit carries the text twice
-            return False
-        content = dict(new, body="* " + text, formatted_body="* " + new["formatted_body"])
+        content = dict(new, body="* " + new["body"], formatted_body="* " + new["formatted_body"])
         content["m.new_content"] = new
         content["m.relates_to"] = {"rel_type": "m.replace", "event_id": event_id}
+        if _size(content) > MAX_EVENT_BYTES:
+            # The edit carries its text twice: once for apps that know edits, once for those that don't. When that
+            # is too much, the second one gets only the start and the end, so a long question can still be marked.
+            gist = _message(f"{render.cut_text(text, 300)}\n\n…\n\n{text[-300:].rpartition(chr(10) * 2)[2]}", notice)
+            content.update(body="* " + gist["body"], formatted_body="* " + gist["formatted_body"])
+        if _size(content) > MAX_EVENT_BYTES:
+            return False
         return bool(await self._room_send(room_id, "m.room.message", content))
 
     async def send_poll(self, room_id: str, question: str, answers: list[str]) -> str:
