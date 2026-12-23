@@ -362,6 +362,13 @@ ran. These are always asked as usual, trusted or not:
   runs in, and a `.claude`, `.git`,
   `.vscode` or `.idea` folder or `.envrc` file anywhere (project settings, hooks, tasks and start-up code). On
   macOS and Windows the names are matched in any case, so `.GIT` and `.Claude` count
+- file changes to what those places link to. When `~/.bashrc` is a link to `~/dotfiles/bashrc`, both are asked in a
+  chat opened in `~/dotfiles`. The same goes for links hidden directly in your home folder, links inside `~/.config`,
+  `~/.claude`, `~/.ssh`, `~/.gnupg` and the systemd and menu folders (up to three folders deep), and links in a
+  project's own `.claude`, `.git`, `.vscode` or `.idea` folder (two deep). A program in the chat's folder that
+  `~/.local/bin` or `~/bin` links to is not asked, unless it is named by that link
+- file changes with a relative path, which Claude Code reads from wherever Claude's shell is at that moment, and on
+  Windows a name that stands for another one (a dot or space at its end, or `name:stream`)
 - every file change when the chat's folder is your home folder (the default for `new` without `in` and for rooms
   you invite the bot to), `/`, or any folder holding your home folder: "inside the chat's folder" would cover
   nearly everything there, other projects' code and wrong-number's own included. `!trust` says so when you start

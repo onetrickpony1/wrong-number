@@ -1,5 +1,6 @@
 """!trust: permission prompts allowed by themselves for a while, with exceptions and a record."""
 import asyncio
+import os
 import time
 
 import pytest
@@ -43,6 +44,97 @@ def test_what_is_never_trusted():
     assert needs_asking("Bash", {"command": "ls\n\n\n\n\nrm x"})
     # run_in_background is shown without a warning, so it can be trusted
     assert not needs_asking("Bash", {"command": "sleep 1", "run_in_background": True})
+
+
+@pytest.fixture
+def me(tmp_path, monkeypatch):
+    """A home folder with a dotfiles folder in it."""
+    home = tmp_path / "me"
+    (home / "dotfiles").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("WRONG_NUMBER_HOME", str(home / ".config" / "wrong-number"))
+    return home
+
+
+def asks(path, cwd):
+    return needs_asking("Write", {"file_path": str(path), "content": "x"}, str(cwd))
+
+
+def test_settings_linked_into_the_chat_folder_are_asked(me):
+    dot = me / "dotfiles"
+    (dot / "claude").mkdir()
+    (dot / "bashrc").write_text("x")
+    (dot / "vimrc").write_text("x")
+    os.symlink(dot / "bashrc", me / ".bashrc")
+    os.symlink(dot / "vimrc", me / ".vimrc")  # not in the list: hidden directly in the home folder
+    os.symlink(dot / "claude", me / ".claude")
+    for path in ("~/.bashrc", me / ".bashrc", dot / "bashrc", me / ".claude" / "settings.json",
+                 dot / "claude" / "settings.json", me / ".vimrc", dot / "vimrc", dot / "sub" / ".." / "bashrc"):
+        assert asks(path, dot), path
+    assert not asks(dot / "README.md", dot)  # the rest of the folder is trusted as before
+    assert not asks(dot / "scripts" / "new.sh", dot)
+    # a link to a link: the name in the middle is a start-up file
+    os.symlink(me / ".vimrc", dot / "innocent.txt")
+    assert asks(dot / "innocent.txt", dot)
+
+
+def test_links_inside_the_settings_folders_are_asked(me):
+    """Dotfile managers often link single files or folders inside ~/.config and ~/.claude."""
+    dot = me / "dotfiles"
+    for sub in ("fish", "units", "tool", "app"):
+        (dot / sub).mkdir()
+    (me / ".config" / "systemd" / "user").mkdir(parents=True)
+    (me / ".claude").mkdir()
+    (me / ".local" / "bin").mkdir(parents=True)
+    os.symlink(dot / "fish", me / ".config" / "fish")
+    os.symlink(dot / "claude.json", me / ".claude" / "settings.json")  # its target isn't there yet
+    os.symlink(dot / "units" / "a.service", me / ".config" / "systemd" / "user" / "a.service")
+    for path in ("fish/config.fish", "claude.json", "units/a.service"):
+        assert asks(dot / path, dot), path
+    # links that hold everything say nothing about one file, and neither does a project's program linked to a command
+    os.symlink(me, me / ".config" / "everything")
+    os.symlink("/", me / ".root")
+    os.symlink(dot / "tool" / "run.py", me / ".local" / "bin" / "tool")
+    for path in ("app/main.py", "units/readme.txt", "tool/run.py"):
+        assert not asks(dot / path, dot), path
+    assert asks(me / ".local" / "bin" / "tool", dot)  # named as the command, it is
+
+
+def test_a_project_settings_folder_that_is_a_link_is_asked(me):
+    proj = me / "site"
+    for sub in ("src", "claude-files", "hooks", "skills/tidy", ".claude", ".git/hooks", "sub/shared"):
+        (proj / sub).mkdir(parents=True)
+    os.symlink(proj / "claude-files" / "settings.json", proj / ".claude" / "settings.json")
+    os.symlink(proj / "hooks" / "check.sh", proj / ".git" / "hooks" / "pre-commit")
+    os.symlink(proj / "sub" / "shared", proj / "sub" / ".vscode")
+    for path in (".claude/settings.json", "claude-files/settings.json", "hooks/check.sh", "sub/.vscode/tasks.json",
+                 "sub/shared/tasks.json"):
+        assert asks(proj / path, proj), path
+    assert not asks(proj / "src" / "a.py", proj)
+    assert not asks(proj / "hooks" / "readme.txt", proj)
+    # a chat opened through a link to its folder still trusts its own files, under either name
+    os.symlink(proj, me / "link")
+    for cwd in (proj, me / "link"):
+        assert not asks(proj / "src" / "a.py", cwd) and not asks(me / "link" / "src" / "a.py", cwd)
+        assert asks(me / "link" / ".claude" / "x.md", cwd)
+    # and so does a worktree that Claude Code made inside a .claude folder
+    tree = proj / ".claude" / "worktrees" / "one"
+    tree.mkdir(parents=True)
+    assert not asks(tree / "src" / "a.py", tree) and asks(tree / ".claude" / "x.md", tree)
+
+
+def test_a_path_that_cannot_be_read_for_sure_is_asked(me):
+    proj = me / "site"
+    proj.mkdir()
+    # relative to where Claude's shell is now (perhaps in .claude after a cd), which wrong-number doesn't know
+    assert asks("settings.json", proj) and asks("./src/a.py", proj)
+    # Windows drops dots and spaces at the end of a name, and reads name:stream as the file itself
+    for path in (r"C:\work\.git.\config", r"C:\work\.git \config", r"C:\work\.git::$INDEX_ALLOCATION\config",
+                 "C:/work/.envrc:x"):
+        assert trust._odd_windows_name(path), path
+    for path in (r"C:\work\src\a.py", "C:/work/my notes/.env.example", r"C:\work\.\a.py"):
+        assert not trust._odd_windows_name(path), path
 
 
 def test_trust_allows_prompts_and_posts_a_record(make_bridge):

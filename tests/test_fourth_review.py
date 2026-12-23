@@ -200,7 +200,8 @@ def test_trust_asks_about_writes_outside_the_folder_and_to_settings(tmp_path, mo
     cwd = str(project)
     edit = lambda path: {"file_path": path, "old_string": "a", "new_string": "b"}  # noqa: E731
     assert not needs_asking("Edit", edit(str(project / "src" / "a.py")), cwd)
-    assert not needs_asking("Write", {"file_path": "src/new.py", "content": "x"}, cwd)  # relative to the folder
+    assert not needs_asking("Write", {"file_path": str(project / "src" / "new.py"), "content": "x"}, cwd)
+    assert needs_asking("Write", {"file_path": "src/new.py", "content": "x"}, cwd)  # relative to Claude's shell
     assert needs_asking("Write", {"file_path": "/etc/cron.d/x", "content": "x"}, cwd)
     assert needs_asking("Write", {"file_path": "../other/x.py", "content": "x"}, cwd)
     assert needs_asking("Edit", edit("~/.bashrc"), cwd)

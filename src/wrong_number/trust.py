@@ -31,7 +31,7 @@ import re
 import sys
 import time
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Iterator
 
 from . import render
 from .session import Decision
@@ -89,6 +89,9 @@ HOME_CODE = (".local/share/uv", ".local/lib", ".local/share/applications", "bin"
 WINDOWS_PLACES = ("AppData/Roaming", "AppData/Local/Programs", "AppData/Local/Microsoft/WindowsApps",
                   "Documents/PowerShell", "Documents/WindowsPowerShell", "OneDrive/Documents/PowerShell",
                   "OneDrive/Documents/WindowsPowerShell")
+# The places above that dotfile managers fill with links to files elsewhere. A link in them makes its target count
+# too. Not the folders with commands: a project's own program is often linked there, and it is the chat's work.
+LINKED_PLACES = (".claude", ".config", ".ssh", ".gnupg", ".local/share/systemd", ".local/share/applications")
 # Folders and files that hold settings, hooks or tasks wherever they are, also inside the chat's own folder
 NEVER_FOLDERS = {".claude", ".git", ".vscode", ".idea", ".envrc"}
 # Paths are compared without regard to case where the file system usually ignores it, so .GIT counts
@@ -102,12 +105,29 @@ BASH_WORDS = ("wrong-number", "wrongnumber", "wrong_number", ".claude", "sudo", 
               "currentversionrun", "new-service", "sc create", "sc.exe")
 
 
-def _real(path: str, cwd: str) -> str:
-    """A path as it really is: ~ expanded, relative to the chat's folder, .. and links resolved where they exist."""
-    path = os.path.expanduser(path)
-    if not os.path.isabs(path):
-        path = os.path.join(cwd or os.getcwd(), path)
-    return os.path.realpath(path)
+def _odd_windows_name(path: str) -> bool:
+    """A Windows path with a name that stands for another one: dots or spaces at its end are dropped, and
+    NAME:STREAM is the file NAME."""
+    path = path.replace("\\", "/")
+    parts = [p for p in path.split("/") if p not in (".", "..")]
+    return ":" in path[2:] or any(p != p.rstrip(". ") for p in parts)
+
+
+def _link_targets(folder: str, depth: int) -> Iterator[str]:
+    """Where the links in a folder lead, up to depth folders deep. Links to folders aren't followed further."""
+    try:
+        with os.scandir(folder) as found:
+            entries = list(found)
+    except OSError:
+        return  # not there, a file, or not ours to read
+    for entry in entries:
+        try:
+            if entry.is_symlink() or (hasattr(entry, "is_junction") and entry.is_junction()):
+                yield os.path.realpath(entry.path)
+            elif depth > 1 and entry.is_dir(follow_symlinks=False):
+                yield from _link_targets(entry.path, depth - 1)
+        except OSError:
+            continue
 
 
 def _fold(path: str) -> str:
@@ -147,27 +167,74 @@ def _own_places() -> list[str]:
 
 def risky_path(path: str, cwd: str) -> bool:
     """True for a file edit that could outlive trust: outside the chat's folder, or somewhere that holds
-    settings or start-up code (wrong-number's and Claude's own settings, shell start-up files and so on)."""
+    settings or start-up code (wrong-number's and Claude's own settings, shell start-up files and so on).
+
+    Both the path as given and the file it leads to are checked, against each place as named and where it
+    leads: ~/.bashrc may be a link into the chat's folder."""
     if holds_home(cwd):
         return True
-    real = _real(path, cwd)
-    folder = os.path.realpath(os.path.expanduser(cwd))
+    path = os.path.expanduser(path)
+    if not os.path.isabs(path):
+        return True  # relative to wherever Claude's shell is now, which isn't known here
+    if sys.platform == "win32" and _odd_windows_name(path):
+        return True
+    given, real = os.path.abspath(path), os.path.realpath(path)
+    cwd = os.path.abspath(os.path.expanduser(cwd))
+    folder = os.path.realpath(cwd)
     if not _inside(real, folder):
         return True
     from .config import config_dir
 
-    home = _home()
-    places = ([os.path.join(home, p) for p in HOME_PLACES + HOME_CODE + WINDOWS_PLACES]
-              + [os.path.realpath(config_dir())]
-              + _own_places())
-    if any(_inside(real, p) for p in places):
+    homes = {os.path.abspath(os.path.expanduser("~")), _home()}
+    settings = os.path.abspath(config_dir())
+    places = [os.path.join(h, p) for h in homes for p in HOME_PLACES + HOME_CODE + WINDOWS_PLACES]
+    places += [settings] + _own_places()
+    places += [os.path.realpath(p) for p in places]
+    if any(_inside(p, place) for p in (given, real) for place in places):
         return True
-    if _inside(real, home):
-        first = os.path.relpath(real, home).split(os.sep)[0]
-        if first.startswith("."):
-            return True  # a hidden file or folder directly in your home folder
-    parts = {_fold(p) for p in os.path.relpath(real, folder).split(os.sep)}
-    return bool(parts & {_fold(p) for p in NEVER_FOLDERS})
+    for p in (given, real):
+        # a hidden file or folder directly in your home folder
+        if any(_inside(p, h) and os.path.relpath(p, h).startswith(".") for h in homes):
+            return True
+    never = {_fold(p) for p in NEVER_FOLDERS}
+    top = next((f for f in (folder, cwd) if _inside(given, f)), os.path.abspath(os.sep))
+    for p, base in ((real, folder), (given, top)):
+        if never & {_fold(name) for name in os.path.splitdrive(os.path.relpath(p, base))[1].split(os.sep)}:
+            return True
+    return _linked_from_settings(real, folder, settings)
+
+
+def _linked_from_settings(real: str, folder: str, settings: str) -> bool:
+    """True when a link in one of the places that hold settings leads to this file or a folder it is in: a link
+    hidden directly in your home folder, one inside ~/.config, ~/.claude and the like (up to three folders
+    deep), or one in or for a .claude, .git, .vscode or .idea folder beside the file or above it."""
+    home = _home()
+    targets = [os.path.realpath(os.path.join(home, name)) for name in _hidden_links(home)]
+    for place in [os.path.join(home, p) for p in LINKED_PLACES] + [settings]:
+        targets += _link_targets(place, 3)
+    # A link to your home folder or above holds everything, so it says nothing about this file
+    if any(_inside(real, t) and not _inside(home, t) for t in targets):
+        return True
+    at = os.path.dirname(real)
+    while _inside(at, folder):
+        for name in NEVER_FOLDERS:
+            place = os.path.join(at, name)
+            if _inside(real, os.path.realpath(place)):
+                return True
+            if any(_inside(real, t) and not _inside(folder, t) for t in _link_targets(place, 2)):
+                return True
+        if os.path.dirname(at) == at:
+            break
+        at = os.path.dirname(at)
+    return False
+
+
+def _hidden_links(home: str) -> list[str]:
+    """The names of the links hidden directly in your home folder."""
+    try:
+        return [n for n in os.listdir(home) if n.startswith(".") and os.path.islink(os.path.join(home, n))]
+    except OSError:
+        return []
 
 
 def risky_command(command: str) -> bool:

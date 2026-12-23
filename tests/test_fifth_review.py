@@ -53,7 +53,7 @@ def test_project_chat_still_trusts_its_own_files_but_not_hooks_or_tasks(fake_hom
     proj = fake_home / "Apps" / "proj"
     cwd = str(proj)
     assert not needs_asking("Write", write(proj / "src" / "a.py"), cwd)
-    assert not needs_asking("Write", {"file_path": "README.md", "content": "x"}, cwd)
+    assert not needs_asking("Write", write(proj / "README.md"), cwd)
     for rel in (".envrc", ".vscode/tasks.json", ".idea/workspace.xml", "sub/.envrc", ".git/hooks/pre-commit",
                 ".claude/settings.json"):
         assert needs_asking("Write", write(proj / rel), cwd), rel
