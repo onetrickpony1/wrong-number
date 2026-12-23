@@ -1,5 +1,7 @@
 """!buzz done|all|default per chat (#59) and the summary when quiet hours end (#56)."""
 import asyncio
+import json
+import os
 import time
 
 from wrong_number import notifying
@@ -301,6 +303,186 @@ def test_messages_from_programs_in_quiet_hours_are_in_the_summary(make_bridge, m
         assert "- **In the lobby**: 📣 1 message from a program" in text.split("\n")
         await b.shutdown()
     run(go())
+
+
+# files, which always buzz
+
+
+def held(b, room):
+    return next(e for e in b.state.files_waiting if e["room"] == room)
+
+
+def test_a_file_from_a_program_waits_until_quiet_hours_end(make_bridge, monkeypatch, tmp_path):
+    now = clock(monkeypatch, on=True)
+
+    async def go():
+        b, t, s = make_bridge()
+        await b.on_message(s.lobby, OWNER, "new c")
+        room = "!room1:test"
+        s.quiet = "23:00-08:00"
+        report = tmp_path / "report.txt"
+        report.write_text("all good")
+        made = await b.post_file("c", str(report), "The nightly report")
+        assert await b.send_file("", str(report)) == s.lobby
+        report.unlink()  # a program may delete its own
+        assert not t.files and made["post"] == held(b, room)["post"]
+        text, notice = sent(t, room, "report.txt")
+        assert notice and "comes when they end" in text and "The nightly report" in text and "from a program" in text
+        await b.check_quiet()
+        assert not t.files
+        b2, t2, s2 = make_bridge()  # restarted in between
+        b2.state = b.state = s2
+        assert len(s2.files_waiting) == 2
+        now["on"] = False
+        await b2.check_quiet()
+        assert [(r, c) for r, _, c in t2.files] == [(room, "The nightly report"), (s.lobby, "")]
+        assert t2.names == ["report.txt"] * 2 and open(t2.files[0][1]).read() == "all good"
+        lines = sent(t2, s.lobby, "While it was quiet")[0].split("\n")
+        assert len([x for x in lines if "1 message from a program" in x]) == 2  # both are counted
+        assert not State(s.path).files_waiting and len(t2.unreacted) == 2  # and there is nothing left to tap
+        await b2.check_quiet()
+        report.write_text("in the daytime")
+        await b2.post_file("c", str(report))
+        assert len(t2.files) == 3 and t2.files[-1][1] == str(report)  # as ever
+        await b.shutdown()
+    run(go())
+
+
+def test_a_tap_or_get_brings_the_file_at_once(make_bridge, monkeypatch, tmp_path):
+    clock(monkeypatch, on=True)
+
+    async def go():
+        b, t, s = make_bridge()
+        await b.on_message(s.lobby, OWNER, "new c")
+        room = "!room1:test"
+        s.quiet = "23:00-08:00"
+        f = tmp_path / "a.txt"
+        f.write_text("x")
+        post = (await b.post_file("c", str(f), "one"))["post"]
+        assert t.reactions[-1] == (room, post, "📥")
+        await b.on_reaction(room, "@eve:test", post, "📥")
+        await b.on_reaction(room, OWNER, post, "👍")
+        await b.on_reaction(s.lobby, OWNER, post, "📥")
+        assert not t.files
+        await asyncio.gather(*(b.on_reaction(room, OWNER, post, "📥") for _ in range(3)))
+        assert [c for _, _, c in t.files] == ["one"] and not s.files_waiting
+        await b.on_message(room, OWNER, f"!get {f}")  # asked for by you: no reason to wait
+        assert len(t.files) == 2 and not s.files_waiting
+        await b.shutdown()
+    run(go())
+
+
+def test_a_chat_on_mute_all_gets_its_files_after_unmute(make_bridge, monkeypatch, tmp_path):
+    clock(monkeypatch)
+
+    async def go():
+        b, t, s = make_bridge()
+        await b.on_message(s.lobby, OWNER, "new c")
+        room = "!room1:test"
+        f = tmp_path / "a.txt"
+        f.write_text("x")
+        await b.on_message(room, OWNER, "!mute")
+        await b.post_file("c", str(f))
+        assert len(t.files) == 1  # only replies are muted
+        await b.on_message(room, OWNER, "!mute all")
+        await b.post_file("c", str(f), "two")
+        await b.check_quiet()
+        assert len(t.files) == 1 and "after `!unmute`" in t.texts(room)[-1]
+        await b.on_message(room, OWNER, "!unmute")
+        assert len(t.files) == 2 and t.files[-1][2] == "two"
+        await b.on_message(room, OWNER, "!mute all")
+        await b.post_file("c", str(f), "three")
+        s.chats[room].closed = True
+        await b.check_quiet()
+        assert t.files[-1][0] == s.lobby and t.files[-1][2] == "(For c, which has closed.) three"
+        await b.shutdown()
+    run(go())
+
+
+def test_a_waiting_file_the_server_doesnt_take_is_never_lost_silently(make_bridge, monkeypatch, tmp_path):
+    clock(monkeypatch, on=True)
+
+    async def go():
+        b, t, s = make_bridge()
+        s.quiet = "23:00-08:00"
+        f = tmp_path / "a.txt"
+        f.write_text("x")
+        await b.post_file("", str(f))
+        t.refuse_files = True
+        await b.on_reaction(s.lobby, OWNER, held(b, s.lobby)["post"], "📥")
+        assert "It still waits" in t.texts(s.lobby)[-1] and len(s.files_waiting) == 1
+        s.quiet = ""
+        real = t.send
+
+        async def away(*a, **k):
+            return ""
+
+        t.send = away
+        for _ in range(8):
+            await b.check_quiet()
+        assert len(s.files_waiting) == 1  # the server is away altogether: it waits on
+        t.send = real
+        await b.check_quiet()
+        assert "I couldn't post `a.txt`" in t.texts(s.lobby)[-1] and str(b.cfg.files) in t.texts(s.lobby)[-1]
+        assert not s.files_waiting
+        t.refuse_files, s.quiet = False, "23:00-08:00"
+        await b.post_file("", str(f))
+        os.unlink(held(b, s.lobby)["path"])
+        s.quiet = ""
+        await b.check_quiet()
+        assert "is gone" in t.texts(s.lobby)[-1] and not s.files_waiting and not t.files
+        await b.shutdown()
+    run(go())
+
+
+def test_the_file_of_a_long_question_doesnt_buzz_at_night(make_bridge, monkeypatch, tmp_path):
+    now = clock(monkeypatch, on=True)
+    big = {"file_path": str(tmp_path / "x.txt"), "old_string": "", "new_string": "line\n" * 900}
+
+    async def ask(b, live):
+        task = asyncio.create_task(b._ask_permission(live, "Edit", big))
+        await b.t.until(lambda: live.waiting)
+        return task
+
+    async def go():
+        b, t, s = make_bridge()
+        await b.on_message(s.lobby, OWNER, "new c")
+        room = "!room1:test"
+        s.quiet = "23:00-08:00"
+        live = b._live(s.chats[room])
+        task = await ask(b, live)
+        text, notice = sent(t, room, "Full change to x.txt")
+        offer = next(r for r in t.reactions if r[2] == "📥")
+        assert notice and "tap 📥" in text and not t.files and offer[1] in live.prompt_files
+        await b.on_reaction(room, OWNER, offer[1], "📥")
+        assert len(t.files) == 1 and "+line" in open(t.files[0][1]).read() and "$file" in live.prompt_files
+        await b.on_reaction(room, OWNER, live.prompt_event, "👍")
+        assert (await asyncio.wait_for(task, 5)).allow
+        # The offer is as much part of the question as the file: changing it answers no
+        task = await ask(b, live)
+        await b.on_tampered(room, [r for r in t.reactions if r[2] == "📥"][-1][1])
+        assert not (await asyncio.wait_for(task, 5)).allow
+        # In the morning only the file of a question that still waits comes by itself
+        task = await ask(b, live)
+        now["on"] = False
+        await b.check_quiet()
+        assert len(t.files) == 2 and not b._offered
+        await b.on_reaction(room, OWNER, live.prompt_event, "👎")
+        assert not (await asyncio.wait_for(task, 5)).allow
+        task = await ask(b, live)
+        assert len(t.files) == 3 and not b._offered  # in the daytime it is just there
+        await b.on_reaction(room, OWNER, live.prompt_event, "👎")
+        await task
+        await b.shutdown()
+    run(go())
+
+
+def test_a_broken_list_of_waiting_files_is_read(tmp_path):
+    path = tmp_path / "state.json"
+    good = dict.fromkeys(("room", "post", "path", "name", "caption", "tap"), "x")
+    for value, want in ([[good, {"room": 1}, "x", {**good, "tries": "?"}], 2], [None, 0], [{"a": 1}, 0]):
+        path.write_text(json.dumps({"lobby": "!l:test", "files_waiting": value}))
+        assert [f["tries"] for f in State(path).files_waiting] == [0] * want
 
 
 def test_messages_in_the_lobby_alone_make_a_summary_that_buzzes(make_bridge, monkeypatch):

@@ -364,7 +364,7 @@ class Transport(Protocol):
     #   how long after `earlier` a message was sent, as the server has it (None: before it, or not known). Without
     #   this method, answers go by when they arrive, and by the computer's clock when on_message is given `sent`
     async def send_file(self, room_id: str, path: str, caption: str = "", voice_seconds: float | None = None,
-                        fileobj: Any = None) -> str: ...
+                        fileobj: Any = None, name: str = "") -> str: ...
     async def edit(self, room_id: str, event_id: str, text: str, *, notice: bool = True) -> bool: ...
     async def react(self, room_id: str, event_id: str, key: str) -> None: ...
     async def typing(self, room_id: str, on: bool) -> None: ...
@@ -591,9 +591,10 @@ class _Tee:
         return ok
 
     async def send_file(self, room_id: str, path: str, caption: str = "", voice_seconds: float | None = None,
-                        fileobj: Any = None) -> str:
-        event_id = await self._inner.send_file(room_id, path, caption, voice_seconds=voice_seconds, fileobj=fileobj)
-        name = sendable_name(path)
+                        fileobj: Any = None, name: str = "") -> str:
+        more = {"name": name} if name else {}
+        event_id = await self._inner.send_file(room_id, path, caption, voice_seconds=voice_seconds, fileobj=fileobj, **more)
+        name = name or sendable_name(path)
         live = self._bridge.live.get(room_id)
         if live is not None and live.waiting:
             live.prompt_buried = True
@@ -1094,7 +1095,8 @@ class Bridge(NotifyControls, Posts):
             return
         live = self.live.get(room_id)
         if live is None or not live.waiting or event_id != live.prompt_event:
-            self._tapped(room_id, event_id, key, reaction, sent)
+            if not await self.fetch_file(room_id, event_id, key):
+                self._tapped(room_id, event_id, key, reaction, sent)
             return
         if not any(render.same_emoji(key, k) for k in live.prompt_keys):
             return  # only the reactions offered on that question count
@@ -1252,14 +1254,18 @@ class Bridge(NotifyControls, Posts):
     def usage_text(self) -> str:
         return render.usage_text(self.usage)
 
-    async def send_file(self, target: str, path: str, caption: str = "", asked: bool = False) -> str:
+    async def send_file(self, target: str, path: str, caption: str = "") -> str:
         """Post a file from this computer into a chat (the send command). Returns the room."""
-        return (await self.post_file(target, path, caption, asked=asked))["room"]
+        return (await self.post_file(target, path, caption))["room"]
 
     async def post_file(self, target: str, path: str, caption: str = "", react: list[str] | None = None,
-                        fallback: str = "", asked: bool = False) -> dict[str, Any]:
+                        fallback: str = "", now: bool = False, name: str = "") -> dict[str, Any]:
         """send_file, with reactions to tap under it. Returns room, post (its event ID) and reactions, as post does.
-        asked: you asked for it yourself (`!get`), so it isn't a program having the last word (posts.QUIET)."""
+
+        A file always buzzes. When nothing may (quiet hours, `!mute all`), a quiet message says that it is waiting, and
+        is the post returned; the file follows later (hold_file). now: post it all the same, as you asked for it
+        or it has waited; then it isn't a program having the last word either (posts.QUIET).
+        name: what to call it, when that isn't its name."""
         chat = self.state.find(target) if target else None
         if target and chat is None:
             raise LookupError(f"no open chat called {target!r}")
@@ -1307,12 +1313,15 @@ class Bridge(NotifyControls, Posts):
             keys = react if react and self.on_reaction_of(chat) else []
             if react and not keys:
                 caption = fallback or caption
-            event_id = await self.t.send_file(room, str(real), caption, fileobj=fh)
+            if now or self.buzzes(chat, "question"):
+                event_id = await self.t.send_file(room, str(real), caption, fileobj=fh, name=name)
+            else:
+                event_id = await self.hold_file(room, chat, fh, sendable_name(real), caption)
             if not event_id:
                 raise RuntimeError("the chat server didn't take the file")
         finally:
             fh.close()
-        if live and not asked:
+        if live and not now:
             live.posted_in = turn
         if keys and not await self._put_reactions(room, event_id, keys):
             keys = []
@@ -2839,7 +2848,7 @@ class Bridge(NotifyControls, Posts):
             await self.t.send(room, f"{shown} isn't a regular file.", notice=True)
             return
         try:
-            await self.send_file(room, str(real), "", asked=True)
+            await self.post_file(room, str(real), now=True)
         except (OSError, PermissionError, LookupError, RuntimeError) as exc:
             await self.t.send(room, f"I didn't send {shown}: {render.plain(str(exc), 200)}.", notice=True)
     async def _chat_spinoff(self, live: Live, cmd: str, name: str) -> None:
@@ -3465,12 +3474,20 @@ class Bridge(NotifyControls, Posts):
             return Decision(True)
         return Decision(False, f"The user said no: {reason}" if reason else "The user said no.")
 
-    async def _attach(self, live: Live, filename: str, text: str, caption: str) -> None:
+    async def _attach(self, live: Live, filename: str, text: str, caption: str, now: bool = False) -> str:
+        """A file with a question that is about to be asked, or, when nothing may buzz, a message that offers it.
+        Returns the event ID, "" when it wasn't sent."""
+        if not now and not self.buzzes(live.chat, "question"):
+            event_id = await self.offer_file(live, filename, text, caption)
+            if event_id:
+                live.prompt_files.add(event_id)
+                return event_id
         path = self._outgoing(live, filename)
         await asyncio.to_thread(write_new, path, text.encode("utf-8"))
         event_id = await self.t.send_file(live.chat.room_id, str(path), caption)
         if isinstance(event_id, str) and event_id:
             live.prompt_files.add(event_id)  # changing it while the question waits answers no
+        return event_id
 
     def _schedule_progress(self, live: Live) -> None:
         """Update the progress message now, or within 2 seconds if it changed just now."""

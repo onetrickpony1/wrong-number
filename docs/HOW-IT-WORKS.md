@@ -72,6 +72,15 @@ on `!mute all` are left out. Each open chat's name links to it (a matrix.to link
 At most 8 chats are listed, the rest counted. Nothing is posted when nothing happened. What is collected is kept
 in `state.json` (`quiet_away`) until it is posted, so a restart in between doesn't lose it.
 
+Matrix has no notice that carries a file, so a file always buzzes. One that a program sends (`wrong-number send`)
+while the chat may not buzz is therefore copied to `outgoing`, and a notice says that it waits, with 📥 to tap for it
+(`hold_file` in `posts.py`). It is posted at that tap, or by the minute check once the chat may buzz again. Until then
+it is in `files_waiting` in `state.json`; it goes to the lobby if the chat has closed meanwhile. When the server
+doesn't take it five times, the chat says where the copy is. A file that belongs to a permission prompt (a long diff
+or command) is offered in the same way, and by itself it comes only while that prompt still waits. The offer counts as
+a file of the prompt: if someone changes it, the answer is no. Its text is kept in memory, not in a file that could be
+changed before you tap.
+
 ## Subagents
 
 When Claude starts a subagent (the Agent tool), the progress message shows it with its type, task, tool count,

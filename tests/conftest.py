@@ -17,6 +17,8 @@ class FakeTransport:
         self.left: list[str] = []
         self.typing_log: list[tuple[str, bool]] = []
         self.files: list[tuple[str, str, str]] = []
+        self.names: list[str] = []  # what each file is called there, when that isn't its own name
+        self.refuse_files = False  # the "server" doesn't take files
         self.edits: list[tuple[str, str, str]] = []
         self.reactions: list[tuple[str, str, str]] = []
         self.unreacted: list[str] = []  # the reactions' event IDs
@@ -78,8 +80,11 @@ class FakeTransport:
         self.unreacted.append(reaction_id)
         return True
 
-    async def send_file(self, room_id, path, caption="", voice_seconds=None, fileobj=None):
+    async def send_file(self, room_id, path, caption="", voice_seconds=None, fileobj=None, name=""):
+        if self.refuse_files:
+            return ""
         self.files.append((room_id, path, caption))
+        self.names.append(name)
         self.event.set()
         return "$file"
 

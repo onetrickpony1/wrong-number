@@ -23,7 +23,7 @@ The lobby is the chat `wrong-number setup` made. Send `help` there for a short l
 | `find TEXT` | searches what you and Claude said in all chats and mirror chats, newest first |
 | `usage` | shows how much of your Claude limits is used |
 | `screen`, `screen window` | sends a screenshot of the whole screen, or of the active window |
-| `quiet 23-08`, `quiet off` | nothing buzzes your phone during those hours (the computer's clock), questions included; when they end, one message sums up what happened, with links to the chats |
+| `quiet 23-08`, `quiet off` | nothing buzzes your phone during those hours (the computer's clock), questions included; when they end, one message sums up what happened, with links to the chats. A file from a program waits until then (see [From scripts](#from-scripts)) |
 | `close NAME` | ends a chat; its session stays on disk |
 | `close idle` | ends every chat unused for an hour, every finished subagent chat and every mirror chat whose session stopped (chats unused for 3 days close by themselves, see `close_idle_days`) |
 | `clear` | swaps the lobby for a new, empty one; the bot leaves the old one like a closed chat (see Closing a chat), and chats stay open |
@@ -151,6 +151,10 @@ wrong-number send screenshot.png --caption "The new header"   # a file into the 
 wrong-number fresh --chat "site fixes"                        # a new conversation there, once it is idle
 wrong-number restart --chat "site fixes"                      # Claude started again there, conversation intact
 ```
+
+A file always buzzes, so in quiet hours and in a chat on `!mute all` a file sent with `send` waits. A quiet message says
+so: tap 📥 under it to get the file at once. Else it comes when quiet hours end, or after `!unmute`. `!get`, `!diff` and
+`!screen` always answer at once, as you ask for those yourself.
 
 `--wake` also hands the message to Claude, so it can act on it. Inside a chat, Claude already knows about
 `wrong-number notify`: ask it to "tell me when the PR is ready" and it starts a detached watcher that messages

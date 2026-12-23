@@ -366,10 +366,11 @@ class MatrixTransport:
         return bool(tx_id) and isinstance(tx_id, str) and self._own_txns.get(tx_id) == (room_id, kind)
 
     async def send_file(self, room_id: str, path: str, caption: str = "", voice_seconds: float | None = None,
-                        fileobj=None) -> str:
-        """Upload and post a file. fileobj: the file already opened and checked by the bridge."""
+                        fileobj=None, name: str = "") -> str:
+        """Upload and post a file. fileobj: the file already opened and checked by the bridge. name: what to call it,
+        when that isn't its name on the computer."""
         p = Path(path)
-        name = sendable_name(p)
+        name = name or sendable_name(p)
         mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
         if fileobj is not None:
             size = os.fstat(fileobj.fileno()).st_size

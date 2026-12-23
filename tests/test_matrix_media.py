@@ -434,8 +434,9 @@ def test_send_file_uses_the_already_opened_file_the_bridge_checked(tr, tmp_path)
     sent = capture(tr)
     with f.open("rb") as fh:
         fh.read(3)  # the bridge may have read some: the transport must rewind
-        run(tr.send_file("!r:test", str(f), fileobj=fh))
+        run(tr.send_file("!r:test", str(f), fileobj=fh, name="the chart.png"))
     assert up.calls[0][3] == f.read_bytes()
+    assert up.calls[0][1] == sent[0][2]["filename"] == "the chart.png"  # a copy goes by the name of the original
     assert sent[0][2]["msgtype"] == "m.image"
 
 

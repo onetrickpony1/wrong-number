@@ -16,6 +16,9 @@ Only the owner's reactions count, only on such a post, and only the ones that we
 in one chat are handed over one at a time, in order, and kept in state.json until the program has ended, so one that
 comes just as wrong-number restarts is handed over again: a program must be able to take the same one twice.
 
+A file always buzzes, so one that a program sends while nothing may (quiet hours, `!mute all`) waits: a quiet message
+says so, with a reaction to tap to have it at once.
+
 ``Posts`` is mixed into the Bridge, so this stays out of core.py.
 """
 
@@ -23,11 +26,15 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
+import shutil
 import time
-from typing import Any
+from pathlib import Path
+from typing import IO, Any
 
-from . import own_commands
+from . import own_commands, render
+from .config import safe_name
 
 log = logging.getLogger(__name__)
 
@@ -35,6 +42,9 @@ KEEP = 90 * 86400  # seconds a post's reactions are remembered
 MOST = 500  # posts remembered
 KEYS = 12  # reactions under one post, at most
 TIMEOUT = 5 * 60  # seconds the program gets
+HOLD = "📥"  # under the message about a file that waits: a tap gets it now
+HOLD_TRIES = 5  # times a waiting file is tried when the chat server doesn't take it
+OFFERED = 20  # files with Claude's questions kept for a tap, over all chats
 _TONE = re.compile("[️\U0001f3fb-\U0001f3ff]")
 
 
@@ -58,7 +68,8 @@ QUIET = re.compile(r"[\s`*]*\[quiet\][\s`*.]*", re.I)
 
 
 class Posts:
-    """Mixed into Bridge: needs cfg, state, t, closing, _spawn, _save and buzzes."""
+    """Mixed into Bridge: needs cfg, state, live, t, closing, _spawn, _save, _outgoing, _attach, post_file, note_away and
+    buzzes."""
 
     cfg: Any
     state: Any
@@ -68,6 +79,10 @@ class Posts:
     def _init_posts(self) -> None:
         self._posts_lock = asyncio.Lock()  # one change to reactions at a time
         self._tap_locks: dict[str, asyncio.Lock] = {}
+        self._fetching: set[str] = set()  # messages about files that are being posted right now
+        # Files with Claude's questions, not posted as nothing might buzz: the message's event ID -> room, name, text,
+        # caption, tap. In memory only: the question doesn't outlive a restart, and here nobody can change the text
+        self._offered: dict[str, dict[str, str]] = {}
 
     def _entry_of(self, chat: Any) -> dict[str, Any]:
         """The chat's [[resident]] table; {} without one."""
@@ -191,3 +206,147 @@ class Posts:
             self._save()
         if said:
             await self.t.send(room, said, notice=not self.buzzes(chat, "question"), reply_to=tap["post"])
+
+    # files that wait until something may buzz
+
+    async def hold_file(self, room: str, chat: Any, fh: IO[bytes], name: str, caption: str) -> str:
+        """Keeps a copy of a program's file, as the program may delete its own, and posts a message that says it is
+        waiting. Returns that message's event ID, "" when the chat server didn't take it."""
+        path = self._outgoing(None, safe_name(name))
+        try:
+            await asyncio.to_thread(_copy, fh, path)
+        except OSError as exc:
+            _remove(path)
+            raise RuntimeError(f"nothing may buzz now, and the file can't be kept for later: {exc.strerror}") from None
+        when = ("This chat is on `!mute all`, so it comes after `!unmute`" if getattr(chat, "mute", "") == "all"
+                else "It's quiet hours, so it comes when they end")
+        live = self.live.get(room)
+        text = (f"📎 **A file from a program on your computer**: {_code(name)}. {when}. Tap {HOLD} to get it now."
+                + (f"\n\n{caption}" if caption else "")
+                + ("\n\n_A question above is still waiting for your answer._" if live and live.waiting else ""))
+        post = ""
+        for part in render.split_message(text):
+            post = await self.t.send(room, part, notice=True, keep=False)  # the file isn't kept without it
+            if not post:
+                _remove(path)
+                return ""
+        entry = {"room": room, "post": post, "path": str(path), "name": name, "caption": caption, "tap": "", "tries": 0}
+        self.state.files_waiting.append(entry)
+        self.note_away(chat, "notified")
+        self._save()  # before the reaction is up: a quick tap counts
+        entry["tap"] = await self._offer_tap(room, post)
+        self._save()
+        return post
+
+    async def offer_file(self, live: Any, name: str, text: str, caption: str) -> str:
+        """Instead of a file that belongs to Claude's question: a message with a reaction to tap for it. Returns its event
+        ID, "" when the chat server didn't take it."""
+        room = live.chat.room_id
+        post = await self.t.send(room, f"📎 {render.plain(caption, 200)}: {_code(name)}. A file would buzz your phone, so "
+                                 f"tap {HOLD} to get it.", notice=True, keep=False)
+        if post:
+            while len(self._offered) >= OFFERED:
+                await self._let_go(next(iter(self._offered.values())))
+            entry = self._offered[post] = {"room": room, "post": post, "name": name, "text": text, "caption": caption, "tap": ""}
+            entry["tap"] = await self._offer_tap(room, post)
+        return post
+
+    async def _offer_tap(self, room: str, post: str) -> str:
+        try:
+            tap = await self.t.react(room, post, HOLD)
+        except Exception:
+            log.debug("adding a reaction failed", exc_info=True)
+            tap = ""
+        return tap if isinstance(tap, str) else ""
+
+    async def fetch_file(self, room: str, post: str, key: str) -> bool:
+        """You tapped a message. True when it was for the file it is about, which is then posted."""
+        entry = self._offered.get(post) or next((e for e in self.state.files_waiting if e["post"] == post), None)
+        if entry is None or entry["room"] != room or not same(key, HOLD):
+            return False
+        await self._post_waiting(entry, tapped=True)
+        return True
+
+    async def release_files(self) -> None:
+        """Posts the files that waited, in the chats where something may buzz again. One that came with a question of
+        Claude's only when that question still waits."""
+        for entry in [*self._offered.values(), *self.state.files_waiting]:
+            chat = self.state.chats.get(entry["room"])
+            if not self.buzzes(chat if chat is not None and not chat.closed else None, "question"):
+                continue
+            live = self.live.get(entry["room"])
+            if "text" in entry and not (live and live.waiting and entry["post"] in live.prompt_files):
+                await self._let_go(entry)
+            else:
+                await self._post_waiting(entry)
+
+    async def _post_waiting(self, entry: dict[str, Any], tapped: bool = False) -> None:
+        if entry["post"] in self._fetching:
+            return  # tapped twice, or just as quiet hours end
+        self._fetching.add(entry["post"])
+        try:
+            room = entry["room"]
+            chat = self.state.chats.get(room)
+            gone = room != self.state.lobby and (chat is None or chat.closed)
+            problem = ""
+            try:
+                if "text" in entry:
+                    live = self.live.get(room)
+                    if live is not None and not gone and not await self._attach(
+                            live, entry["name"], entry["text"], entry["caption"], now=True):
+                        raise RuntimeError("the chat server didn't take the file")
+                else:
+                    was = f"(For {render.plain(chat.name, 100)}, which has closed.) " if gone and chat else ""
+                    await self.post_file("" if gone or room == self.state.lobby else room, entry["path"],
+                                         was + entry["caption"], now=True, name=entry["name"])
+            except FileNotFoundError:
+                problem = f"{_code(entry['name'])} waited so long that its copy on this computer is gone, so I can't post it."
+            except PermissionError as exc:
+                problem = f"I can't post {_code(entry['name'])}: {exc}."
+            except Exception as exc:
+                log.warning("posting a file that waited failed", exc_info=True)
+                entry["tries"] = entry.get("tries", 0) + 1
+                if entry["tries"] < HOLD_TRIES:
+                    self._save()
+                    if tapped:
+                        await self.t.send(self.state.lobby if gone else room, f"I couldn't post {_code(entry['name'])} just "
+                                          f"now: {render.plain(str(exc), 200)}. It still waits: tap {HOLD} again later.",
+                                          notice=True)
+                    return
+                problem = (f"I couldn't post {_code(entry['name'])}: {render.plain(str(exc), 200)}."
+                           + (f" It is on this computer at {_code(entry['path'])}." if "path" in entry else ""))
+            if problem and not await self.t.send(self.state.lobby if gone else room, problem, notice=True, keep=False):
+                return  # the server is away: the file waits on
+            await self._let_go(entry)
+        finally:
+            self._fetching.discard(entry["post"])
+
+    async def _let_go(self, entry: dict[str, Any]) -> None:
+        """This file waits no longer: nothing is left to tap."""
+        self._offered.pop(entry["post"], None)
+        if entry in self.state.files_waiting:
+            self.state.files_waiting.remove(entry)
+            self._save()
+        if entry["tap"]:
+            try:
+                await self.t.unreact(entry["room"], entry["tap"])
+            except Exception:
+                log.debug("taking a reaction away failed", exc_info=True)
+
+
+def _code(text: str) -> str:
+    """A name or path as one piece of code."""
+    return "`" + re.sub(r"[\x00-\x1f\x7f`]", "'", text)[:300] + "`"
+
+
+def _copy(fh: IO[bytes], path: Path) -> None:
+    fh.seek(0)
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600), "wb") as out:
+        shutil.copyfileobj(fh, out)
+
+
+def _remove(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        log.debug("removing %s failed", path, exc_info=True)

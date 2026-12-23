@@ -39,6 +39,7 @@ from typing import Any
 
 from . import context, render
 from .activity import _duration
+from .posts import HOLD
 
 MUTE_WORDS = {"": "", "replies": "replies", "all": "all", "everything": "all"}
 NOTIFY_COMMANDS = {"mute", "unmute", "buzz", "steps"}
@@ -115,7 +116,7 @@ def _n(count: int, word: str) -> str:
 
 
 class NotifyControls:
-    """Mixed into Bridge: needs cfg, state, live, mirrors, t and _save."""
+    """Mixed into Bridge: needs cfg, state, live, mirrors, t, _save and release_files."""
 
     cfg: Any
     state: Any
@@ -250,7 +251,8 @@ class NotifyControls:
             "": "Unmuted: replies and questions here buzz your phone again.",
             "replies": "Muted: replies here arrive without buzzing. Questions still buzz. `!mute all` silences those "
                        "too, `!unmute` undoes it.",
-            "all": "Muted completely: nothing here buzzes, questions included. `!unmute` undoes it.",
+            "all": "Muted completely: nothing here buzzes, questions included. A file from a program waits until you "
+                   f"tap {HOLD} under it. `!unmute` undoes it.",
         }[level] + (f" (Quiet hours {self.state.quiet} still apply.)" if self.state.quiet and level != "all" else "")
 
     def set_buzz(self, chat: Any, args: list[str]) -> str:
@@ -293,6 +295,7 @@ class NotifyControls:
             await self.t.send(live.chat.room_id, self.set_buzz(live.chat, args), notice=True)
             return True
         await self.t.send(live.chat.room_id, self.set_mute(live.chat, args, unmute=cmd == "unmute"), notice=True)
+        await self.release_files()
         return True
 
     # what happened while it was quiet
@@ -385,19 +388,19 @@ class NotifyControls:
 
     async def check_quiet(self) -> None:
         """Called every minute and when quiet hours change: once they have ended, post the summary of what
-        happened meanwhile in the lobby, once, as a message that buzzes."""
+        happened meanwhile in the lobby, once, as a message that buzzes, and then the files that waited."""
         if self.quiet_now():
             if not self.state.away.get("on"):
                 self.state.away = {"on": True, "chats": {}}  # a new quiet stretch starts empty
                 self._save()
             return
-        if not self.state.away:
-            return
-        text = self.away_text()
-        self.state.away = {}  # first, so a failed send or a crash never posts it twice
-        self._save()
-        if text and self.state.lobby:
-            await self.t.send(self.state.lobby, text)
+        if self.state.away:
+            text = self.away_text()
+            self.state.away = {}  # first, so a failed send or a crash never posts it twice
+            self._save()
+            if text and self.state.lobby:
+                await self.t.send(self.state.lobby, text)
+        await self.release_files()
 
     async def lobby_more(self, cmd: str, args: list[str]) -> bool:
         """`quiet` and `status` in the lobby. Returns False for other commands."""
@@ -422,7 +425,8 @@ class NotifyControls:
         if window:
             clock = datetime.now().strftime("%H:%M")
             await self.t.send(lobby, f"Quiet hours set to {window} (it's {clock} on the computer now). During them "
-                              "nothing buzzes your phone, questions included. Messages still arrive. When they end, "
+                              "nothing buzzes your phone, questions included. Messages still arrive, and a file from "
+                              f"a program waits until they end or you tap {HOLD} under it. When they end, "
                               "one message here sums up what happened meanwhile.", notice=True)
         else:
             await self.t.send(lobby, "Quiet hours off.", notice=True)
