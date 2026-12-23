@@ -752,6 +752,21 @@ do this one in TypeScript
   spoken, goes to Claude with its quote, and the chat says it didn't answer the question.
 - Lines typed in `wrong-number open` are never replies. Mirror and subagent chats don't take messages.
 
+## When a message came
+
+A message you send while Claude works waits behind its turn, so Claude may read it after something newer was posted.
+In a resident chat such a message has a line in front with the time it reached this computer, and so has one that took
+more than 5 seconds to reach Claude, like a long voice message:
+
+```
+[The user sent a message at 2026-12-14T17:02:11.480+01:00 and it waited until now. It follows.]
+yes
+```
+
+A program with a `UserPromptSubmit` hook in the chat's folder can tell by it that a "yes" was sent before the program
+asked something. Slash commands (`/compact`) have no such line, as they have to come first. Other chats never get one,
+and neither does a message that Claude gets at once.
+
 ## Photos, files and voice
 
 Files you send are downloaded into the chat's own folder in `files` in the config folder (see `files_dir`): its

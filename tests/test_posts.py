@@ -2,16 +2,18 @@
 import asyncio
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
 import time
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import nio
 import pytest
 
-from wrong_number import control, own_commands
+from wrong_number import control, own_commands, quotes
 from wrong_number.config import State
 from wrong_number.matrix import MatrixTransport
 from wrong_number.posts import MOST
@@ -345,6 +347,58 @@ def test_a_chat_with_own_posts_speaks_without_a_heading(make_bridge, tmp_path):
         assert t.texts(room)[-1].startswith("📣")
         await b.shutdown()
     asyncio.run(go())
+
+
+def test_a_message_that_waited_says_when_it_came_in_a_resident_chat(make_bridge, tmp_path):
+    async def go():
+        b, t, s, room = await opened(make_bridge, tmp_path)
+        got = []
+
+        async def gets(text, at, count):
+            await b.on_message(at, OWNER, text)
+            await t.until(lambda: len(got) == count)
+
+        def listen(at):
+            session, real = b.live[at].session, b.live[at].session.send
+
+            async def send(text):
+                got.append(text)
+                await real(text)
+
+            session.send = send
+
+        await b.on_message(room, OWNER, "hello")
+        await t.until(lambda: any("hello" in x for x in t.texts(room)) and not b.live[room].session.busy)
+        listen(room)
+        await gets("hold", room, 1)
+        assert got == ["hold"]  # Claude got it at once
+        before = datetime.now().astimezone()
+        await gets("yes", room, 2)
+        line, _, text = got[1].partition("\n")
+        found = re.fullmatch(r"\[The user sent a message at (\S+) and it waited until now\. It follows\.\]", line)
+        assert text == "yes" and abs(datetime.fromisoformat(found[1]) - before) < timedelta(seconds=5)
+        assert b.live[room].last_message[0] == "yes"  # !retry sends it without the old time
+        await gets("/compact", room, 3)
+        assert got[2] == "/compact"
+        await b._to_claude(b.live[room], "[notification] a program", arrived=None)
+        assert got[3] == "[notification] a program"
+        await gets("release", room, 5)
+        await t.until(lambda: not b.live[room].session.busy)
+        await b._to_claude(b.live[room], "spoken", arrived=time.monotonic() - 60)  # a minute to write it out
+        when = datetime.fromisoformat(got[5].split()[6])
+        assert timedelta(seconds=55) < datetime.now().astimezone() - when < timedelta(seconds=90)
+        b.cfg.resident = []  # an ordinary chat gets what you wrote, and nothing else
+        await b._to_claude(b.live[room], "spoken", arrived=time.monotonic() - 60)
+        assert got[6] == "spoken"
+        await b.shutdown()
+    asyncio.run(go())
+
+
+def test_the_time_goes_with_the_note_of_a_picture():
+    picture = {"type": "image", "source": {}}
+    got = quotes.with_time([picture, {"type": "text", "text": "note"}], 1_700_000_000)
+    assert got[0] is picture and got[1]["text"].startswith("[The user sent a message at 2023-11-1") and got[1]["text"].endswith("]\nnote")
+    assert quotes.with_time([picture], 1) == [picture]
 
 
 @pytest.mark.parametrize("steps", [True, False])

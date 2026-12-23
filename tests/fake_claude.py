@@ -281,7 +281,7 @@ for line in sys.stdin:
             elif held.get("type") == "user":
                 if replay:
                     out({**held, "isReplay": True})
-                if held["message"]["content"] == "release":
+                if held["message"]["content"].endswith("release"):  # a line with the time may come first
                     break
         tool_result(None, "th", "")
         text("held done")

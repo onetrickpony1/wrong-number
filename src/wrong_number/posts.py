@@ -33,7 +33,7 @@ import time
 from pathlib import Path
 from typing import IO, Any
 
-from . import own_commands, render
+from . import own_commands, quotes, render
 from .config import safe_name
 
 log = logging.getLogger(__name__)
@@ -45,6 +45,7 @@ TIMEOUT = 5 * 60  # seconds the program gets
 HOLD = "📥"  # under the message about a file that waits: a tap gets it now
 HOLD_TRIES = 5  # times a waiting file is tried when the chat server doesn't take it
 OFFERED = 20  # files with Claude's questions kept for a tap, over all chats
+WAITED = 5  # seconds a message may take to reach Claude before it is told when the message came
 _TONE = re.compile("[️\U0001f3fb-\U0001f3ff]")
 
 
@@ -98,6 +99,15 @@ class Posts:
     def own_posts(self, chat: Any) -> bool:
         """Whether what programs post in this chat is the chat itself speaking to you (own_posts), so it needs no heading."""
         return self._entry_of(chat).get("own_posts") is True
+
+    def timed(self, live: Any, text: Any, arrived: float | None) -> Any:
+        """A message as Claude gets it in a resident chat: with the time it came, when it waits behind the turn or took a
+        while (a voice message). Programs post in such a chat and Claude asks things there, so without it a "yes" to
+        something earlier reads like the answer to what was posted since."""
+        if arrived is None or not self._entry_of(live.chat):
+            return text
+        waited = time.monotonic() - arrived
+        return quotes.with_time(text, time.time() - waited) if live.session.busy or waited > WAITED else text
 
     async def _put_reactions(self, room: str, post: str, keys: list[str]) -> bool:
         """Puts the reactions under a post that was just made. All of them, or none and False."""

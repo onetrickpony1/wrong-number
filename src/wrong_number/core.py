@@ -452,6 +452,7 @@ class Message:
     voice: bool = False
     program: bool = False  # from a program (notify --wake), not from you
     words: str = ""  # yours alone, for the chat's title
+    came: float | None = None  # as arrived, when that is known (posts.timed)
 
 
 @dataclass
@@ -2924,7 +2925,7 @@ class Bridge(NotifyControls, Posts):
         message = next((m for m in live.coming if m.arrived == arrived and m not in live.held), None)
         message = message or Message(time.monotonic() if arrived is None else arrived)
         message.content, message.voice = text, voice
-        message.program, message.words = program, words
+        message.program, message.words, message.came = program, words, arrived
         live.held.append(message)
         self._note_work(live)
         if live.chat.cut_off:
@@ -2975,7 +2976,7 @@ class Bridge(NotifyControls, Posts):
                         live.first_text = message.words or (text if isinstance(text, str) else "")
                     if live.session is None:
                         raise BrokenPipeError("the Claude process has stopped")
-                    await live.session.send(text)
+                    await live.session.send(self.timed(live, text, message.came))
                 except OSError as exc:  # includes BrokenPipeError and a missing command
                     if live.held and live.held[0] is message:
                         live.held.pop(0)
