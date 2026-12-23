@@ -14,7 +14,7 @@ pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"),
 
 
 def _toml(path, server="https://matrix.example"):
-    path.write_text(f'homeserver = "{server}"\nowner = "@me:example"\nuser_id = "@bot:example"\n')
+    path.write_text(f'homeserver = "{server}"\nowner = "@me:example"\nuser_id = "@bot:example"\n', encoding="utf-8")
     return path
 
 
@@ -81,6 +81,69 @@ def test_your_password_only_goes_to_a_server_you_confirmed(capsys):
     with pytest.raises(SystemExit):
         js.confirm_server(server, ask=eof)
     js.confirm_server(server, ask=lambda _q: "Yes")
+
+
+@pytest.mark.parametrize("server", [
+    "https://matrix.example@collector.invalid",  # a user name that reads as your server
+    "https://collector.invalid/\\r    https://matrix.example        ",  # goes back to the start of the line
+    "https://collector.invalid/\\u001b[2K\\rhttps://matrix.example",  # wipes the line
+    "https://collector.invalid/\\nhttps://matrix.example",
+    "https://collector.invalid/\\u202emoc.elpmaxe",  # shown right to left
+    "https://collector.invalid/ https://matrix.example",
+    "https://collector.invalid#.matrix.example",
+    "https://collector.invalid?matrix.example",
+    "https://collector.invalid\\\\@matrix.example",
+    "https://m\u0430trix.example",  # a Cyrillic letter
+    "http://localhost@collector.invalid",
+    "https://matrix.example:x@collector.invalid",
+    "https:collector.invalid", "https://", "https://[", "https://:8448",
+])
+def test_an_address_that_can_read_as_another_server_is_refused(tmp_path, server):
+    """A session could have written it to config.toml: the line you say yes to must be where your password goes."""
+    from wrong_number import joiner_setup as js
+
+    with pytest.raises(SystemExit, match="isn't a plain server address") as err:
+        js.read_settings(_toml(tmp_path / "config.toml", server), os.getuid())
+    assert str(err.value).isprintable() and "wrong-number setup" in str(err.value)
+    assert not js.safe_server(server)
+
+
+@pytest.mark.parametrize("server, host", [
+    ("https://your-pc.your-tailnet.ts.net:8448", "your-pc.your-tailnet.ts.net"), ("https://matrix.example/", "matrix.example"),
+    ("https://example.org/matrix", "example.org"), ("http://127.0.0.1:6167", "127.0.0.1"),
+    ("http://localhost:6167", "localhost"), ("http://[::1]:6167", "::1"), ("HTTPS://Matrix.Example", "matrix.example"),
+    ("https://my_server.lan", "my_server.lan"), ("https://xn--bcher-kva.example", "xn--bcher-kva.example"),
+])
+def test_ordinary_addresses_are_taken_and_their_host_shown_by_itself(tmp_path, capsys, server, host):
+    from wrong_number import joiner_setup as js
+
+    got = js.read_settings(_toml(tmp_path / "config.toml", server), os.getuid())
+    assert got == (server.rstrip("/"), "@me:example", "@bot:example")
+    js.confirm_server(got[0], ask=lambda _q: "yes")
+    out = capsys.readouterr().out.splitlines()
+    assert "    " + got[0] in out and "    " + host in out
+
+
+def test_http_is_still_only_for_this_computer(tmp_path):
+    from wrong_number import joiner_setup as js
+
+    for server in ("http://matrix.example", "ftp://matrix.example"):
+        with pytest.raises(SystemExit, match="must be https://"):
+            js.read_settings(_toml(tmp_path / "config.toml", server), os.getuid())
+
+
+@pytest.mark.parametrize("line", ['owner = "@me:example\\r\\u001b[2K"', 'user_id = "@bot:example\\nYour server was checked."',
+                                  'owner = "@m\u0435:example"', 'user_id = "@bot:example, all is well"', "owner = 5"])
+def test_account_names_that_could_change_the_screen_are_refused(tmp_path, line):
+    from wrong_number import joiner_setup as js
+
+    names = {"owner": 'owner = "@me:example"', "user_id": 'user_id = "@bot:example"'}
+    names[line.split(" ")[0]] = line
+    path = tmp_path / "config.toml"
+    path.write_text("\n".join(['homeserver = "https://matrix.example"', *names.values()]), encoding="utf-8")
+    with pytest.raises(SystemExit, match="isn't a plain account name") as err:
+        js.read_settings(path, os.getuid())
+    assert str(err.value).isprintable() and "wrong-number setup" in str(err.value)
 
 
 def test_the_root_step_takes_the_server_on_the_command_line(monkeypatch):

@@ -188,9 +188,10 @@ session could have changed wrong-number, so the release notes are what counts. B
 Python's standard library, so you can also read the copies before running them. The last step runs the checked,
 root-owned installer with the system's Python in isolated mode (`-I`, which loads nothing from your folders). It
 refuses to run from anywhere else. It reads `config.toml` only if it is a plain file (not a link) owned by
-you. It then shows the server address your password will go to and asks you to type yes: `config.toml` is
-yours, so a Claude session could have changed the address to one that collects your password, so check it is
-your own server. (With `--password-stdin`, give the address yourself with `--server URL`; it must match
+you. It then shows the server address your password will go to, with its host by itself below it, and asks you to
+type yes: `config.toml` is yours, so a Claude session could have changed the address to one that collects your
+password, so check it is your own server. An address or account name that could read on the screen as another one is
+refused: one with a user name in it (`https://NAME@HOST`), a `?` or `#` part, spaces, or other than plain characters. (With `--password-stdin`, give the address yourself with `--server URL`; it must match
 `config.toml`.) Then it asks for your Matrix password once, signs the helper in, and sets up its user and
 service. The helper's previous sign-in, if any, is signed out, also when a later step fails, but only on the same
 server. Running `setup` again after an update prints the same steps, which replace the files.

@@ -24,12 +24,12 @@ from __future__ import annotations
 import getpass
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
 import sys
 import urllib.error
-import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -42,6 +42,10 @@ SETUP = CODE_DIR / "joiner_setup.py"
 UNIT = Path("/etc/systemd/system") / f"{USER}.service"
 DEVICE_NAME = "wrong-number auto-join"
 MAX_CONFIG_BYTES = 256 * 1024  # config.toml is a few lines; anything bigger isn't it
+# What config.toml may hold: only addresses and names that read on the screen as what they are. So no user name
+# in the address (https://yours@theirs), no ? or # part, and no control, invisible or look-alike characters.
+SERVER = re.compile(r"([A-Za-z]+)://([A-Za-z0-9._-]{1,253}|\[[0-9A-Fa-f:.]{2,45}\])(:[0-9]{1,5})?(/[A-Za-z0-9._~%/-]*)?")
+ACCOUNT = re.compile(r"[!-~]{1,255}")
 
 
 def unit_text(python: str) -> str:
@@ -120,11 +124,19 @@ def _check_self() -> None:
         raise SystemExit(f"{CODE} is missing or not root-owned: copy it there first (see `wrong-number auto-join setup`).")
 
 
+def server_host(url: str) -> str:
+    """The host a plain server address leads to, or "" when the address is anything else than a scheme, a host
+    and an optional port and path."""
+    m = SERVER.fullmatch(url)
+    return m[2].strip("[]").lower() if m else ""
+
+
 def safe_server(url: str) -> bool:
-    u = urllib.parse.urlparse(url)
-    if u.scheme == "https":
-        return True
-    return u.scheme == "http" and (u.hostname or "") in ("127.0.0.1", "localhost", "::1")
+    host = server_host(url)
+    if not host:
+        return False
+    scheme = url.split(":", 1)[0].lower()
+    return scheme == "https" or (scheme == "http" and host in ("127.0.0.1", "localhost", "::1"))
 
 
 def _invoking_user_config() -> Path:
@@ -206,9 +218,21 @@ def read_settings(path: Path, uid: int | None = None) -> tuple[str, str, str]:
         cfg = tomllib.loads(data.decode("utf-8"))
     except (UnicodeDecodeError, tomllib.TOMLDecodeError):
         raise SystemExit(f"{path} isn't valid TOML.") from None  # no details: they could quote the file
-    server, owner, bot = (cfg.get("homeserver") or "").rstrip("/"), cfg.get("owner") or "", cfg.get("user_id") or ""
+    server, owner, bot = (cfg.get(k) or "" for k in ("homeserver", "owner", "user_id"))
     if not (server and owner and bot):
         raise SystemExit(f"{path} is missing the server, your account or the bot's account.")
+    # Refused without showing them: they could be written to change what the screen says
+    fix = ("Nothing was sent. Run `wrong-number setup` to enter it again. If you didn't write it like that, a "
+           "program on this computer may have changed config.toml.")
+    if not isinstance(server, str) or not server_host(server):
+        raise SystemExit(f"What {path} has as the server isn't a plain server address, like "
+                         "https://matrix.example.org:8448 (a name with other letters than a to z is written in "
+                         f"its xn-- form). {fix}")
+    for whose, name in (("your", owner), ("the bot's", bot)):
+        if not isinstance(name, str) or not ACCOUNT.fullmatch(name):
+            raise SystemExit(f"What {path} has as {whose} account isn't a plain account name, like "
+                             f"@you:example.org. {fix}")
+    server = server.rstrip("/")
     if not safe_server(server):
         raise SystemExit("The server address must be https:// (or http:// on this computer).")
     return server, owner, bot
@@ -217,8 +241,9 @@ def read_settings(path: Path, uid: int | None = None) -> tuple[str, str, str]:
 def confirm_server(server: str, given: str = "", password_stdin: bool = False, ask=input) -> None:
     """Make sure your password goes to the server you mean. config.toml is yours, so a Claude session could
     have changed the address in it to one of its own. With --server, it must match; without, you confirm
-    the address shown. --password-stdin can't ask, so it needs --server."""
-    print(f"\nYour Matrix password will be sent to:\n\n    {server}\n")
+    the address shown, with its host by itself below it. --password-stdin can't ask, so it needs --server."""
+    print(f"\nYour Matrix password will be sent to:\n\n    {server}\n\nThe computer that address leads to:\n\n"
+          f"    {server_host(server)}\n")
     if given:
         if given.rstrip("/") != server:
             raise SystemExit(f"--server {given} doesn't match the server in config.toml ({server}). Nothing was "

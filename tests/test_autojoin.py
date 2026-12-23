@@ -83,7 +83,7 @@ def test_the_installer_uses_only_the_standard_library():
     import wrong_number.joiner_setup as js
 
     tree = ast.parse(Path(js.__file__).read_text())
-    allowed = {"__future__", "getpass", "json", "os", "shutil", "stat", "subprocess", "sys", "urllib", "pathlib",
+    allowed = {"__future__", "getpass", "json", "os", "re", "shutil", "stat", "subprocess", "sys", "urllib", "pathlib",
                "pwd", "tomllib", "argparse"}
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
