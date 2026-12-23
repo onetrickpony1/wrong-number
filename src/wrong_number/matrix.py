@@ -57,8 +57,8 @@ from nio import (
     SyncResponse,
 )
 
-from . import polls, render
-from .config import Config, State, private_dir, safe_name, sendable_name, write_new
+from . import polls, render, saved
+from .config import Config, State, safe_name, sendable_name, write_new
 
 log = logging.getLogger(__name__)
 
@@ -1009,7 +1009,8 @@ class MatrixTransport:
 
         async def download(folder_name: str) -> str:
             folder = self.cfg.files / _safe(folder_name)
-            private_dir(folder)
+            saved.make_dir(self.cfg.files)
+            saved.make_dir(folder)
             tail = re.sub(r"[^A-Za-z0-9_-]", "_", event_id[-6:].strip("$"))  # some servers' IDs can hold a "/"
             stem = f"{datetime.now():%Y-%m-%d %H%M%S} {tail} "
             filename = _safe(name, 200 - len(stem.encode()), leading_dot=True)
@@ -1021,6 +1022,7 @@ class MatrixTransport:
             path = folder / (stem + filename)
             # Streamed to disk and stopped at the size limit, whatever size the event claimed
             await asyncio.wait_for(self._download_to(url, path, limit), DOWNLOAD_TIMEOUT)
+            saved.record(path)
             return str(path)
 
         # The download starts now, outside the room's queue, so a big or stalled file

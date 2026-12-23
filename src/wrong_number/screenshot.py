@@ -120,10 +120,7 @@ async def capture(kind: str, path: Path, timeout: float = TIMEOUT) -> Path:
 
 async def post(bridge, room: str, args: list[str]) -> None:
     """The `!screen` command: take a screenshot and post it into room."""
-    import uuid
     from datetime import datetime
-
-    from .config import private_dir
 
     word = (args[0].casefold() if args else "")
     if not bridge.cfg.screenshots:
@@ -134,11 +131,8 @@ async def post(bridge, room: str, args: list[str]) -> None:
                             notice=True)
         return
     kind = "window" if word == "window" else "screen"
-    folder = bridge._files_folder() / "outgoing"
-    private_dir(folder)
-    # A name the file pruner knows, so old screenshots are deleted after files_keep_days
     now = datetime.now()
-    path = folder / f"{now:%Y-%m-%d %H%M%S} {uuid.uuid4().hex[:6]} {kind}.png"
+    path = bridge._outgoing(None, f"{kind}.png")  # deleted after files_keep_days
     try:
         await bridge.t.typing(room, True)
         await capture(kind, path)

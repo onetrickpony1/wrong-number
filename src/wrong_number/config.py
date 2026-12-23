@@ -401,6 +401,13 @@ def safe_name(name: str, max_bytes: int = 120, leading_dot: bool = False) -> str
     return name or "file"
 
 
+def folder_code(room_id: str) -> str:
+    """What the name of a chat's own files folder ends in."""
+    import hashlib
+
+    return hashlib.sha256(room_id.encode()).hexdigest()[:8]
+
+
 def chat_files_folder(chat: Chat) -> str:
     """The chat's own folder in the files folder, chosen once and kept, so a rename doesn't move it.
 
@@ -413,10 +420,7 @@ def chat_files_folder(chat: Chat) -> str:
         clean = safe_name(chat.files_folder)
         chat.files_folder = "" if clean.casefold() == "outgoing" else clean
     if not chat.files_folder:
-        import hashlib
-
-        tag = hashlib.sha256(chat.room_id.encode()).hexdigest()[:8]
-        chat.files_folder = f"{safe_name(chat.name, 80)} {tag}"
+        chat.files_folder = f"{safe_name(chat.name, 80)} {folder_code(chat.room_id)}"
     return chat.files_folder
 
 

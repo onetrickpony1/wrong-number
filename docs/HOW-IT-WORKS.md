@@ -796,13 +796,17 @@ question never wait behind a download.
 Saved names start with the date, the time and part of the message ID, so two files with the same name never overwrite
 each other. After that comes the name as you sent it, a dot in front included, without the characters that aren't
 allowed in names everywhere. Files
-that wrong-number saved or made and that are older than `files_keep_days` are deleted once an hour. Files you or
-Claude put there under other names are left alone.
+that wrong-number saved or made and that are older than `files_keep_days` are deleted once an hour. `saved.py` writes
+each one down when it is made, in a list in its folder (`.wrong-number-files`), and only files in such a list are
+deleted: `files_dir` can be a folder with files of your own, named the same way. Files from before the list are added
+to it once: in the default folder all that are named as wrong-number names them, in the chats' folders and `outgoing`;
+in a `files_dir` of your own only those in a chat folder with the chat's code in its name and in `outgoing`, and only
+with a random part that can't be a word or a number. The rest stays.
 
 `wrong-number send` refuses wrong-number's own settings files (they hold the bot's sign-in), system files under
 `/proc`, `/sys` and `/dev`, empty files and anything over `max_file_mb`. The file is opened once, without
-following links, and checked as opened. Downloads stop at `max_file_mb` while they stream. Saved files and their
-folders are readable only by you.
+following links, and checked as opened. Downloads stop at `max_file_mb` while they stream. Saved files, and the
+folders wrong-number makes for them, are readable only by you. A folder that was there already keeps its mode.
 
 `wrong-number send FILE` uploads a file and posts it into the chat: images, audio and video as their own message
 types, so they show inline, and anything else as a file.
@@ -925,5 +929,6 @@ and deleting the others. It never changes which reactions count as a tap.
 - `places.py`: the lobby's folder lookup for `new NAME in FOLDER` (shortcuts, `folder_roots`, letter case), the
   `: MESSAGE` split and curly quotes, and the session list for `recent`
 - `posts.py`: reactions under programs' posts, and the program your tap runs
+- `saved.py`: the list of files wrong-number saved or made, and their clean-up
 - `notifying.py`: what buzzes (mute, quiet hours, long turns) and the lobby's `status`
 - `config.py`: settings and state files

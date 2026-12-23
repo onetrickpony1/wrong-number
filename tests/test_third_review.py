@@ -6,8 +6,12 @@ from pathlib import Path
 
 import pytest
 
+from wrong_number import saved
 from wrong_number.activity import Activity
+from wrong_number.config import Chat
 from wrong_number.matrix import _safe
+
+from test_file_safety import real_download
 
 OWNER = "@me:test"
 PNG = bytes.fromhex("89504e470d0a1a0a") + b"\0" * 40
@@ -228,19 +232,94 @@ def test_safe_names_fit_in_bytes():
     assert len(out.encode()) <= 120 and out.endswith(".png")
 
 
+def old(path, days=40):
+    """A file last changed so long ago."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("x")
+    os.utime(path, (time.time() - days * 86400,) * 2)
+    return path
+
+
+def in_chat(b, s, name="c"):
+    """An open chat, and its folder in the files folder."""
+    s.chats[f"!{name}:test"] = chat = Chat(room_id=f"!{name}:test", name=name, cwd="")
+    return b.cfg.files / b.files_folder_name(chat)
+
+
 def test_old_files_are_pruned(make_bridge, cfg):
     b, t, s = make_bridge()
-    folder = cfg.files / "c"
-    folder.mkdir(parents=True)
-    old, new = folder / "2026-01-01 101010 abc old.txt", folder / "2026-11-01 101010 abc new.txt"
-    theirs = folder / "notes-i-made.txt"  # not a name wrong-number gives: never deleted
-    for f in (old, new, theirs):
-        f.write_text("x")
-    past = time.time() - 40 * 86400
-    os.utime(old, (past, past))
-    os.utime(theirs, (past, past))
-    assert b.prune_files() == 1
-    assert not old.exists() and new.exists() and theirs.exists()
+    folder = in_chat(b, s)
+    gone = [old(folder / "2026-01-01 101010 aB3-_x old.txt"), old(cfg.files / "outgoing" / "2026-01-01 101010 3fa9c1 reply.ogg")]
+    kept = [old(folder / "2026-11-01 101010 aB3-_y new.txt", days=2),
+            old(folder / "notes-i-made.txt"), old(folder / "2026-01-01 101010 letter from the bank.pdf"),  # not names
+            old(folder / "2026-01-01 101010 000123 scan.pdf")]  # wrong-number gives, or not surely
+    assert b.prune_files() == 2 and b.prune_files() == 0
+    assert not any(f.exists() for f in gone) and all(f.exists() for f in kept)
+    # From now on what it makes is written down, and a name alone doesn't do
+    late = old(folder / "2026-01-01 101010 aB3-_z late.txt")
+    assert b.prune_files() == 0 and late.exists()
+
+
+def test_files_of_yours_in_the_files_folder_are_never_pruned(make_bridge, cfg):
+    """files_dir set to a folder you use yourself, with files named the way wrong-number names them."""
+    b, t, s = make_bridge()
+    s.chats["!s:test"] = Chat(room_id="!s:test", name="Scans", cwd="", files_folder="Scans")  # as older versions named it
+    name = "2025-01-02 101500 aB3-_x bill.pdf"
+    yours = [old(cfg.files / where / name) for where in ("", "Scans", "outgoing", "Letters 3f9a01c2", "Scans/outgoing")]
+    yours.append(old(cfg.files / "outgoing" / "2025-01-02 101500 000123 scan.pdf"))
+    folders = [cfg.files, cfg.files / "Scans", cfg.files / "outgoing"]
+    for folder in folders:
+        folder.chmod(0o755)
+    new = in_chat(b, s, "new")
+    assert real_download(b, cfg, "!new:test") == new
+    made = [b._outgoing(None, "reply.ogg"), *(p for p in real_download(b, cfg, "!s:test").iterdir() if p.name.endswith("a.txt"))]
+    if os.name == "posix":
+        assert all(f.stat().st_mode & 0o777 == 0o755 for f in folders)  # others may read them
+        assert new.stat().st_mode & 0o777 == 0o700
+    assert b.prune_files() == 0 and all(f.exists() for f in yours)
+    # What wrong-number makes there from now on goes, and only that
+    for f in made:
+        old(f, days=20)
+    assert len(made) == 2 and b.prune_files() == 0
+    for f in made:
+        old(f)
+    assert b.prune_files() == 2 and not any(f.exists() for f in made)
+    assert all(f.exists() for f in yours)
+
+
+def test_in_its_own_config_folder_every_chats_files_are_pruned(make_bridge, cfg):
+    b, t, s = make_bridge()
+    cfg.files_dir = ""  # the default
+    s.chats["!s:test"] = Chat(room_id="!s:test", name="Site fix", cwd="", files_folder="Site fix", closed=True)
+    old(cfg.files / "Site fix" / "2025-01-02 101500 abcdef a.txt")
+    old(cfg.files / "outgoing" / "2025-01-02 101500 123456 reply.ogg")
+    mine = old(cfg.files / "Mine" / "2025-01-02 101500 abc123 a.txt")
+    if os.name == "posix":
+        cfg.files.chmod(0o755)
+        b._files_folder()
+        assert cfg.files.stat().st_mode & 0o777 == 0o700
+    cfg.files_keep_days = 0
+    assert b.prune_files() == 0
+    cfg.files_keep_days = 30
+    assert b.prune_files() == 2 and mine.exists()
+
+
+def test_the_list_of_made_files_cant_name_anything_else(make_bridge, cfg, tmp_path):
+    b, t, s = make_bridge()
+    folder = in_chat(b, s)
+    outside = old(tmp_path / "2025-01-02 101500 abc123 a.txt")
+    notes, target = old(folder / "notes.txt"), old(tmp_path / "target.txt")
+    (folder / "2025-01-02 101500 abc123 sub").mkdir()
+    names = ["../../" + outside.name, str(outside), "notes.txt", "..", "", "2025-01-02 101500 abc123 sub",
+             "2025-01-02 101500 abc123 ../../../target.txt"]
+    if os.name == "posix":
+        link = folder / "2025-01-02 101500 abc123 link"
+        link.symlink_to(target)
+        os.utime(link, (0, 0), follow_symlinks=False)
+        names.append(link.name)
+    (folder / saved.LIST).write_text("\n".join(names))
+    assert b.prune_files() == 0
+    assert outside.exists() and notes.exists() and target.exists()
 
 
 def test_prune_refuses_a_folder_holding_the_settings(make_bridge, cfg, home):

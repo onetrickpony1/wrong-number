@@ -21,9 +21,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, NamedTuple, Protocol
 
-from . import context, own_commands, places, polls, quotes, registry, render, screenshot, search, titles
+from . import context, own_commands, places, polls, quotes, registry, render, saved, screenshot, search, titles
 from .activity import Activity, Subagent
-from .config import Chat, Config, State, chat_files_folder, private_dir, safe_name, sendable_name, write_new
+from .config import Chat, Config, State, chat_files_folder, safe_name, sendable_name, write_new
 from .mirror import project_folder
 from .notifying import LOBBY_NOTIFY_COMMANDS, NOTIFY_COMMANDS, NotifyControls
 from .posts import QUIET, Posts
@@ -2445,7 +2445,7 @@ class Bridge(NotifyControls, Posts):
     def _files_folder(self) -> Path:
         folder = self.cfg.files
         try:
-            private_dir(folder)
+            saved.make_dir(folder)
         except OSError:
             log.warning("could not create %s", folder)
         return folder
@@ -2890,38 +2890,19 @@ class Bridge(NotifyControls, Posts):
     def _outgoing(self, live: Live | None, name: str) -> Path:
         from datetime import datetime
 
-        folder = self._files_folder() / "outgoing"
-        private_dir(folder)
-        return folder / f"{datetime.now():%Y-%m-%d %H%M%S} {uuid.uuid4().hex[:6]} {name}"
+        folder = saved.make_dir(self._files_folder() / "outgoing")
+        path = folder / f"{datetime.now():%Y-%m-%d %H%M%S} {uuid.uuid4().hex[:6]} {name}"
+        saved.record(path)
+        return path
 
     def prune_files(self) -> int:
-        """Delete saved and generated files older than files_keep_days. Returns how many."""
-        days = self.cfg.files_keep_days
-        if days <= 0:
-            return 0
-        import re
-
+        """Delete saved and generated files older than files_keep_days (saved.py). Returns how many."""
         from .config import config_dir
 
         root = self.cfg.files.resolve()
         if not root.is_dir() or config_dir().resolve().is_relative_to(root):
             return 0  # never prune a folder that holds the settings
-        cutoff = time.time() - days * 86400
-        ours = re.compile(r"^\d{4}-\d{2}-\d{2} \d{6} ")  # only names wrong-number gave
-        removed = 0
-        for folder in [root, *[p for p in root.iterdir() if p.is_dir() and not p.is_symlink()]]:
-            for sub in [folder, folder / "outgoing"]:
-                if not sub.is_dir() or sub.is_symlink():
-                    continue
-                for path in sub.iterdir():
-                    try:
-                        if (ours.match(path.name) and path.is_file() and not path.is_symlink()
-                                and path.stat().st_mtime < cutoff):
-                            path.unlink()
-                            removed += 1
-                    except OSError:
-                        continue
-        return removed
+        return saved.prune(root, list(self.state.chats.values()), self.cfg.files_keep_days)
 
     async def _to_claude(self, live: Live, text: str | list[dict[str, Any]], voice: bool = False,
                          arrived: float | None = None, program: bool = False, words: str = "") -> None:
@@ -3268,7 +3249,7 @@ class Bridge(NotifyControls, Posts):
         # without asking. Not the whole files folder: other chats' files and screenshots stay out.
         own_files = self._files_folder() / self.files_folder_name(live.chat)
         try:
-            private_dir(own_files)
+            saved.make_dir(own_files)
         except OSError:
             log.warning("could not create %s", own_files)
         # A fork or resume may also read the files sent earlier in its conversation, in those chats' folders

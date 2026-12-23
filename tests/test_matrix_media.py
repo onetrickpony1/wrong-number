@@ -12,6 +12,7 @@ from aiohttp import web
 from wrong_number import control
 from wrong_number.config import Chat, State
 from wrong_number.matrix import MatrixTransport
+from wrong_number.saved import LIST
 
 OWNER = "@me:test"
 
@@ -244,7 +245,7 @@ def test_a_received_file_keeps_its_name_and_stays_in_the_chats_folder(tr, cfg, m
         await tr._on_media(nio.MatrixRoom("!r:test", cfg.user_id), event)
         return got[0]
     path = run(go())
-    assert path.parent == cfg.files / "work" and list(path.parent.iterdir()) == [path]
+    assert path.parent == cfg.files / "work" and {p.name for p in path.parent.iterdir()} == {path.name, LIST}
     date, clock, tail, rest = path.name.split(" ", 3)
     assert tail == ("c____x" if odd else "123456") and len(path.name.encode()) <= 255
     assert rest == saved if saved else rest.startswith(".ħħ")
