@@ -90,6 +90,22 @@ def test_while_claude_works_it_waits_for_the_reply(make_bridge, tmp_path, monkey
     asyncio.run(go())
 
 
+def test_commands_a_fresh_start_and_messages_go_in_the_order_you_sent_them(make_bridge, tmp_path, monkeypatch):
+    async def go():
+        b, t, s, room = await opened(make_bridge, tmp_path, monkeypatch)
+        await b.on_message(room, OWNER, "hold")
+        await t.until(lambda: b.live[room].session and b.live[room].session.busy)
+        for text in ("!tidy before", "!fresh", "a new subject", "!tidy after"):
+            await b.on_message(room, OWNER, text)
+        await b.live[room].session.send("release")
+        await t.wait_for(lambda: len(ran(t, room)) == 2)
+        said = [x for x in t.texts(room) if x.startswith(("held done", "ran ", "Fresh session.", "echo:a"))]
+        assert [x.split(".")[0] for x in said] == ["held done", 'ran ["first", "before"]', "Fresh session",
+                                                   "echo:a new subject", 'ran ["first", "after"]']
+        await b.shutdown()
+    asyncio.run(go())
+
+
 def test_edits_typos_the_computer_and_other_chats_dont_run_it(make_bridge, tmp_path, monkeypatch):
     async def go():
         b, t, s, room = await opened(make_bridge, tmp_path, monkeypatch)

@@ -436,20 +436,23 @@ compacted.
 
 `!fresh` does the same in any chat, resident or not, when you ask. If the chat is in use it sets `fresh_pending` and
 says "Starting fresh once this reply is done."; the fresh start then comes when the turn ends (or the last background
-subagent does), with a check every 10 seconds as well. Claude is told it can run `wrong-number fresh` when you ask
-it in plain words to start over. That reaches the bridge over the control port like `notify`, names the chat from
-`WRONG_NUMBER_CHAT` (or `--chat`), and, as Claude is mid-turn when it runs it, only marks the chat: the turn that
-asked ends as usual and the new conversation starts after it. The lobby has no conversation, so it refuses.
+subagent does, or Claude stops), with a check every 10 seconds as well. What you send for Claude meanwhile waits in
+`held` and opens the new conversation; the first of these gets a note saying so. Answers to a waiting question and
+commands still go through at once, and `!stop` drops the messages that wait. Claude is told it can run `wrong-number
+fresh` when you ask it in plain words to start over. That reaches the bridge over the control port like `notify`,
+names the chat from `WRONG_NUMBER_CHAT` (or `--chat`), and, as Claude is mid-turn when it runs it, only marks the
+chat: the turn that asked ends as usual and the new conversation starts after it. The lobby has no conversation, so it
+refuses.
 `wrong-number restart` works the same way with `restart_pending`, and then does what `!restart` does: Claude starts
 again with the conversation intact. Claude is told to restart when you ask to "restart" or "reload" the chat, to
 start fresh when you ask to start over, and to restart when it can't tell.
 
 A resident chat's own commands (`own_commands.py`) take the same path: in use, the command waits in `own_pending`
-and `apply_fresh` runs it once the chat is idle, before any fresh start. It runs holding the chat's `life_lock` with
-Claude stopped, so a message sent meanwhile waits and then resumes the conversation from whatever the program left on
-disk. If the program deleted the transcript, the session ID is dropped and the next message starts a new
-conversation. The time you sent the command comes from the Matrix event, so "the last 10 minutes" means the same
-after a wait or an outage.
+and `apply_fresh` runs it once the chat is idle, before a fresh start asked for after it, and after the fresh start
+and the messages when it was sent after `!fresh`. It runs holding the chat's `life_lock` with Claude stopped, so a
+message sent meanwhile waits and then resumes the conversation from whatever the program left on disk. If the program
+deleted the transcript, the session ID is dropped and the next message starts a new conversation. The time you sent
+the command comes from the Matrix event, so "the last 10 minutes" means the same after a wait or an outage.
 
 ## Reliability
 

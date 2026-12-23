@@ -479,7 +479,8 @@ class Live:
     effort_pending: bool = False  # !effort changed while Claude worked: restart once idle
     fresh_pending: bool = False  # !fresh or `wrong-number fresh` while Claude worked: start fresh once idle
     restart_pending: bool = False  # `wrong-number restart` while Claude worked: restart once idle
-    own_pending: list[tuple[list[str], float]] = field(default_factory=list)  # own commands sent while Claude worked
+    # own commands sent while Claude worked: {"argv", "sent", "after_fresh": sent while a fresh start waited}
+    own_pending: list[dict[str, Any]] = field(default_factory=list)
     mcp_noted: frozenset = frozenset()  # MCP servers last noted as not working, so a restart doesn't repeat it
     prompt_event: str = ""  # the question waiting for an answer
     prompt_keys: tuple[str, ...] = ()  # the reactions that answer it
@@ -1682,11 +1683,13 @@ class Bridge(NotifyControls, Posts):
     def _in_use(self, chat: Chat) -> bool:
         """Working, waiting for your answer, or running background subagents: never closed for being idle."""
         live = self.live.get(chat.room_id)
-        if live is None:
-            return False
+        return live is not None and (self._engaged(live) or live.account_pending)
+
+    @staticmethod
+    def _engaged(live: Live) -> bool:
+        """What a fresh start, a restart and a chat's own commands wait for, as they would cut it off."""
         s = live.session
-        return bool((s and s.running and s.busy) or live.waiting or live.activity.background_running()
-                    or live.account_pending)
+        return bool((s and s.running and s.busy) or live.waiting or live.activity.background_running())
 
     async def close_idle(self, seconds: float, why: str) -> list[str]:
         """Close every open chat (not the lobby) unused for at least `seconds`. Returns their names."""
@@ -1852,18 +1855,22 @@ class Bridge(NotifyControls, Posts):
     async def _own_command(self, live: Live, word: str, args: list[str], sent: float) -> None:
         """`!word` from the chat's own commands: now when the chat is idle, else as soon as it is (see
         apply_fresh). The program is told when you sent it, for one that counts back from then."""
-        argv = [*self.own_commands(live.chat)[word], *args]
-        if self._in_use(live.chat) or not await self._run_own(live, argv, sent):
-            live.own_pending.append((argv, sent))
+        command = {"argv": [*self.own_commands(live.chat)[word], *args], "sent": sent,
+                   "after_fresh": live.fresh_pending}  # sent after `!fresh`: it isn't run before that
+        live.own_pending.append(command)
+        await self.apply_fresh(live)
+        if any(c is command for c in live.own_pending):
             await self.t.send(live.chat.room_id, f"`!{word}` runs once this reply is done.", notice=True, quiet=True)
 
-    async def _run_own(self, live: Live, argv: list[str], sent: float) -> bool:
-        """Runs it with the chat's Claude stopped: messages sent meanwhile wait, and start Claude again after.
-        False when the chat turned out to be in use: nothing was done."""
+    async def _run_own(self, live: Live) -> bool:
+        """Runs the first of the chat's own commands that wait, with its Claude stopped: messages sent meanwhile wait,
+        and start Claude again after. False when it turned out it can't run now: nothing was done."""
         chat = live.chat
         async with live.life_lock:
-            if self._in_use(chat):
+            if self._engaged(live) or self._next_step(live) != "own":
                 return False
+            command = live.own_pending.pop(0)
+            argv, sent = command["argv"], command["sent"]
             if live.session is not None:
                 await self._stop_session(live, wait_for_start=False)
             had = await asyncio.to_thread(_transcript, chat) if chat.session_id else None
@@ -1892,9 +1899,10 @@ class Bridge(NotifyControls, Posts):
         if await self._start_fresh(chat, FRESH_DAILY_NOTE) is None:
             chat.fresh_at = 0.0
 
-    async def _start_fresh(self, chat: Chat, note: str) -> str | None:
+    async def _start_fresh(self, chat: Chat, note: str, waited: bool = False) -> str | None:
         """Stop the chat's Claude and forget its session ID, so the next message starts a new conversation in the
-        same folder. note, with {old} for the old ID, is posted when there was one. Returns that ID ("" when
+        same folder. note, with {old} for the old ID, is posted when there was one. waited: the fresh start the chat
+        was waiting for (fresh_pending), not made twice when another task has just made it. Returns that ID ("" when
         there was none), or None when the chat turned out to be in use: nothing was done."""
         live = self.live.get(chat.room_id)
         if live is None:
@@ -1904,8 +1912,10 @@ class Bridge(NotifyControls, Posts):
             # conversation. (Clearing it just after would work too while nothing awaits in between; this way it
             # doesn't depend on that.)
             async with live.life_lock:
-                if self._in_use(chat):
+                if self._engaged(live):
                     return None
+                if waited and not live.fresh_pending:
+                    return ""
                 live.fresh_pending = live.restart_pending = False  # a fresh start restarts Claude too
                 if live.session is not None:
                     await self._stop_session(live, wait_for_start=False)
@@ -1931,7 +1941,7 @@ class Bridge(NotifyControls, Posts):
         """`!fresh` and `wrong-number fresh`: a new conversation in this chat, now when it is idle, else as soon as
         it is (see apply_fresh), so the reply under way is never cut off. True when it started now."""
         room = live.chat.room_id
-        if not self._in_use(live.chat):
+        if not self._engaged(live):
             old = await self._start_fresh(live.chat, FRESH_NOTE)
             if old is not None:
                 if not old:
@@ -1955,7 +1965,7 @@ class Bridge(NotifyControls, Posts):
         live = self._live(chat)
         if not restart:
             return await self._fresh(live)
-        if not self._in_use(chat):
+        if not self._engaged(live):
             await self._restart_now(live)
             return True
         live.restart_pending = True
@@ -1967,27 +1977,34 @@ class Bridge(NotifyControls, Posts):
         live.restart_pending = False
         await self._stop_session(live)
         await self.t.send(live.chat.room_id, "Restarted. Your next message carries on the conversation.", notice=True)
+        if self._next_step(live):
+            self._spawn(self.apply_fresh(live))  # what waited for the reply that this cut off
+
+    @staticmethod
+    def _next_step(live: Live) -> str:
+        """What waits in a chat to happen once it is idle: "own" (a command of its own), "fresh", "held" (messages
+        for Claude), "restart", or "" for nothing. A command sent before `!fresh` runs before it, one sent after it
+        runs after the messages sent meanwhile. A fresh start, which also stops Claude, wins over a restart."""
+        if live.own_pending and not (live.own_pending[0]["after_fresh"] and (live.fresh_pending or live.held)):
+            return "own"
+        return "fresh" if live.fresh_pending else "held" if live.held else "restart" if live.restart_pending else ""
 
     async def apply_fresh(self, live: Live | None = None) -> None:
-        """Run the chat's own commands, and start the fresh conversations and restarts, asked for while a chat was
-        in use, in each chat (or just live) now idle. A fresh start, which also stops Claude, wins over a restart."""
+        """Run the chat's own commands, start the fresh conversations and restarts, and send the messages, that wait
+        for a chat to be idle, in each chat (or just live) that is now, until it is busy again. Several tasks can be
+        at this at once: each step looks again, holding the chat's life_lock, whether it is still wanted."""
         for each in [live] if live is not None else list(self.live.values()):
-            while each.own_pending and not each.chat.closed and not self._in_use(each.chat):
-                waiting = each.own_pending.pop(0)  # taken out first: this can be called again while it runs
-                if not await self._run_own(each, *waiting):
-                    each.own_pending.insert(0, waiting)
-                    break
-            if not (each.fresh_pending or each.restart_pending):
-                continue
-            if each.chat.closed:
-                each.fresh_pending = each.restart_pending = False
-            elif self._in_use(each.chat):
-                continue
-            elif each.fresh_pending:
-                if await self._start_fresh(each.chat, FRESH_NOTE) is not None:
-                    each.restart_pending = False
-            else:
-                await self._restart_now(each)
+            went = True
+            while went and not each.chat.closed and not self._engaged(each) and (step := self._next_step(each)):
+                if step == "own":
+                    went = await self._run_own(each)
+                elif step == "fresh":
+                    went = await self._start_fresh(each.chat, FRESH_NOTE, waited=True) is not None
+                elif step == "held":
+                    await self._send_held(each)
+                    went = not each.held
+                else:
+                    await self._restart_now(each)
 
     async def shutdown(self) -> None:
         self.closing = True  # a `notify --wake` arriving now posts its message but starts no claude
@@ -2364,6 +2381,8 @@ class Bridge(NotifyControls, Posts):
                 await self.t.send(room, "Stopping.", notice=True)  # _send_held says which message didn't go
             elif not answered:
                 await self.t.send(room, "Nothing is running.", notice=True)
+            if live.held:
+                self._spawn(self._send_held(live))  # the ones waiting for a fresh start are dropped now
         elif cmd == "fresh":
             await self._fresh(live)
         elif cmd == "restart":
@@ -2806,11 +2825,17 @@ class Bridge(NotifyControls, Posts):
         message.content, message.voice = text, voice
         message.program, message.words = program, words
         live.held.append(message)
-        await self._send_held(live)
+        if self._next_step(live) != "held":
+            await self.apply_fresh(live)  # something waits that goes first: now, if Claude has stopped meanwhile
+        if live.held and not live.fresh_pending:
+            await self._send_held(live)
+        elif live.held and live.held[0] is message:  # said once, not for each
+            await self.t.send(live.chat.room_id, "That opens the new conversation, once Claude is done here.",
+                              notice=True, quiet=True)
 
     async def _send_held(self, live: Live) -> None:
         """Hand Claude the messages waiting for it, in order. One taken off the list is sent or reported here, so none
-        goes twice or is dropped without a word."""
+        goes twice or is dropped without a word. After `!fresh` they wait for the new conversation."""
         async with live.life_lock:
             started_for = None
             while live.held:
@@ -2824,6 +2849,8 @@ class Bridge(NotifyControls, Posts):
                     preview = text if isinstance(text, str) else "your file"
                     await self.t.send(live.chat.room_id, f"Not sent to Claude, because you sent !stop after it: {render.plain(preview, 80)}", notice=True)
                     continue
+                if live.fresh_pending:
+                    return  # apply_fresh calls this again after the fresh start
                 try:
                     if (live.session is None or not live.session.running) and started_for is not message:
                         started_for = message  # once: a Claude that stops as soon as it starts is reported below
@@ -3045,7 +3072,7 @@ class Bridge(NotifyControls, Posts):
             if live.effort_pending and event.get("type") == "system" and event.get("subtype") in (
                     "task_updated", "task_notification"):
                 self._spawn(self.apply_account_switch())  # a background task ended: restart with the new effort
-            if (live.fresh_pending or live.restart_pending or live.own_pending) and event.get("type") == "system" and event.get("subtype") in (
+            if self._next_step(live) and event.get("type") == "system" and event.get("subtype") in (
                     "task_updated", "task_notification"):
                 self._spawn(self.apply_fresh(live))  # a background subagent ended: start fresh once idle
             # Between turns (a background subagent finishing) there is no message to update.
@@ -3082,7 +3109,7 @@ class Bridge(NotifyControls, Posts):
                 await self._end_turn(live, end)
                 if live.account_pending or live.effort_pending:
                     self._spawn(self.apply_account_switch())
-                if live.fresh_pending or live.restart_pending or live.own_pending:
+                if self._next_step(live):
                     self._spawn(self.apply_fresh(live))
 
         async def session_id(sid: str) -> None:
@@ -3106,6 +3133,8 @@ class Bridge(NotifyControls, Posts):
                     msg += "\n\n" + render.code_block(stderr[-1500:])
                 self.note_away(live.chat, "error")
                 await self.t.send(room, msg, notice=not self.buzzes(live.chat, "question"))
+                if self._next_step(live):
+                    self._spawn(self.apply_fresh(live))  # what waited for the reply that never came
 
         async def error(detail: str) -> None:
             self.note_away(live.chat, "error")
@@ -3490,13 +3519,18 @@ class Bridge(NotifyControls, Posts):
         await self.dress(chat.room_id, new, chat)
         await self.t.send(chat.room_id, f"Renamed this chat to **{render.plain(new, 100)}**.", notice=True, quiet=True)
 
+    @staticmethod
+    def _drop_polls(live: Live) -> None:
+        """No vote comes from a process that stopped, but one still on its way to Claude gets one from the next."""
+        live.polls[:] = [p for p in live.polls if any(m.content == p.message for m in live.held)]
+
     async def _session_died(self, live: Live) -> None:
         """The chat's Claude stopped by itself (a crash): tidy up after it. The report comes from its ended()."""
         # Cleared before any await: a message arriving meanwhile must start a fresh
         # session that stays tracked, not one this then overwrites.
         live.session = None
         live.always = False
-        live.polls.clear()  # no vote comes from a process that stopped
+        self._drop_polls(live)
         _stop_reply(live)
         self.subchats.parent_stopped(live.chat.room_id)
         live.activity.stop_running()
@@ -3587,7 +3621,7 @@ class Bridge(NotifyControls, Posts):
                 live.chat.last_used = worked
                 self._save()
         live.always = False
-        live.polls.clear()
+        self._drop_polls(live)
         live.stopped_at = time.monotonic()
         _stop_reply(live)
         if session is not None:

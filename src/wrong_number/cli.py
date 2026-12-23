@@ -458,10 +458,18 @@ async def _run(cfg: Config) -> None:
         while True:
             try:
                 await accounts.check()
-                await bridge.apply_account_switch()  # chats still waiting to move over
-                await bridge.apply_fresh()  # chats waiting to start a new conversation once idle
             except Exception:
                 logging.exception("account watch failed")
+            await asyncio.sleep(10)
+
+    async def waiting() -> None:
+        """Every few seconds: what waits for a chat to be idle. Its own loop, as a chat's own command can be slow."""
+        while True:
+            try:
+                await bridge.apply_account_switch()  # moving to a new account or effort level
+                await bridge.apply_fresh()  # a new conversation, a restart, commands and messages
+            except Exception:
+                logging.exception("looking after waiting chats failed")
             await asyncio.sleep(10)
 
     async def watcher() -> None:
@@ -475,7 +483,7 @@ async def _run(cfg: Config) -> None:
             await asyncio.sleep(10)
 
     tasks = [asyncio.create_task(transport.run(bridge)), asyncio.create_task(reaper()),
-             asyncio.create_task(watcher())]
+             asyncio.create_task(watcher()), asyncio.create_task(waiting())]
     if accounts:
         tasks.append(asyncio.create_task(account_watcher()))
     waiter = asyncio.create_task(stop.wait())

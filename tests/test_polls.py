@@ -491,6 +491,22 @@ def test_a_poll_waiting_to_be_sent_survives_the_turn_ending(make_bridge):
     run(go())
 
 
+def test_a_poll_that_waits_for_a_fresh_start_still_gets_its_vote(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        room = await chat(b, s)
+        await b.on_message(room, OWNER, "hold")
+        await t.until(lambda: b.live[room].session and b.live[room].session.busy)
+        await b.on_message(room, OWNER, "!fresh")
+        await b.on_poll(room, OWNER, Poll("$poll", "pick2", [("a", "A"), ("b", "B")]))
+        assert b.live[room].held and not t.votes
+        await b.live[room].session.send("release")
+        await t.wait_for(lambda: t.votes)
+        assert t.votes[0][2] == ["b"]
+        await b.shutdown()
+    run(go())
+
+
 def test_verification_rings_and_bot_edits_without_a_target(cfg, tmp_path):
     import nio
 
