@@ -1,7 +1,9 @@
 """!trust: permission prompts allowed by themselves for a while, with exceptions and a record."""
 import asyncio
+import ntpath
 import os
 import time
+import types
 
 import pytest
 
@@ -28,9 +30,10 @@ def test_durations(args, minutes):
     assert parse_minutes(args) == minutes
 
 
-def test_what_is_never_trusted():
+def test_what_is_never_trusted(tmp_path):
     assert not needs_asking("Bash", {"command": "ls -la"})
-    assert not needs_asking("Edit", {"file_path": "/x/a.py", "old_string": "a", "new_string": "b"}, cwd="/x")
+    inside = str(tmp_path / "a.py")  # with a drive on Windows: "/x" there is asked
+    assert not needs_asking("Edit", {"file_path": inside, "old_string": "a", "new_string": "b"}, cwd=str(tmp_path))
     assert needs_asking("Edit", {"file_path": "/x/a.py", "old_string": "a", "new_string": "b"})  # no folder known
     assert not needs_asking("mcp__thing__do", {"x": 1})
     assert needs_asking("ExitPlanMode", {"plan": "p"})
@@ -135,6 +138,63 @@ def test_a_path_that_cannot_be_read_for_sure_is_asked(me):
         assert trust._odd_windows_name(path), path
     for path in (r"C:\work\src\a.py", "C:/work/my notes/.env.example", r"C:\work\.\a.py"):
         assert not trust._odd_windows_name(path), path
+
+
+@pytest.fixture
+def windows(monkeypatch):
+    """trust.py with Windows' path rules, as far as they go elsewhere: no disk behind it, and links from a table."""
+    links = {"C:\\link": "C:\\work\\site", "D:\\link": "C:\\work\\site", "D:\\.vscode\\link": "C:\\work\\site"}
+    path = types.ModuleType("windows_path")
+    path.__dict__.update(ntpath.__dict__)
+
+    def realpath(p, **kw):
+        p = ntpath.abspath(p)
+        for link, target in links.items():
+            if p == link or p.startswith(link + "\\"):
+                return target + p[len(link):]
+        return p
+
+    def nothing(*_):
+        raise FileNotFoundError
+    path.realpath = realpath
+    monkeypatch.setattr(trust, "os", types.SimpleNamespace(path=path, sep="\\", scandir=nothing, listdir=nothing))
+    monkeypatch.setattr(trust, "sys", types.SimpleNamespace(platform="win32", prefix="C:\\Python"))
+    monkeypatch.setattr(trust, "FOLD_CASE", True)
+    monkeypatch.setattr("os.getcwd", lambda: "D:\\run")  # wrong-number was started on another drive
+    monkeypatch.setattr("wrong_number.config.config_dir", lambda: "C:\\Users\\alice\\wn")
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, "C:\\Users\\alice")
+
+
+def test_paths_on_other_drives_get_an_answer_on_windows(windows):
+    site = "C:\\work\\site"
+    for path in ("C:\\work\\site\\src\\a.py", "c:/work/site/src/a.py", "C:\\link\\src\\a.py", "D:\\link\\src\\a.py"):
+        assert trust.risky_path(path, site) is False, path  # the chat's own files, also through a link elsewhere
+    for path in ("D:\\work\\site\\a.py", "C:\\work\\site\\.git\\config", "D:\\link\\.Claude\\x.md",
+                 "D:\\.vscode\\link\\a.py", "C:\\Users\\alice\\.bashrc", "\\\\server\\share\\a.py"):
+        assert trust.risky_path(path, site) is True, path
+    # a chat on another drive than your home, and one opened through a link on another drive
+    assert trust.risky_path("D:\\proj\\a.py", "D:\\proj") is False
+    assert trust.risky_path("C:\\work\\site\\a.py", "D:\\link") is False
+    assert trust.risky_path("D:\\a.py", "D:\\") is True
+
+
+def test_a_windows_path_without_its_drive_is_asked(windows):
+    """It means the drive the program is on, and Claude's may be another. Python up to 3.12 called it absolute."""
+    for path in ("/proj/a.py", "\\proj\\a.py", "D:a.py", "D:proj\\a.py", "a.py"):
+        assert trust.risky_path(path, "D:\\proj") is True, path
+
+
+def test_an_error_in_the_checks_is_asked(monkeypatch, tmp_path):
+    def broken(*_):
+        raise ValueError("path is on mount 'C:', start on mount 'D:'")
+    write = {"file_path": str(tmp_path / "a.py"), "content": "x"}
+    assert not needs_asking("Write", write, str(tmp_path))
+    monkeypatch.setattr(trust, "risky_path", broken)
+    assert needs_asking("Write", write, str(tmp_path))
+    assert needs_asking("MultiEdit", {"file_path": str(tmp_path / "a.py"), "edits": ["not an edit"]}, str(tmp_path))
+    monkeypatch.setattr(trust, "risky_command", broken)
+    assert needs_asking("Bash", {"command": "ls"})
 
 
 def test_every_tool_that_runs_commands_gets_the_same_checks():

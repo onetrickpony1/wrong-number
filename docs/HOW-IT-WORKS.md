@@ -382,7 +382,9 @@ These are always asked as usual, trusted or not:
   project's own `.claude`, `.git`, `.vscode` or `.idea` folder (two deep). A program in the chat's folder that
   `~/.local/bin` or `~/bin` links to is not asked, unless it is named by that link
 - file changes with a relative path, which Claude Code reads from wherever Claude's shell is at that moment, and on
-  Windows a name that stands for another one (a dot or space at its end, or `name:stream`)
+  Windows a path without its drive (`\proj\a.py`) or a name that stands for another one (a dot or space at its end,
+  or `name:stream`)
+- anything whose check fails with an error
 - every file change when the chat's folder is your home folder (the default for `new` without `in` and for rooms
   you invite the bot to), `/`, or any folder holding your home folder: "inside the chat's folder" would cover
   nearly everything there, other projects' code and wrong-number's own included. `!trust` says so when you start

@@ -151,6 +151,12 @@ def _inside(path: str, folder: str) -> bool:
         return False
 
 
+def _names(path: str, base: str) -> list[str]:
+    """The folder and file names of an absolute path: those below base, or all of them when it isn't in base."""
+    rest = os.path.relpath(path, base) if _inside(path, base) else os.path.splitdrive(path)[1]
+    return [name for name in rest.split(os.sep) if name]
+
+
 def _home() -> str:
     return os.path.realpath(os.path.expanduser("~"))
 
@@ -185,8 +191,8 @@ def risky_path(path: str, cwd: str) -> bool:
     path = os.path.expanduser(path)
     if not os.path.isabs(path):
         return True  # relative to wherever Claude's shell is now, which isn't known here
-    if sys.platform == "win32" and _odd_windows_name(path):
-        return True
+    if sys.platform == "win32" and (not os.path.splitdrive(path)[0] or _odd_windows_name(path)):
+        return True  # \x is on the drive Claude's shell is on (Python calls it absolute up to 3.12)
     given, real = os.path.abspath(path), os.path.realpath(path)
     cwd = os.path.abspath(os.path.expanduser(cwd))
     folder = os.path.realpath(cwd)
@@ -203,13 +209,12 @@ def risky_path(path: str, cwd: str) -> bool:
         return True
     for p in (given, real):
         # a hidden file or folder directly in your home folder
-        if any(_inside(p, h) and os.path.relpath(p, h).startswith(".") for h in homes):
+        if any(_inside(p, h) and _names(p, h)[0].startswith(".") for h in homes):
             return True
     never = {_fold(p) for p in NEVER_FOLDERS}
-    top = next((f for f in (folder, cwd) if _inside(given, f)), os.path.abspath(os.sep))
-    for p, base in ((real, folder), (given, top)):
-        if never & {_fold(name) for name in os.path.splitdrive(os.path.relpath(p, base))[1].split(os.sep)}:
-            return True
+    names = _names(real, folder) + _names(given, folder if _inside(given, folder) else cwd)
+    if never & {_fold(name) for name in names}:
+        return True
     return _linked_from_settings(real, folder, settings)
 
 
@@ -270,7 +275,15 @@ def risky_command(command: str) -> bool:
 
 def needs_asking(name: str, tool_input: dict[str, Any], cwd: str = "") -> bool:
     """True for a request that trust never allows by itself. cwd: the chat's folder; file edits
-    outside it are always asked (with no folder, every file edit is)."""
+    outside it are always asked (with no folder, every file edit is). One that can't be checked is asked too."""
+    try:
+        return _needs_asking(name, tool_input, cwd)
+    except Exception:
+        log.warning("checking a request in a trusted chat failed, asking instead", exc_info=True)
+        return True
+
+
+def _needs_asking(name: str, tool_input: dict[str, Any], cwd: str) -> bool:
     if name in NEVER_TRUSTED:
         return True
     if name in FILE_TOOLS:
