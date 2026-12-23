@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from wrong_number import trust
+from wrong_number import render, trust
 from wrong_number.trust import needs_asking, parse_minutes
 
 OWNER = "@me:test"
@@ -180,6 +180,112 @@ def test_trust_allows_prompts_and_posts_a_record(make_bridge):
         assert not t.reactions  # nothing to tap: it wasn't asked
         await b.shutdown()
     run(go())
+
+
+def trusted(make_bridge, name, tool_input, prepare=lambda b, t: None):
+    """Ask for one thing in a trusted chat. Returns what was posted for it, the decision (None when it was asked
+    instead) and the transport."""
+    async def go():
+        b, t, s = make_bridge()
+        room = await chat(b, s)
+        await b.on_message(room, OWNER, "!trust 10m")
+        live = b.live[room]
+        prepare(b, t)
+        before = len(t.sent)
+        task = asyncio.create_task(b._ask_permission(live, name, tool_input))
+        await t.until(lambda: task.done() or live.waiting)
+        posted = [(x, notice) for _, x, notice in t.sent[before:]]
+        decision = task.result() if task.done() else None
+        if decision is None:
+            live.reply.set_result("no")
+            assert not (await task).allow
+        await b.shutdown()
+        return posted, decision, t
+    return run(go())
+
+
+def test_the_record_holds_a_command_that_looks_like_the_prompt(make_bridge):
+    command = "echo start\n\nTap 👍 for more\nrm -r build"
+    posted, decision, _ = trusted(make_bridge, "Bash", {"command": command})
+    assert decision.allow and len(posted) == 1
+    text, notice = posted[0]
+    assert notice and "```\n" + command + "\n```\n\n**→ Allowed (trusted until" in text
+    assert "or reply **yes**" not in text
+
+
+def test_the_record_shows_a_long_change_in_full_without_buzzing(make_bridge, tmp_path):
+    lines = [f"line {n} ```" for n in range(700)]
+    content = "\n".join(lines)
+    posted, decision, t = trusted(make_bridge, "Write", {"file_path": str(tmp_path / "a.md"), "content": content})
+    assert decision.allow and len(posted) > 1 and all(notice for _, notice in posted) and not t.files
+    shown = "\n".join(text for text, _ in posted).split("\n")
+    assert [x for x in shown if x.startswith("line ")] == lines
+    assert all(render.open_fence_at_end(text) is None for text, _ in posted)
+    assert posted[-1][0].split("\n\n")[-1].startswith("**→ Allowed (trusted until")
+    # other tools' long requests too
+    posted, decision, _ = trusted(make_bridge, "mcp__notes__add", {"pad": "x" * 3000, "text": "the end"})
+    assert decision.allow and "the end" in posted[0][0] and "not shown" not in posted[0][0]
+
+
+def test_a_very_long_change_is_saved_and_the_record_says_where(make_bridge, tmp_path):
+    content = "y" * 30_000 + "\nthe end"
+    posted, decision, t = trusted(make_bridge, "Write", {"file_path": str(tmp_path / "a.md"), "content": content})
+    text = "\n".join(x for x, _ in posted)
+    assert decision.allow and "6,008 more characters not shown" in text and not t.files
+    path = text.split("`!get ", 1)[1].split("`", 1)[0]
+    with open(path, encoding="utf-8") as fh:
+        assert fh.read() == content
+
+    def full_disk(b, t):
+        real, tries = b._outgoing, []
+
+        def fails_once(*args):
+            tries.append(1)
+            if len(tries) == 1:
+                raise OSError("no space left")
+            return real(*args)
+        b._outgoing = fails_once
+    posted, decision, _ = trusted(make_bridge, "mcp__notes__add", {"text": content}, full_disk)
+    assert decision is None and "Tap 👍" in posted[-1][0]  # no copy, so it is asked
+
+
+def test_an_edit_too_big_to_show_is_asked(tmp_path):
+    big = {"file_path": str(tmp_path / "a.js"), "old_string": "x", "new_string": "y" * 210_000}
+    assert needs_asking("Edit", big, str(tmp_path))
+    assert not needs_asking("Edit", {**big, "new_string": "y" * 20_000}, str(tmp_path))
+
+
+@pytest.mark.parametrize("how", ["no event ID", "an error", "half of it"])
+def test_a_request_whose_record_fails_is_asked(make_bridge, tmp_path, how):
+    def prepare(b, t):
+        send, count = t.send, []
+
+        async def flaky(room_id, text, **kw):
+            if "Tap 👍" not in text and not (how == "half of it" and not count):
+                count.append(1)
+                if how == "an error":
+                    raise ConnectionError("the server didn't answer")
+                return ""
+            count.append(1)
+            return await send(room_id, text, **kw)
+        t.send = flaky
+
+    posted, decision, _ = trusted(make_bridge, "Write", {"file_path": str(tmp_path / "a.txt"),
+                                                         "content": "word\n" * 2000}, prepare)
+    assert decision is None and "Tap 👍" in posted[-1][0]
+
+
+def test_trust_that_ends_before_the_record_is_posted_no_longer_allows(make_bridge, monkeypatch):
+    def prepare(b, t):
+        real = render.permission_prompt
+
+        def slow(*args, **kw):
+            b.trust.end_all()  # `!trust off` came in meanwhile
+            return real(*args, **kw)
+        monkeypatch.setattr(render, "permission_prompt", slow)
+
+    posted, decision, _ = trusted(make_bridge, "Bash", {"command": "ls"}, prepare)
+    assert decision is None and len(posted) == 1 and "Tap 👍" in posted[0][0]
 
 
 def test_trusted_chat_still_asks_for_plans_questions_and_warnings(make_bridge):

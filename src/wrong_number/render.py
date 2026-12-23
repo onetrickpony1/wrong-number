@@ -123,7 +123,7 @@ def _short(value: Any, limit: int, note: bool = False) -> str:
 
 
 def _left_out(text: str, limit: int) -> str:
-    return f"\n[{len(text) - limit} more characters not shown]" if len(text) > limit else ""
+    return f"\n[{len(text) - limit:,} more characters not shown]" if len(text) > limit else ""
 
 
 # Characters that reorder or hide text (Trojan Source style), shown as visible markers instead
@@ -299,7 +299,7 @@ def _path_line(path: str) -> str:
     return shown
 
 
-def _other_fields(name: str, tool_input: dict[str, Any]) -> str:
+def _other_fields(name: str, tool_input: dict[str, Any], limit: int = 200) -> str:
     shown = SHOWN_FIELDS.get(name)
     if shown is None or (name in SHELLS and shell_command(name, tool_input) is None):
         return ""
@@ -310,7 +310,7 @@ def _other_fields(name: str, tool_input: dict[str, Any]) -> str:
     for key, value in tool_input.items():
         if key in shown or value in (None, False, "", [], {}):
             continue
-        lines.append(WARNINGS.get(key) or f"Also: {inline_code(key)} = {inline_code(_short(value, 200))}")
+        lines.append(WARNINGS.get(key) or f"Also: {inline_code(key)} = {inline_code(_short(value, limit))}")
     return "\n".join(lines)
 
 
@@ -517,8 +517,14 @@ def describe_suggestions(kept: list[dict[str, Any]]) -> list[str]:
     return lines
 
 
+MAX_RECORD = 24_000  # characters of a change shown in the record of a request that !trust allowed
+
+
 def permission_prompt(name: str, tool_input: dict[str, Any], diff: str | None = None,
-                      remember: list[str] | None = None) -> str:
+                      remember: list[str] | None = None, record: bool = False) -> str:
+    """The question for a permission request. record: the note that it was allowed by itself instead, which says
+    nothing about how to answer and shows up to MAX_RECORD characters."""
+    limit = MAX_RECORD if record else 1500
     command = shell_command(name, tool_input)
     if command is not None:
         view, shortened = command_view(command)
@@ -530,7 +536,7 @@ def permission_prompt(name: str, tool_input: dict[str, Any], diff: str | None = 
     elif name in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
         head = f"**Allow {name}?** {_path_line(str(tool_input.get('file_path') or tool_input.get('notebook_path') or ''))}"
         body = diff if diff is not None else edit_diff(name, tool_input)
-        detail = code_block(reveal(_short(body, 1500, note=True))) if body else ""
+        detail = code_block(reveal(_short(body, limit, note=True))) if body else ""
         if name == "Write":
             note = overwrite_note(tool_input.get("file_path", ""))
             if not body:
@@ -543,9 +549,11 @@ def permission_prompt(name: str, tool_input: dict[str, Any], diff: str | None = 
         detail = close_fence(reveal(plan[:6000])) + _left_out(plan, 6000)
     else:
         head = f"**Allow {plain(name, 80)}?**"
-        detail = code_block(reveal(_short(tool_input, 1500, note=True))) if tool_input else ""
-    other = _other_fields(name, tool_input)
-    if name == "ExitPlanMode":
+        detail = code_block(reveal(_short(tool_input, limit, note=True))) if tool_input else ""
+    other = _other_fields(name, tool_input, limit if record else 200)
+    if record:
+        tail = ""
+    elif name == "ExitPlanMode":
         tail = "Tap 👍 or 👎, or reply **yes** or **no** (**yes please** or **ok go ahead** count as yes). " \
                 "Anything else, like **yes but ...**, is sent to Claude as the reason for no."
     else:

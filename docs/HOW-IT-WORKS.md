@@ -343,13 +343,16 @@ Questions from Claude's AskUserQuestion tool go through the same route and come 
 `!trust 10m` (or `!trust 1h`, or `!trust 30` for minutes; `!trust` alone is 10 minutes, and 2 hours is the most)
 lets permission prompts in that chat through by themselves until the time runs out. Each one is still posted, as a
 notice that doesn't buzz, ending in **→ Allowed (trusted until 14:32)**, so there is a record of everything that
-ran. These are always asked as usual, trusted or not:
+ran. A long change comes in several notices of up to 6,000 characters, since a file would buzz. Past 24,000 characters
+the rest is left out and the whole of it is saved on the computer, with the `!get` that sends it to you. When the
+record can't be posted, the request is asked as usual, and when that can't be posted either, the answer is no.
+These are always asked as usual, trusted or not:
 
 - plans (ExitPlanMode) and Claude's questions (AskUserQuestion), which need your answer
 - any prompt that would show a ⚠ warning: running outside the sandbox, replacing every occurrence, or a path with
   `..` or hidden characters in it
-- any request with hidden or direction-changing characters, or a command padded with blank lines or long runs of
-  spaces
+- any request with hidden or direction-changing characters, a command padded with blank lines or long runs of
+  spaces, or one over 3,000 characters, and an edit of over 200,000 characters
 - file changes (Write, Edit, MultiEdit, NotebookEdit) that could outlive the trust: any outside the chat's folder
   (after `~`, `..` and links are resolved), and any to settings or start-up files even inside it: `~/.claude`,
   `~/.claude.json`, `~/.config` (wrong-number's own settings, systemd user units and fish among them), wrong-number's

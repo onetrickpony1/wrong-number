@@ -25,6 +25,7 @@ everything, so there every file change is asked.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -34,7 +35,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, Iterator
 
 from . import render
-from .session import Decision
+from .config import write_new
 
 if TYPE_CHECKING:  # pragma: no cover
     from .core import Bridge, Live
@@ -45,6 +46,7 @@ DEFAULT_MINUTES = 10
 MAX_MINUTES = 120
 OFF_WORDS = {"off", "stop", "end", "no", "0"}
 NEVER_TRUSTED = {"ExitPlanMode", "AskUserQuestion"}
+RECORD_PART = 6000  # characters per notice for the record of a long change
 
 _DURATION = re.compile(r"^(\d+(?:\.\d+)?)\s*(m|min|mins|minute|minutes|h|hr|hrs|hour|hours)?$")
 
@@ -292,6 +294,8 @@ def needs_asking(name: str, tool_input: dict[str, Any], cwd: str = "") -> bool:
         return True
     if command is not None and render.command_view(command)[1]:
         return True  # padded with blank lines or spaces, or too long for the phone: worth a look
+    if render.big_edit_text(name, tool_input) is not None:
+        return True  # too big to show what changes
     return False
 
 
@@ -337,20 +341,33 @@ class Trust:
         chat = self.bridge.state.chats.get(room)
         return not needs_asking(name, tool_input, chat.cwd if chat else "")
 
-    async def record(self, live: "Live", name: str, tool_input: dict[str, Any]) -> Decision:
-        """Allow a request by trust, posting it quietly with a mark, so there is a record."""
+    async def record(self, live: "Live", name: str, tool_input: dict[str, Any]) -> bool:
+        """Post a request that trust allows, quietly and with a mark, so there is a record. False when that
+        failed or trust ended meanwhile: then the request is asked as usual.
+
+        A long change comes in several notices, since a file would buzz. Past MAX_RECORD the whole of it is
+        saved on the computer and its path given."""
         room = live.chat.room_id
-        diff = None
-        if name in ("Edit", "Write", "MultiEdit"):
-            diff = await asyncio.to_thread(render.edit_diff, name, tool_input)
-        prompt = render.permission_prompt(name, tool_input, diff)
-        body = prompt.split("\n\nTap 👍", 1)[0]  # the how-to-answer line doesn't apply
-        mark = f"→ Allowed (trusted until {clock(self.active(room) or time.time())})"
         try:
-            await self.bridge.t.send(room, f"{body}\n\n**{mark}**", notice=True, quiet=True)
+            diff = None
+            if name in ("Edit", "Write", "MultiEdit"):
+                diff = await asyncio.to_thread(render.edit_diff, name, tool_input)
+            body = render.permission_prompt(name, tool_input, diff, record=True)
+            if len(json.dumps(tool_input, ensure_ascii=False) if diff is None else diff) > render.MAX_RECORD:
+                whole = json.dumps(tool_input, ensure_ascii=False, indent=2) if diff is None else diff
+                path = self.bridge._outgoing(live, "request.txt")
+                await asyncio.to_thread(write_new, path, whole.encode("utf-8"))
+                body += f"\n\nCut short here. The whole of it is saved on the computer: {render.inline_code(f'!get {path}')}"
+            end = self.active(room)
+            if not end:
+                return False
+            for part in render.split_message(f"{body}\n\n**→ Allowed (trusted until {clock(end)})**", RECORD_PART):
+                if not await self.bridge.t.send(room, part, notice=True, quiet=True):
+                    raise RuntimeError("the record couldn't be sent to the chat")
         except Exception:
-            log.debug("posting a trusted request failed", exc_info=True)
-        return Decision(True)
+            log.warning("posting the record of a trusted request failed, asking instead", exc_info=True)
+            return False
+        return True
 
     async def command(self, live: "Live", args: list[str]) -> None:
         room = live.chat.room_id

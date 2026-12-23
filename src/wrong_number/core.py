@@ -3189,8 +3189,8 @@ class Bridge(NotifyControls, Posts):
             return Decision(True, updated_input={**tool_input, "answers": answers})
         if live.always and name != "ExitPlanMode":
             return Decision(True)
-        if self.trust.allows(live.chat.room_id, name, tool_input):
-            return await self.trust.record(live, name, tool_input)
+        if self.trust.allows(live.chat.room_id, name, tool_input) and await self.trust.record(live, name, tool_input):
+            return Decision(True)
         diff = None
         stem = render.plain(Path(str(tool_input.get("file_path") or "change")).name, 60).replace("\\", "")
         if name in ("Edit", "Write", "MultiEdit"):
