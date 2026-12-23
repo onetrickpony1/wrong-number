@@ -93,7 +93,8 @@ built-in command can't be replaced. The program gets `WRONG_NUMBER_CHAT` (the ro
 you sent it, in seconds since 1970) and `WRONG_NUMBER_FILES` (the folder with the files you sent in the chat), and
 15 minutes. When it fails (any exit code but 0) or takes too long, the chat says so below what it printed. It is over
 when the program itself ends: something it leaves running in the background goes on and doesn't hold up the chat, but
-what that prints later isn't posted.
+what that prints later isn't posted. One cut off because wrong-number is stopped isn't run again: the chat says that
+it may be half done.
 
 A program can post a message with reactions to tap (`wrong-number notify --react`, see [USAGE.md](USAGE.md)). Your tap
 then runs the chat's `on_reaction` program in the chat's folder:

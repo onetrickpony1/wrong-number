@@ -181,8 +181,12 @@ class Posts:
             argv = self.on_reaction_of(chat) if chat and not chat.closed else []
             said = ""
             if argv:
-                said = await own_commands.run([*argv, tap["change"], tap["key"], tap["post"]], chat.cwd, {
-                    "WRONG_NUMBER_CHAT": room, "WRONG_NUMBER_ASKED_AT": f"{tap['sent']:.3f}"}, TIMEOUT, silent=True)
+                try:
+                    said = await own_commands.run([*argv, tap["change"], tap["key"], tap["post"]], chat.cwd, {
+                        "WRONG_NUMBER_CHAT": room, "WRONG_NUMBER_ASKED_AT": f"{tap['sent']:.3f}"}, TIMEOUT,
+                        silent=True, stopping=lambda: self.closing)
+                except own_commands.CutOff:
+                    return  # still waiting: it is handed over again at the next start
             self.state.taps_waiting.remove(tap)  # not when it was cut off: it is handed over again
             self._save()
         if said:

@@ -410,9 +410,15 @@ async def _run(cfg: Config) -> None:
         bridge.mirrors = Mirrors(bridge, claude)
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
+
+    def told_to_stop() -> None:
+        # Known at once: a service manager stops the programs run for the chats at the same moment (see posts.py)
+        bridge.closing = True
+        stop.set()
+
     for sig in (signal.SIGINT, signal.SIGTERM):
         try:
-            loop.add_signal_handler(sig, stop.set)
+            loop.add_signal_handler(sig, told_to_stop)
         except (NotImplementedError, RuntimeError):  # Windows
             pass
 

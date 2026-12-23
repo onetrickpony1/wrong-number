@@ -631,7 +631,8 @@ class Bridge(NotifyControls, Posts):
         self.live: dict[str, Live] = {}
         self._tasks: set[asyncio.Task] = set()
         self._starting: set[asyncio.Task] = set()  # first messages from the lobby on their way to a new claude
-        self.closing = False  # shutdown has begun
+        self.closing = False  # shutdown has begun, or is about to
+        self._own_running: set[Any] = set()  # tasks in which a chat's own command runs
         self._inbox: dict[str, asyncio.Lock] = {}
         self.transcriber = transcriber
         self.speaker = speaker
@@ -1900,25 +1901,47 @@ class Bridge(NotifyControls, Posts):
                 await self._stop_session(live, wait_for_start=False)
             had = await asyncio.to_thread(_transcript, chat) if chat.session_id else None
             await self._set_typing(live, True)
+            running, cut_off = asyncio.current_task(), False
+            self._own_running.add(running)
             try:
                 said = f"`!{command['word']}` didn't run: it isn't one of this chat's commands any more."
                 if argv is not None:
                     said = await own_commands.run([*argv, *command["args"]], chat.cwd, {
                         "WRONG_NUMBER_CHAT": chat.room_id, "WRONG_NUMBER_ASKED_AT": f"{command['sent']:.3f}",
-                        "WRONG_NUMBER_FILES": str(self._files_folder() / self.files_folder_name(chat))})
+                        "WRONG_NUMBER_FILES": str(self._files_folder() / self.files_folder_name(chat))},
+                        stopping=lambda: self.closing)
+            except own_commands.CutOff as exc:
+                said, cut_off = str(exc), True
+            except asyncio.CancelledError:  # stopped by wrong-number itself, as it stops: said while it still can be
+                said = own_commands.cut_off(os.path.basename(argv[0]))
+                try:
+                    if await asyncio.wait_for(self.t.send(chat.room_id, said, notice=True, keep=False), STOP_CONFIRM / 2):
+                        self._own_done(chat, command)
+                except Exception:
+                    log.warning("couldn't say that a command was cut off", exc_info=True)
+                raise
             except Exception as exc:
                 log.exception("running a chat's own command failed")
                 said = f"⚠️ `!{command['word']}` couldn't be run: {render.plain(str(exc), 200)}."
             finally:
+                self._own_running.discard(running)
                 await self._set_typing(live, False)
-            chat.own_pending[:] = [c for c in chat.own_pending if c is not command]
+            if not cut_off:
+                self._own_done(chat, command)
             if had is not None and not had.exists():
                 self._end_conversation(chat, gone=True)  # the program deleted it: a new one starts
             live.last_message = None  # not sent again by !retry: it may be what was just removed
             live.btw = []  # nor passed along with the next /btw
             self._save()
-        await self.t.send(chat.room_id, said, notice=True)
+        if await self.t.send(chat.room_id, said, notice=True, keep=not cut_off) and cut_off:
+            self._own_done(chat, command)
         return True
+
+    def _own_done(self, chat: Chat, command: dict[str, Any]) -> None:
+        """This command of the chat waits no longer. One that was cut off stays until the chat has heard of it: now, or
+        after the restart (_left_over)."""
+        chat.own_pending[:] = [c for c in chat.own_pending if c is not command]
+        self._save()
 
     async def _fresh_resident(self, chat: Chat, fresh: str, now: float) -> None:
         """Once a day, after the fresh_daily time, the chat's next message starts a new conversation. A chat that is
@@ -2086,6 +2109,10 @@ class Bridge(NotifyControls, Posts):
         # cancelling a program that is still starting)
         if self._starting:
             await asyncio.wait(list(self._starting), timeout=STOP_CONFIRM)
+        for task in self._own_running:
+            task.cancel()  # a chat's own command: it can take 15 minutes, and the chat is told now that it was cut off
+        if self._own_running:
+            await asyncio.wait(list(self._own_running), timeout=STOP_CONFIRM)
         # All at once: one after another could outlast the service manager's stop timeout
         await asyncio.gather(*(self._stop_session(live, everything=True) for live in list(self.live.values())),
                              return_exceptions=True)

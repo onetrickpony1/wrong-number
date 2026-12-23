@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -10,7 +11,7 @@ from types import SimpleNamespace
 import nio
 import pytest
 
-from wrong_number import control
+from wrong_number import control, own_commands
 from wrong_number.config import State
 from wrong_number.matrix import MatrixTransport
 from wrong_number.posts import MOST
@@ -20,6 +21,10 @@ PROGRAM = """
 import json, os, sys, time
 with open("taps", "a") as fh:
     fh.write(json.dumps([*sys.argv[1:], os.environ["WRONG_NUMBER_CHAT"], os.environ["WRONG_NUMBER_ASKED_AT"]]) + "\\n")
+if os.path.exists("pid"):
+    open("pid", "w").write(str(os.getpid()))
+while os.path.exists("wait"):
+    time.sleep(0.05)
 if os.path.exists("slow"):
     time.sleep(30)
 if os.path.exists("say"):
@@ -158,6 +163,57 @@ def test_a_tap_cut_off_by_a_restart_is_handed_over_again(make_bridge, tmp_path):
         b.resume_taps()
         await idle(b, t)
         assert len(taps(tmp_path)) == 2 and State(s.path).taps_waiting == []
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("how", ["by its signal", "with an exit code of its own"])
+def test_a_tap_whose_program_the_service_manager_stopped_is_handed_over_again(make_bridge, tmp_path, how):
+    if sys.platform == "win32" and how == "by its signal":
+        pytest.skip("Windows has no such signals")
+
+    async def go():
+        b, t, s, room = await opened(make_bridge, tmp_path)
+        post = (await b.post("box", "Add it?", react=["👍"]))["post"]
+        said = len(t.sent)
+        (tmp_path / "pid").touch()
+        (tmp_path / "slow" if how == "by its signal" else tmp_path / "wait").touch()
+        await b.on_reaction(room, OWNER, post, "👍", reaction="$r")
+        await t.until(lambda: len(taps(tmp_path)) == 1 and (tmp_path / "pid").read_text())
+        if how == "by its signal":
+            os.kill(int((tmp_path / "pid").read_text()), signal.SIGTERM)  # first the program, and wrong-number after
+            await asyncio.sleep(0.5)
+            await b.shutdown()
+        else:
+            await b.shutdown()
+            (tmp_path / "fail").touch()
+            (tmp_path / "wait").unlink()
+        await t.until(lambda: not b._tasks)
+        assert len(State(s.path).taps_waiting) == 1 and len(t.sent) == said
+        for file in ("slow", "fail"):
+            (tmp_path / file).unlink(missing_ok=True)
+        b, t, s = make_bridge()  # the next start
+        b.cfg.resident = [{"name": "box", "folder": str(tmp_path),
+                           "on_reaction": f"{sys.executable} {tmp_path / 'tapped.py'} tapped"}]
+        b.resume_taps()
+        await idle(b, t)
+        assert len(taps(tmp_path)) == 2 and State(s.path).taps_waiting == [] and not t.sent
+    asyncio.run(go())
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no such signals")
+def test_a_tap_whose_program_somebody_stopped_is_a_failure(make_bridge, tmp_path, monkeypatch):
+    monkeypatch.setattr(own_commands, "STOP_WAIT", 0.2)
+
+    async def go():
+        b, t, s, room = await opened(make_bridge, tmp_path)
+        post = (await b.post("box", "Add it?", react=["👍"]))["post"]
+        (tmp_path / "pid").touch()
+        (tmp_path / "slow").touch()
+        await b.on_reaction(room, OWNER, post, "👍", reaction="$r")
+        await t.until(lambda: len(taps(tmp_path)) == 1 and (tmp_path / "pid").read_text())
+        os.kill(int((tmp_path / "pid").read_text()), signal.SIGTERM)  # wrong-number itself goes on
+        await idle(b, t)
+        assert "failed (exit code -15)" in t.texts(room)[-1] and len(taps(tmp_path)) == 1
     asyncio.run(go())
 
 

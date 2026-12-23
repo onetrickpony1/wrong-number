@@ -19,7 +19,7 @@ import signal
 import subprocess
 import sys
 import tempfile
-from typing import IO, Any
+from typing import IO, Any, Callable
 
 from . import render
 from .session import _system32
@@ -28,7 +28,15 @@ log = logging.getLogger(__name__)
 
 TIMEOUT = 15 * 60  # seconds
 OUTPUT_MAX = 6000  # characters posted
+# Exit codes of a program told to stop (SIGHUP, SIGINT, SIGTERM; as a shell passes them on; Ctrl+C on Windows)
+TOLD_TO_STOP = {-1, -2, -15, 129, 130, 143, 0xC000013A}
+STOP_WAIT = 3  # seconds to find out that wrong-number was told to stop as well
 WORD = re.compile(r"[a-z][a-z0-9_-]{0,30}")
+
+
+class CutOff(Exception):
+    """The program ended without doing all it had to, because wrong-number is being stopped. str() says so, for the
+    chat."""
 
 
 def program_of(line: Any, what: str = "") -> list[str]:
@@ -63,9 +71,10 @@ def commands_of(entry: Any) -> dict[str, list[str]]:
 
 
 async def run(argv: list[str], cwd: str, env: dict[str, str], timeout: float = TIMEOUT,
-              silent: bool = False) -> str:
+              silent: bool = False, stopping: Callable[[], bool] = lambda: False) -> str:
     """Runs the program and returns what to post: what it printed, and why it failed if it did. silent: "" when it went
-    well and printed nothing, not "Done.".
+    well and printed nothing, not "Done.". stopping: whether wrong-number is being stopped; a program that fails then
+    raises CutOff, as whatever stops a service stops its programs too, often before wrong-number hears of it.
 
     It is over when the program itself ends. What it prints goes to files, not pipes: a pipe stays open for as long as
     something it left running in the background holds it, and that may go on, printing too, after this has returned."""
@@ -96,12 +105,27 @@ async def run(argv: list[str], cwd: str, env: dict[str, str], timeout: float = T
             raise
         text = _printed(out)
         if proc.returncode:
+            if await _stopped_too(proc.returncode, stopping):
+                raise CutOff(_joined(text, cut_off(name)))
             why = _last_line(err)
             return _joined(text, f"⚠️ `{name}` failed (exit code {proc.returncode})" + (f": {why}" if why else "."))
         return text or ("" if silent else "Done.")
     finally:
         for file in files:
             file.close()
+
+
+def cut_off(name: str) -> str:
+    return (f"⚠️ `{name}` was cut off, as wrong-number was stopped. It may be half done. Send the command again if it "
+            "still has to run.")
+
+
+async def _stopped_too(code: int, stopping: Callable[[], bool]) -> bool:
+    """Whether a program that failed did so because wrong-number is being stopped."""
+    end = asyncio.get_running_loop().time() + (STOP_WAIT if code in TOLD_TO_STOP else 0)
+    while not stopping() and asyncio.get_running_loop().time() < end:
+        await asyncio.sleep(0.05)
+    return stopping()
 
 
 def _output_file() -> tuple[IO[bytes], IO[bytes]]:

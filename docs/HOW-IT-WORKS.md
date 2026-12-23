@@ -885,10 +885,12 @@ follows as a quiet reply.
 
 A reaction first counts for a waiting question of Claude's, as always. Otherwise it counts when you sent it, on such a
 post, with one of the reactions offered. It goes into `taps_waiting` in `state.json` and stays there until the chat's
-`on_reaction` program has ended, so a restart in between doesn't lose it. A reaction you take away reaches the bridge as
-a deletion of that reaction's event, which is why your reactions' event IDs are kept. `/react` (`wrong-number react`)
-makes the bot's own reactions under a post exactly the ones given, by adding what is missing and deleting the others. It
-never changes which reactions count as a tap.
+`on_reaction` program has ended, so a restart in between doesn't lose it. A service manager stops the program at the
+same moment as wrong-number, so a program that fails while wrong-number is stopping counts as cut off too, and its tap
+stays (after an exit code that means "told to stop", up to 3 seconds are spent finding out). A reaction you take away
+reaches the bridge as a deletion of that reaction's event, which is why your reactions' event IDs are kept. `/react`
+(`wrong-number react`) makes the bot's own reactions under a post exactly the ones given, by adding what is missing
+and deleting the others. It never changes which reactions count as a tap.
 
 ## Code map
 

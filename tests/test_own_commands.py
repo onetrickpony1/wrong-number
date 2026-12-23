@@ -1,6 +1,8 @@
 """A resident chat's own commands: `!word` runs a program with Claude stopped, only for you and only in that chat."""
 import asyncio
 import json
+import os
+import signal
 import sys
 import time
 
@@ -128,6 +130,10 @@ def test_a_command_cut_off_by_a_restart_is_said_and_not_run_again(make_bridge, t
             command = asyncio.create_task(b.on_message(room, OWNER, "!tidy"))
             await running.wait()
         saved = s.path.read_text()  # what a power cut would leave
+
+        async def away(*a, **kw):
+            return ""  # the chat server is out of reach too, so it is only said after the restart
+        monkeypatch.setattr(t, "send", away)
         command.cancel()
         await asyncio.gather(command, return_exceptions=True)
         await b.shutdown()
@@ -196,6 +202,28 @@ def test_commands_a_fresh_start_and_messages_go_in_the_order_you_sent_them(make_
         assert [x.split(".")[0] for x in said] == ["held done", 'ran ["first", "before"]', "Fresh session",
                                                    "echo:a new subject", 'ran ["first", "after"]']
         await b.shutdown()
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("how", ["shutdown", "service manager"])
+def test_one_cut_off_as_wrong_number_stops_says_so_and_isnt_run_again(make_bridge, tmp_path, monkeypatch, how):
+    if sys.platform == "win32" and how == "service manager":
+        pytest.skip("Windows has no such signals")
+
+    async def go():
+        b, t, s, room = await opened(make_bridge, tmp_path, monkeypatch)
+        (tmp_path / "tidy.py").write_text("import os, time; open('pid', 'w').write(str(os.getpid())); time.sleep(60)")
+        run = asyncio.create_task(b.on_message(room, OWNER, "!tidy"))
+        await t.until(lambda: (tmp_path / "pid").exists() and (tmp_path / "pid").read_text())
+        if how == "service manager":
+            os.kill(int((tmp_path / "pid").read_text()), signal.SIGTERM)
+        begun = time.monotonic()
+        await b.shutdown()
+        await asyncio.gather(run, return_exceptions=True)
+        assert time.monotonic() - begun < 10
+        said = [x for x in t.texts(room) if "was cut off" in x]
+        assert len(said) == 1 and "may be half done" in said[0] and "exit code" not in " ".join(t.texts(room))
+        assert not s.chats[room].own_pending  # and isn't said again after the restart
     asyncio.run(go())
 
 
