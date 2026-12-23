@@ -378,6 +378,12 @@ def private_dir(path: Path) -> Path:
     return path
 
 
+def sendable_name(path: str | Path) -> str:
+    """The file's name as text that can be sent and shown. On Linux a name can hold bytes that aren't valid UTF-8 (from
+    an old archive or disk): each becomes "\ufffd"."""
+    return os.fsencode(os.path.basename(path)).decode("utf-8", "replace")
+
+
 def safe_name(name: str, max_bytes: int = 120) -> str:
     """A file or folder name that is safe on every OS, cut to fit in max_bytes of UTF-8."""
     # Brackets too: the saved path is quoted to Claude inside [ ... ]

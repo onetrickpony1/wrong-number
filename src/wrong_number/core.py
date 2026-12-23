@@ -23,7 +23,7 @@ from typing import Any, AsyncIterator, Callable, NamedTuple, Protocol
 
 from . import context, own_commands, places, polls, quotes, registry, render, screenshot, search, titles
 from .activity import Activity, Subagent
-from .config import Chat, Config, State, chat_files_folder, private_dir, safe_name, write_new
+from .config import Chat, Config, State, chat_files_folder, private_dir, safe_name, sendable_name, write_new
 from .mirror import project_folder
 from .notifying import LOBBY_NOTIFY_COMMANDS, NOTIFY_COMMANDS, NotifyControls
 from .posts import QUIET, Posts
@@ -593,13 +593,14 @@ class _Tee:
     async def send_file(self, room_id: str, path: str, caption: str = "", voice_seconds: float | None = None,
                         fileobj: Any = None) -> str:
         event_id = await self._inner.send_file(room_id, path, caption, voice_seconds=voice_seconds, fileobj=fileobj)
+        name = sendable_name(path)
         live = self._bridge.live.get(room_id)
         if live is not None and live.waiting:
             live.prompt_buried = True
         if room_id in self._bridge.feeds:
-            self._bridge.feeds[room_id].add("file", f"{os.path.basename(path)}" + (f": {caption}" if caption else ""), event_id or "")
+            self._bridge.feeds[room_id].add("file", name + (f": {caption}" if caption else ""), event_id or "")
         what = "a voice message" if voice_seconds is not None else "a file"
-        self._bridge.remember(room_id, event_id, quotes.BOT, quotes.file_text(what, os.path.basename(path), path, caption))
+        self._bridge.remember(room_id, event_id, quotes.BOT, quotes.file_text(what, name, path, caption))
         return event_id
 
 

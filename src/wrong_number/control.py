@@ -234,6 +234,8 @@ async def start_control(bridge: "Bridge", state: State):
                                           voice=bool(body.get("voice")))
             except LookupError as exc:
                 return 404, {"error": str(exc)}
+            except ValueError as exc:  # else the connection would close without an answer
+                return 400, {"error": str(exc)}
             except RuntimeError as exc:
                 return 502, {"error": str(exc)}
             return 200, {"ok": True, "room": room}
@@ -245,6 +247,8 @@ async def start_control(bridge: "Bridge", state: State):
             return 404, {"error": str(exc)}
         except PermissionError as exc:
             return 403, {"error": str(exc)}
+        except ValueError as exc:
+            return 400, {"error": str(exc)}
         except RuntimeError as exc:
             return 502, {"error": str(exc)}
         return 200, {"ok": True, "room": room}

@@ -1,5 +1,6 @@
 """MatrixTransport media, invites and uploads: the owner-facing trust boundary, with a local web server and mocks."""
 import asyncio
+import json
 import os
 import sys
 from pathlib import Path
@@ -8,6 +9,7 @@ import nio
 import pytest
 from aiohttp import web
 
+from wrong_number import control
 from wrong_number.config import Chat, State
 from wrong_number.matrix import MatrixTransport
 
@@ -399,6 +401,36 @@ def test_send_file_uses_the_already_opened_file_the_bridge_checked(tr, tmp_path)
         run(tr.send_file("!r:test", str(f), fileobj=fh))
     assert up.calls[0][3] == f.read_bytes()
     assert sent[0][2]["msgtype"] == "m.image"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="only Linux keeps names that aren't valid UTF-8")
+def test_a_name_that_is_not_utf8_is_sent_as_far_as_it_can_be_read(tr, make_bridge, tmp_path):
+    f = Path(os.fsdecode(os.fsencode(tmp_path) + b"/caf\xe9.txt"))  # saved in Latin-1
+    f.write_text("data")
+    up = Upl()
+    tr.client.upload = up.upload
+    sent = capture(tr)
+
+    async def go():
+        b, t, s = make_bridge()
+        t.send_file = tr.send_file
+        s.chats["!r:test"] = Chat(room_id="!r:test", name="work", cwd="")
+        feed = b.feed("!r:test")
+        s.path = State().path
+        server = await control.start_control(b, s)
+        lock = control.acquire_run_lock()
+        try:
+            for more in ({}, {"details": True}):
+                made = await asyncio.to_thread(control.send_file, s, str(f), "work", "the menu", **more)
+                assert made["room"] == "!r:test"
+        finally:
+            server.close()
+            lock.close()
+        json.dumps(feed.items, ensure_ascii=False).encode()  # what is kept of it can be shown and quoted
+        b.remembered.get("!r:test", "$sent")[1].split(", saved at")[0].encode()
+    run(go())
+    assert [c[:2] for c in up.calls] == [("text/plain", "caf\ufffd.txt")] * 2 and up.calls[0][3] == b"data"
+    assert sent[0][2]["filename"] == "caf\ufffd.txt" and sent[0][2]["body"] == "the menu"
 
 
 def test_send_voice_message_is_marked_as_voice(tr, tmp_path):

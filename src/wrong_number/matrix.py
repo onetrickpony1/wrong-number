@@ -58,7 +58,7 @@ from nio import (
 )
 
 from . import polls, render
-from .config import Config, State, private_dir, safe_name, write_new
+from .config import Config, State, private_dir, safe_name, sendable_name, write_new
 
 log = logging.getLogger(__name__)
 
@@ -369,17 +369,18 @@ class MatrixTransport:
                         fileobj=None) -> str:
         """Upload and post a file. fileobj: the file already opened and checked by the bridge."""
         p = Path(path)
-        mime = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
+        name = sendable_name(p)
+        mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
         if fileobj is not None:
             size = os.fstat(fileobj.fileno()).st_size
             fileobj.seek(0)
-            resp, _keys = await self.client.upload(fileobj, content_type=mime, filename=p.name, filesize=size)
+            resp, _keys = await self.client.upload(fileobj, content_type=mime, filename=name, filesize=size)
         else:
             size = p.stat().st_size
             with p.open("rb") as fh:
-                resp, _keys = await self.client.upload(fh, content_type=mime, filename=p.name, filesize=size)
+                resp, _keys = await self.client.upload(fh, content_type=mime, filename=name, filesize=size)
         if not isinstance(resp, UploadResponse):
-            log.warning("upload of %s failed: %s", p.name, resp)
+            log.warning("upload of %s failed: %s", name, resp)
             return ""
         kind = mime.split("/")[0]
         msgtype = {"image": "m.image", "audio": "m.audio", "video": "m.video"}.get(kind, "m.file")
@@ -388,7 +389,7 @@ class MatrixTransport:
             dims = _image_size(p)
             if dims:
                 info["w"], info["h"] = dims
-        content = {"msgtype": msgtype, "body": p.name, "filename": p.name, "url": resp.content_uri, "info": info}
+        content = {"msgtype": msgtype, "body": name, "filename": name, "url": resp.content_uri, "info": info}
         if caption:
             # Matrix captions: body is the caption when filename is set
             content["body"] = caption
