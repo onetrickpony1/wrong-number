@@ -123,6 +123,10 @@
   restarts with it once it is idle and the conversation carries on. `!effort` shows it, `!effort default` resets it.
 
 ### Fixes
+- **Your own commands and taps start on Windows.** A program written with a normal path (`C:\Tools\box.exe`) lost its
+  backslashes and couldn't be started (#74).
+- **`--json` works with emoji on Windows.** `notify` and `send` posted the message and then crashed when a program read what
+  they print, so it could be posted twice (#119).
 - A `wrong-number notify` into a chat during quiet hours is now in the summary when they end, so a message that
   came silently at night isn't missed.
 - A resident chat's own picture that failed to upload is tried again the next minute, instead of never.

@@ -128,3 +128,10 @@ def test_the_table_survives_saving_the_config(tmp_path):
     save_config(load_config(path), path)
     cfg = load_config(path)
     assert isinstance(cfg, Config) and own_commands.commands_of(cfg.resident[0])["forget"][1:] == ["forget"]
+
+
+def test_a_windows_path_keeps_its_backslashes(monkeypatch):
+    monkeypatch.setattr(own_commands.os, "name", "nt")
+    monkeypatch.setattr(own_commands.os.path, "expanduser", lambda p: p)
+    assert own_commands.program_of(r"C:\Tools\box.exe tapped") == [r"C:\Tools\box.exe", "tapped"]
+    assert own_commands.program_of(r'"C:\Program Files\Box\box.exe" tapped') == [r"C:\Program Files\Box\box.exe", "tapped"]

@@ -30,9 +30,12 @@ WORD = re.compile(r"[a-z][a-z0-9_-]{0,30}")
 def program_of(line: Any, what: str = "") -> list[str]:
     """A program and its first arguments, from a line in config.toml. [] when there is none or it isn't usable."""
     try:
-        argv = shlex.split(line) if isinstance(line, str) else []
+        # Windows paths use backslashes, which POSIX splitting would read as escapes (and which it leaves the quotes on)
+        argv = shlex.split(line, posix=os.name != "nt") if isinstance(line, str) else []
     except ValueError:
         argv = []
+    if os.name == "nt":
+        argv = [w[1:-1] if len(w) > 1 and w[0] == w[-1] and w[0] in "\"'" else w for w in argv]
     if not argv:
         if line and what:
             log.warning("skipping %s: it must be the program it runs", what)

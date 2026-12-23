@@ -1,6 +1,7 @@
 """Reactions under a program's post: the owner's tap runs the chat's program, and the program can change them later."""
 import asyncio
 import json
+import os
 import subprocess
 import sys
 import time
@@ -180,7 +181,8 @@ def test_old_posts_are_forgotten_and_a_broken_state_is_read(make_bridge, tmp_pat
 
 def test_the_command_line_from_end_to_end(make_bridge, tmp_path):
     def wn(*args):
-        ran = subprocess.run([sys.executable, "-m", "wrong_number", *args], capture_output=True, text=True, timeout=60)
+        ran = subprocess.run([sys.executable, "-m", "wrong_number", *args], capture_output=True, encoding="utf-8", timeout=60,
+                             env={**os.environ, "PYTHONIOENCODING": "cp1252"})  # as on Windows
         return ran.returncode, ran.stdout, ran.stderr
 
     async def go():

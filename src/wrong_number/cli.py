@@ -273,7 +273,7 @@ def cmd_notify(args: argparse.Namespace) -> int:
         print(f"wrong-number notify: {exc}", file=sys.stderr)
         return 1
     if args.json:
-        print(json.dumps({k: made.get(k) for k in ("room", "post", "reactions")}, ensure_ascii=False))
+        print(json.dumps({k: made.get(k) for k in ("room", "post", "reactions")}))
     return 0
 
 
@@ -312,7 +312,7 @@ def cmd_send(args: argparse.Namespace) -> int:
         print(f"wrong-number send: {exc}", file=sys.stderr)
         return 1
     if args.json:
-        print(json.dumps({k: made.get(k) for k in ("room", "post", "reactions")}, ensure_ascii=False))
+        print(json.dumps({k: made.get(k) for k in ("room", "post", "reactions")}))
     return 0
 
 
@@ -520,6 +520,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    for out in (sys.stdout, sys.stderr):  # to a file or a program, Windows writes its old encoding, which has no emoji
+        if out is not None and hasattr(out, "reconfigure") and not out.isatty():
+            out.reconfigure(encoding="utf-8")
     parser = build_parser()
     args = parser.parse_args(argv)
     if not getattr(args, "func", None):
