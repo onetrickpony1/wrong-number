@@ -52,6 +52,7 @@ LOBBY_NOTIFY_COMMANDS = {"quiet", "status"}  # the lobby words lobby_more answer
 BUZZ_WORDS = {"done": "done", "end": "done", "all": "all", "every": "all", "default": "", "reset": "", "off": ""}
 AWAY_LINES = 8  # chats listed in the summary after quiet hours; the rest are counted
 AWAY_CHATS = 100  # chats remembered in detail during one quiet stretch
+LOBBY = "lobby"  # its place among those chats, whichever room is the lobby (`clear` makes a new one)
 
 
 def parse_quiet(text: str) -> str | None:
@@ -298,18 +299,19 @@ class NotifyControls:
 
     def note_away(self, chat: Any, kind: str) -> None:
         """Remember for the summary after quiet hours: kind is "done" (a turn ended), "asked" (a question waits
-        for you), "closed", "error" or "notified" (a message from a program). Only during quiet hours, and not for
-        a chat on `!mute all`."""
-        if chat is None or not self.quiet_now() or getattr(chat, "mute", "") == "all":
+        for you), "closed", "error" or "notified" (a message from a program). chat: None for the lobby. Only during
+        quiet hours, and not for a chat on `!mute all`."""
+        if not self.quiet_now() or getattr(chat, "mute", "") == "all":
             return
+        room = chat.room_id if chat is not None else LOBBY
         away = self.state.away
         away["on"] = True
         chats = away.get("chats")
         if not isinstance(chats, dict):
             chats = away["chats"] = {}
-        entry = chats.get(chat.room_id)
+        entry = chats.get(room)
         if not isinstance(entry, dict):
-            if len(chats) >= AWAY_CHATS:
+            if len(chats) >= AWAY_CHATS and chat is not None:
                 # Only counted, once per chat, so the summary stays bounded
                 extra = away.get("extra")
                 if not isinstance(extra, list):
@@ -318,8 +320,8 @@ class NotifyControls:
                     extra.append(chat.room_id)
                     self._save()
                 return
-            entry = chats[chat.room_id] = {}
-        entry["name"] = chat.name
+            entry = chats[room] = {}
+        entry["name"] = chat.name if chat is not None else "Lobby"
         if kind == "closed":
             entry["closed"] = True
         else:
@@ -366,13 +368,14 @@ class NotifyControls:
             if not bits:
                 continue
             name = render.plain(entry.get("name") or (chat.name if chat else "chat"), 60)
-            label = f"**{name}**" if closed else f"[{name}]({room_link(room)})"
+            label = "**In the lobby**" if room == LOBBY else f"**{name}**" if closed else f"[{name}]({room_link(room)})"
             last = entry.get("last")
-            rows.append((0 if waiting else 1, -(last if isinstance(last, (int, float)) else 0),
+            # The lobby next: `status`, which shows what doesn't fit here, doesn't have its messages
+            rows.append((0 if waiting else 1 if room == LOBBY else 2, -(last if isinstance(last, (int, float)) else 0),
                          f"- {label}: " + ", ".join(bits)))
         if not rows:
             return ""
-        rows.sort(key=lambda r: r[:2])  # waiting first, then the most recent
+        rows.sort(key=lambda r: r[:2])  # waiting first, then the lobby, then the most recent
         lines = ["🌅 **While it was quiet:**"] + [r[2] for r in rows[:AWAY_LINES]]
         extra = self.state.away.get("extra")
         more = max(0, len(rows) - AWAY_LINES) + (len(extra) if isinstance(extra, list) else 0)

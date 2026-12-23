@@ -1574,7 +1574,7 @@ class Bridge(NotifyControls, Posts):
             if fallback:
                 text = fallback  # the voice message and Claude get the words that are in the chat too
                 await self.t.edit(room, event_id, render.split_message(head + text + foot)[-1], notice=notice)
-        if notice and chat is not None:
+        if notice:
             self.note_away(chat, "notified")  # quiet hours: the summary afterwards says it came
         if voice and self.buzzes(chat, "reply"):  # under a plain !mute the text above still buzzes
             if self.speaker is None:

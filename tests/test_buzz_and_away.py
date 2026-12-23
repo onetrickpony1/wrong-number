@@ -292,11 +292,37 @@ def test_messages_from_programs_in_quiet_hours_are_in_the_summary(make_bridge, m
         room = "!room1:test"
         await b.notify(room, "📧 Important, to me: Bank: card blocked.")
         await b.notify(room, "⏰ Pills")
-        await b.notify("", "backup done")  # the lobby: seen there anyway
+        await b.notify("", "backup failed")
         now["on"] = False
         await b.check_quiet()
         text = next(x for r, x, n in t.sent if r == s.lobby and "While it was quiet" in x)
         assert any("[butler](https://matrix.to/#/!room1:test)" in x and "2 messages from programs" in x
                    for x in text.split("\n"))
+        assert "- **In the lobby**: 📣 1 message from a program" in text.split("\n")
+        await b.shutdown()
+    run(go())
+
+
+def test_messages_in_the_lobby_alone_make_a_summary_that_buzzes(make_bridge, monkeypatch):
+    now = clock(monkeypatch, on=True)
+
+    async def go():
+        b, t, s = make_bridge()
+        s.quiet = "23:00-08:00"
+        s.chats["!gone:test"] = Chat(room_id="!gone:test", name="gone", cwd="", closed=True)
+        for n in range(notifying.AWAY_CHATS + 3):  # a busy night hides neither
+            s.chats[f"!x{n}:test"] = Chat(room_id=f"!x{n}:test", name=f"x{n}", cwd="")
+            b.note_away(s.chats[f"!x{n}:test"], "done")
+        await b.notify("", "backup failed")
+        await b.notify("gone", "checks passed")  # for a chat that has closed: it is in the lobby too
+        assert all(n for r, x, n in t.sent)
+        s.lobby = "!lobby2:test"  # `clear`
+        now["on"] = False
+        await b.check_quiet()
+        room, text, notice = t.sent[-1]
+        assert room == s.lobby and notice is False
+        assert text.split("\n")[1] == "- **In the lobby**: 📣 2 messages from programs"
+        await b.notify("", "in the daytime")
+        assert s.away == {}
         await b.shutdown()
     run(go())
