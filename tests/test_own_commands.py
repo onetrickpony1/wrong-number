@@ -222,6 +222,10 @@ def test_edits_typos_the_computer_and_other_chats_dont_run_it(make_bridge, tmp_p
     asyncio.run(go())
 
 
+def python(tmp_path, code, **kw):
+    return asyncio.run(own_commands.run([sys.executable, "-c", code], str(tmp_path), {}, **kw))
+
+
 def test_a_program_that_fails_or_hangs_says_so(tmp_path):
     def said(*argv, **kw):
         return asyncio.run(own_commands.run(list(argv), str(tmp_path), {}, **kw))
@@ -233,6 +237,49 @@ def test_a_program_that_fails_or_hangs_says_so(tmp_path):
     code = "print('```\\n' + 'x = 1\\n' * 2000)"
     assert said(sys.executable, "-c", code).endswith("\n```\n… (cut here)")
     assert said(sys.executable, "-c", "") == "Done."
+    assert "couldn't be started" in said(sys.executable, "-c", "", "a\0b")
+
+
+@pytest.mark.parametrize("silent", [False, True])
+def test_a_failure_is_said_below_what_the_program_printed(tmp_path, silent):
+    fails = "import sys; print({}); print('a detail', file=sys.stderr); sys.exit('disk full')"
+    said = python(tmp_path, fails.format("'Looking for messages'"), silent=silent)
+    assert said.startswith("Looking for messages\n\n⚠️ `") and said.endswith("failed (exit code 1): disk full")
+    said = python(tmp_path, fails.format("'x' * 200000"), silent=silent)  # however much it printed
+    assert "… (cut here)\n\n⚠️" in said and said.endswith("disk full") and len(said) < own_commands.OUTPUT_MAX + 200
+    assert python(tmp_path, "import sys; print('odd', file=sys.stderr); print('ok')", silent=silent) == "ok"
+
+
+HELPER = """
+import pathlib, sys, time
+while not pathlib.Path("go").exists():
+    time.sleep(0.05)
+print("still going", flush=True)
+print("on both", file=sys.stderr, flush=True)
+pathlib.Path("helped").touch()
+"""
+
+
+def test_a_program_left_in_the_background_goes_on_and_holds_nothing_up(tmp_path):
+    (tmp_path / "helper.py").write_text(HELPER)
+    begun = time.monotonic()
+    said = python(tmp_path, "import subprocess, sys; subprocess.Popen([sys.executable, 'helper.py']); print('done')",
+                  timeout=20)
+    assert said == "done" and time.monotonic() - begun < 15
+    (tmp_path / "go").touch()  # and it can still print: nobody closed that on it
+    while not (tmp_path / "helped").exists() and time.monotonic() - begun < 40:
+        time.sleep(0.05)
+    assert (tmp_path / "helped").exists()
+
+
+def test_what_was_printed_before_the_time_limit_is_kept(tmp_path):
+    said = python(tmp_path, "import time; print('half way', flush=True); time.sleep(60)", timeout=3)
+    assert said.startswith("half way\n\n⚠️") and "stopped it" in said
+
+
+def test_no_output_file_is_left_behind(tmp_path, monkeypatch):
+    monkeypatch.setattr(own_commands.tempfile, "tempdir", str(tmp_path))
+    assert python(tmp_path, "print('x')") == "x" and list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.parametrize("table", [None, [], {"two words": "x"}, {"x": ""}, {"x": 3}, {"x": "'open"}])

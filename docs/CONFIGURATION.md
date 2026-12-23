@@ -91,7 +91,9 @@ there is one) and carries on with your next message, so the program may change t
 goes through a shell. Only messages from your phone run it: not edits, and not lines typed in `wrong-number open`. A
 built-in command can't be replaced. The program gets `WRONG_NUMBER_CHAT` (the room), `WRONG_NUMBER_ASKED_AT` (when
 you sent it, in seconds since 1970) and `WRONG_NUMBER_FILES` (the folder with the files you sent in the chat), and
-15 minutes.
+15 minutes. When it fails (any exit code but 0) or takes too long, the chat says so below what it printed. It is over
+when the program itself ends: something it leaves running in the background goes on and doesn't hold up the chat, but
+what that prints later isn't posted.
 
 A program can post a message with reactions to tap (`wrong-number notify --react`, see [USAGE.md](USAGE.md)). Your tap
 then runs the chat's `on_reaction` program in the chat's folder:

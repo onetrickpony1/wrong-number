@@ -18,9 +18,11 @@ import shlex
 import signal
 import subprocess
 import sys
-from typing import Any
+import tempfile
+from typing import IO, Any
 
 from . import render
+from .session import _system32
 
 log = logging.getLogger(__name__)
 
@@ -62,38 +64,80 @@ def commands_of(entry: Any) -> dict[str, list[str]]:
 
 async def run(argv: list[str], cwd: str, env: dict[str, str], timeout: float = TIMEOUT,
               silent: bool = False) -> str:
-    """Runs the program and returns what to post: what it printed, or why it failed. silent: "" when it went well and
-    printed nothing, not "Done."."""
+    """Runs the program and returns what to post: what it printed, and why it failed if it did. silent: "" when it went
+    well and printed nothing, not "Done.".
+
+    It is over when the program itself ends. What it prints goes to files, not pipes: a pipe stays open for as long as
+    something it left running in the background holds it, and that may go on, printing too, after this has returned."""
     name = os.path.basename(argv[0])
+    files: list[IO[bytes]] = []
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *argv, cwd=cwd, env={**os.environ, **env}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, start_new_session=sys.platform != "win32")
-    except OSError as exc:
-        return f"⚠️ `{name}` couldn't be started: {exc.strerror or type(exc).__name__}. Nothing was done."
+        try:
+            for _ in range(2):
+                files += _output_file()
+            out_to, out, err_to, err = files
+            proc = await asyncio.create_subprocess_exec(
+                *argv, cwd=cwd, env={**os.environ, **env}, stdin=subprocess.DEVNULL, stdout=out_to, stderr=err_to,
+                start_new_session=sys.platform != "win32")
+        except (OSError, ValueError) as exc:  # ValueError: an argument no program can be given, such as one with a NUL
+            why = getattr(exc, "strerror", None) or type(exc).__name__
+            return f"⚠️ `{name}` couldn't be started: {why}. Nothing was done."
+        out_to.close()  # the program has its own
+        err_to.close()
+        try:
+            await asyncio.wait_for(proc.wait(), timeout)
+        except asyncio.TimeoutError:
+            _kill(proc)
+            await proc.wait()
+            return _joined(_printed(out), f"⚠️ `{name}` took longer than {round(timeout / 60)} minutes, so I stopped it. "
+                                          "It may be half done.")
+        except BaseException:  # wrong-number is closing
+            _kill(proc)
+            raise
+        text = _printed(out)
+        if proc.returncode:
+            why = _last_line(err)
+            return _joined(text, f"⚠️ `{name}` failed (exit code {proc.returncode})" + (f": {why}" if why else "."))
+        return text or ("" if silent else "Done.")
+    finally:
+        for file in files:
+            file.close()
+
+
+def _output_file() -> tuple[IO[bytes], IO[bytes]]:
+    """A file for a program to print to, open for writing and, apart from that, for reading: with one position for both,
+    reading would move where the program writes. It is gone from the disk once everybody has closed it."""
+    to = tempfile.NamedTemporaryFile(prefix="wrong-number-")
     try:
-        out, err = await asyncio.wait_for(proc.communicate(), timeout)
-    except asyncio.TimeoutError:
-        _kill(proc)
-        await proc.wait()
-        return f"⚠️ `{name}` took longer than {round(timeout / 60)} minutes, so I stopped it. It may be half done."
-    except BaseException:  # wrong-number is closing
-        _kill(proc)
+        # O_TEMPORARY: Windows opens a file that deletes itself a second time only like this
+        fd = os.open(to.name, os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_TEMPORARY", 0))
+    except OSError:
+        to.close()
         raise
-    text = out.decode("utf-8", "replace").strip()
-    if not text and proc.returncode:
-        why = err.decode("utf-8", "replace").strip().splitlines()[-1:]
-        text = f"⚠️ `{name}` failed (exit code {proc.returncode})" + (f": {why[0]}" if why else ".")
-    if len(text) > OUTPUT_MAX:
-        text = render.close_fence(text[:OUTPUT_MAX].rstrip()) + "\n… (cut here)"
-    return text or ("" if silent else "Done.")
+    return to, os.fdopen(fd, "rb")
+
+
+def _printed(out: IO[bytes]) -> str:
+    text = out.read(16 * OUTPUT_MAX).decode("utf-8", "replace").strip()
+    return text if len(text) <= OUTPUT_MAX else render.close_fence(text[:OUTPUT_MAX].rstrip()) + "\n… (cut here)"
+
+
+def _last_line(err: IO[bytes]) -> str:
+    err.seek(max(0, err.seek(0, os.SEEK_END) - 4096))
+    return "".join(err.read().decode("utf-8", "replace").strip().splitlines()[-1:])[:500]
+
+
+def _joined(text: str, warning: str) -> str:
+    return f"{render.close_fence(text)}\n\n{warning}" if text else warning
 
 
 def _kill(proc: asyncio.subprocess.Process) -> None:
+    """Stops the program and what it started."""
     try:
         if sys.platform == "win32":
-            proc.kill()
+            subprocess.run([_system32("taskkill.exe"), "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+            proc.kill()  # if that didn't work
         else:
             os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError:
+    except OSError:  # it has ended
         pass
