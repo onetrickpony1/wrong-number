@@ -5,6 +5,7 @@ import time
 import nio
 import pytest
 
+from wrong_number import core
 from wrong_number.matrix import PLACES_KEEP, MatrixTransport
 
 OWNER = "@me:test"
@@ -372,5 +373,36 @@ def test_without_the_rooms_order_the_time_given_decides(make_bridge, tmp_path):
         assert b.live[ROOM].waiting
         await b.on_message(ROOM, OWNER, "yes", sent=time.time())
         await t.wait_for(lambda: "allow:" in t.texts(ROOM))
+        await b.shutdown()
+    run(go())
+
+
+def test_a_yes_from_before_the_question_never_counts_even_at_the_same_time_on_the_clock(make_bridge, monkeypatch):
+    """Without the room's order. The computer's clock can stand still: on Windows it moves in steps of about 15 ms."""
+    class StoppedClock:
+        def __getattr__(self, name):
+            return getattr(time, name)
+
+        def monotonic(self):
+            return 1000.0
+
+    async def go():
+        monkeypatch.setattr(core, "time", StoppedClock())
+        b, t, s = make_bridge()
+        await b.on_message(s.lobby, OWNER, "new c")
+        inbox = b._inbox.setdefault(ROOM, asyncio.Lock())
+        await inbox.acquire()  # a file is still coming in, so the "yes" waits its turn
+        early = asyncio.create_task(b.on_message(ROOM, OWNER, "yes"))
+        live = b._live(s.chats[ROOM])
+        await t.until(lambda: live.coming)
+        question = asyncio.create_task(b._ask_permission(live, "Bash", {"command": "echo hi"}))
+        await t.until(lambda: live.waiting)
+        inbox.release()
+        await early
+        assert live.waiting and not question.done()
+        await t.wait_for(lambda: "echo:yes" in t.texts(ROOM))  # it went to Claude as a message
+        live.prompt_buried = False
+        await b.on_message(ROOM, OWNER, "yes")  # one sent after the question does count
+        assert (await question).allow
         await b.shutdown()
     run(go())

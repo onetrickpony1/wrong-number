@@ -11,6 +11,7 @@ import contextlib
 import difflib
 import json
 import logging
+import math
 import os
 import re
 import shlex
@@ -447,7 +448,7 @@ def _file_type(mimetype: str, name: str) -> str:
 class Message:
     """Something for Claude, from when it came until it is handed over (Live.coming, then Live.held)."""
 
-    arrived: float  # monotonic: a !stop after it drops it
+    arrived: float  # Bridge._moment: a !stop after it drops it
     content: str | list[dict[str, Any]] = ""
     voice: bool = False
     program: bool = False  # from a program (notify --wake), not from you
@@ -523,7 +524,7 @@ class Live:
 class Came(NamedTuple):
     """When a message of yours came, to tell whether it was sent after a question."""
 
-    arrived: float  # when the bridge got it (monotonic)
+    arrived: float  # when the bridge got it (Bridge._moment)
     event_id: str = ""
     sent: float = 0.0  # when you sent it, as the transport was told (0: not known)
     local: bool = False  # typed in `wrong-number open`
@@ -643,6 +644,7 @@ class Bridge(NotifyControls, Posts):
         self.usage: dict[str, Any] = {}
         self._start_lock = asyncio.Lock()
         self.answer_gap = ANSWER_GAP
+        self._last_moment = 0.0
         self.trust = Trust(self)  # !trust, per chat, in memory only
         # (room, event) of every message someone else edited or deleted, newest last, bounded. Kept whether or
         # not a question is waiting, so a change that arrives before the question is up (an attached diff
@@ -671,7 +673,7 @@ class Bridge(NotifyControls, Posts):
         unless terminal_answers is on it never answers a question and only runs harmless commands."""
         if sender != self.cfg.owner:
             return
-        arrived = time.monotonic()
+        arrived = self._moment()
         came = Came(arrived, event_id, sent, local=origin == "terminal")
         sent = min(sent or time.time(), time.time())
         text = text.strip()
@@ -822,6 +824,12 @@ class Bridge(NotifyControls, Posts):
             self.remembered.add(room_id, reply_to, role, body)
         return quotes.frame(role, body, text)
 
+    def _moment(self) -> float:
+        """time.monotonic(), but always later than the one before. That clock can stand still (on Windows it moves in
+        steps of about 15 ms), and which came first, a message, a question or a !stop, must not hang on that."""
+        self._last_moment = max(time.monotonic(), math.nextafter(self._last_moment, math.inf))
+        return self._last_moment
+
     def _since_question(self, live: Live, came: Came) -> float | None:
         """How many seconds after the waiting question a message was sent. None: before it, or that can't be told.
         The server's order and times decide (see MatrixTransport.seconds_after), never the computer's clock against
@@ -916,7 +924,7 @@ class Bridge(NotifyControls, Posts):
         if not event_id:
             return
         self._spawn(self._mark_prompt(live, old, live.prompt_text, "■ Asked again below."))
-        live.prompt_event, live.prompt_at, live.prompt_buried = event_id, time.monotonic(), False
+        live.prompt_event, live.prompt_at, live.prompt_buried = event_id, self._moment(), False
         live.prompt_clock = time.time()
         for key in live.prompt_keys:
             try:
@@ -942,7 +950,7 @@ class Bridge(NotifyControls, Posts):
         """
         if sender != self.cfg.owner:
             return
-        arrived = time.monotonic()
+        arrived = self._moment()
         if room_id in self.state.leave_due:
             await self._closed_reply(room_id)
             return
@@ -1128,7 +1136,7 @@ class Bridge(NotifyControls, Posts):
         if sub is not None:
             await self.t.send(room_id, self.subchats.view_only_note(sub), notice=True)
             return
-        arrived = time.monotonic()
+        arrived = self._moment()
         async with self._inbox.setdefault(room_id, asyncio.Lock()):
             chat = self.state.chats.get(room_id)
             if chat is None or chat.closed:
@@ -2268,7 +2276,7 @@ class Bridge(NotifyControls, Posts):
                     if not chat.closed:
                         live = self._live(chat)
                         live.last_message = (first, False)  # for !retry, as a message sent in the chat
-                        await self._to_claude(live, first, arrived=time.monotonic())
+                        await self._to_claude(live, first, arrived=self._moment())
 
             task = asyncio.create_task(start())
             self._tasks.add(task)
@@ -2492,7 +2500,7 @@ class Bridge(NotifyControls, Posts):
         if cmd == "stop":
             answered = live.waiting
             on_its_way = bool(live.coming or live.held)
-            live.stopped_at = live.user_stopped_at = time.monotonic()
+            live.stopped_at = live.user_stopped_at = self._moment()
             _stop_reply(live)
             if live.session and live.session.running and live.session.busy:
                 self._note_work(live, working=False)  # you don't wait for this reply any more
@@ -2780,7 +2788,7 @@ class Bridge(NotifyControls, Posts):
         text, voice = live.last_message
         shown = text if isinstance(text, str) else "your file"
         await self.t.send(room, f"Sending again: {render.plain(shown, 80)}", notice=True, quiet=True)
-        await self._to_claude(live, text, voice=voice, arrived=time.monotonic())
+        await self._to_claude(live, text, voice=voice, arrived=self._moment())
 
     async def _diff(self, live: Live) -> None:
         """`!diff`: what changed in the chat's folder, from git."""
@@ -2923,7 +2931,7 @@ class Bridge(NotifyControls, Posts):
             return
         # The one it was counted as while it was being read (_in_turn), if it was
         message = next((m for m in live.coming if m.arrived == arrived and m not in live.held), None)
-        message = message or Message(time.monotonic() if arrived is None else arrived)
+        message = message or Message(self._moment() if arrived is None else arrived)
         message.content, message.voice = text, voice
         message.program, message.words, message.came = program, words, arrived
         live.held.append(message)
@@ -3191,7 +3199,7 @@ class Bridge(NotifyControls, Posts):
                 self._schedule_progress(live)
 
         async def permission(name: str, tool_input: dict[str, Any], req: dict[str, Any]) -> Decision:
-            asked_at = time.monotonic()
+            asked_at = self._moment()
             if not current():
                 return Decision(False, "The chat was stopped.")
             return await self._ask_permission(live, name, tool_input, asked_at, current,
@@ -3325,7 +3333,7 @@ class Bridge(NotifyControls, Posts):
             live.prompt_event = event_id if isinstance(event_id, str) else ""
             live.prompt_keys = reactions
             live.prompt_kind = kind
-            live.prompt_at, live.prompt_clock = time.monotonic(), time.time()
+            live.prompt_at, live.prompt_clock = self._moment(), time.time()
             live.prompt_text = prompt
             live.prompt_buried = False
             asked = live.prompt_at
@@ -3745,7 +3753,7 @@ class Bridge(NotifyControls, Posts):
                 self._save()
         live.always = False
         self._drop_polls(live)
-        live.stopped_at = time.monotonic()
+        live.stopped_at = self._moment()
         _stop_reply(live)
         if session is not None and not self.closing:  # when closing, the chat hears after the restart what was cut off
             self._note_work(live, working=False)

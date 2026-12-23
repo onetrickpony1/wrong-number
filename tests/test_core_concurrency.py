@@ -4,6 +4,7 @@ import time
 
 import pytest
 
+from wrong_number import core
 from wrong_number.activity import Activity
 
 OWNER = "@me:test"
@@ -394,6 +395,53 @@ def test_stop_while_a_file_is_still_coming_in_says_stopping(make_bridge, tmp_pat
         there.set()
         await sending
         assert t.texts(room)[-1].startswith("Not sent to Claude") and b.live[room].session is None
+        await b.shutdown()
+    run(go())
+
+
+class StoppedClock:
+    """The time module, with a monotonic clock that stands still: on Windows it moves in steps of about 15 ms, so
+    things that come quickly after each other get the same time."""
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+    def monotonic(self):
+        return 1000.0
+
+
+def test_on_a_clock_that_stands_still_stop_drops_what_came_before_it_only(make_bridge, monkeypatch):
+    async def go():
+        monkeypatch.setattr(core, "time", StoppedClock())
+        b, t, s = make_bridge()
+        room, waits, place = await _starting(b, t, s, monkeypatch)
+        sending = [asyncio.create_task(b.on_message(room, OWNER, "one"))]
+        await waits.wait()
+        sending.append(asyncio.create_task(b.on_message(room, OWNER, "two")))
+        await t.until(lambda: len(b.live[room].coming) == 2)
+        await b.on_message(room, OWNER, "!stop")
+        sending.append(asyncio.create_task(b.on_message(room, OWNER, "three")))
+        await t.until(lambda: len(b.live[room].coming) == 3)
+        place.set()
+        await asyncio.gather(*sending)
+        await t.wait_for(lambda: "echo:three" in t.texts(room))
+        dropped = [x.rsplit(" ", 1)[1] for x in t.texts(room) if x.startswith("Not sent to Claude")]
+        assert dropped == ["one", "two"] and [x for x in t.texts(room) if x.startswith("echo:")] == ["echo:three"]
+        await b.shutdown()
+    run(go())
+
+
+def test_on_a_clock_that_stands_still_a_question_after_stop_is_asked(make_bridge, monkeypatch):
+    async def go():
+        monkeypatch.setattr(core, "time", StoppedClock())
+        b, t, s = make_bridge()
+        await b.on_message(s.lobby, OWNER, "new c")
+        room = s.find("c").room_id
+        await b.on_message(room, OWNER, "!stop")
+        await b.on_message(room, OWNER, "ask")
+        await t.wait_for(lambda: any("Allow Bash?" in x for x in t.texts(room)))
+        await b.on_message(room, OWNER, "yes")
+        await t.wait_for(lambda: "allow:" in t.texts(room))
         await b.shutdown()
     run(go())
 
