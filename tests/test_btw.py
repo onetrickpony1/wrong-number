@@ -114,6 +114,49 @@ def test_btw_wakes_a_sleeping_chat(make_bridge):
     run(go())
 
 
+def test_btw_after_fresh_starts_with_no_history(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        room = await chat(b, s)
+        for n in ("one", "two"):
+            await b.on_message(room, OWNER, f"/btw {n}")
+            await t.wait_for(lambda n=n: any(f"side:{n}" in x for x in answers(t, room)))
+        assert "side:two|history:1" in answers(t, room)[-1]
+        await b.on_message(room, OWNER, "!fresh")
+        await b.on_message(room, OWNER, "/btw three")
+        await t.wait_for(lambda: any("side:three" in x for x in answers(t, room)))
+        assert "side:three|history:0" in answers(t, room)[-1]
+        await b.shutdown()
+    run(go())
+
+
+def test_a_side_answer_from_before_fresh_isnt_passed_on_after_it(make_bridge):
+    """The answer comes at the very moment the conversation ends."""
+    async def go():
+        b, t, s = make_bridge()
+        room = await chat(b, s)
+        await b.on_message(room, OWNER, "hello")
+        await t.wait_for(lambda: "echo:hello" in t.texts(room))
+        live = b.live[room]
+        asked, answered = asyncio.Event(), asyncio.Event()
+
+        async def slow(question, history=None, timeout=90):
+            asked.set()
+            await answered.wait()
+            return "late answer"
+        live.session.side_question = slow
+        await b.on_message(room, OWNER, "/btw what was it called?")
+        await asked.wait()
+        await b.on_message(room, OWNER, "!fresh")
+        answered.set()
+        await t.wait_for(lambda: any("late answer" in x for x in answers(t, room)))
+        await b.on_message(room, OWNER, "/btw next")
+        await t.wait_for(lambda: any("side:next" in x for x in answers(t, room)))
+        assert "side:next|history:0" in answers(t, room)[-1]
+        await b.shutdown()
+    run(go())
+
+
 def test_btw_in_a_subagent_chat_asks_the_parent_about_it(make_bridge, monkeypatch):
     monkeypatch.setattr(subchats, "PACE", 0.01)
     monkeypatch.setattr(subchats, "CREATE_GAP", 0.01)

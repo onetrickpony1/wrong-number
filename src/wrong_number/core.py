@@ -484,7 +484,7 @@ class Live:
     first_text: str = ""  # the first message of a chat still called by its automatic name (for its title)
     title_started: bool = False
     waited: float = 0.0  # seconds this turn spent waiting for your answers (not counted as a long turn)
-    btw: list[dict[str, str]] = field(default_factory=list)  # earlier side questions and answers (/btw)
+    btw: list[dict[str, str]] = field(default_factory=list)  # this conversation's side questions and answers (/btw)
     asking_side: int = 0  # side questions in flight: the chat isn't put to sleep under them
     polls: list[Any] = field(default_factory=list)  # your polls handed to Claude, waiting for its vote
     last_message: tuple[Any, bool] | None = None  # what you last sent Claude from your phone (!retry): (content, voice)
@@ -1844,6 +1844,7 @@ class Bridge(NotifyControls, Posts):
             if had is not None and not had.exists():
                 chat.session_id, chat.fork = "", False  # the program deleted the conversation: a new one starts
             live.last_message = None  # not sent again by !retry: it may be what was just removed
+            live.btw = []  # nor passed along with the next /btw
             self._save()
         await self.t.send(chat.room_id, said, notice=True)
         return True
@@ -1876,6 +1877,7 @@ class Bridge(NotifyControls, Posts):
                 if live.session is not None:
                     await self._stop_session(live, wait_for_start=False)
                 old, chat.session_id, chat.fork = chat.session_id, "", False
+                live.btw = []  # side questions about the old conversation stay with it
         self._save()
         if old:
             await self.t.send(chat.room_id, note.format(old=old), notice=True, quiet=True)
@@ -2810,11 +2812,14 @@ class Bridge(NotifyControls, Posts):
         if about is not None:
             asked = (f"(This side question is about your subagent {about.number}, {about.kind}: "
                      f"{json.dumps(about.description, ensure_ascii=False)}.) {question}")
-        history = [{"question": h["question"][:BTW_TEXT], "response": h["response"][:BTW_TEXT]}
-                   for h in live.btw[-BTW_KEEP:]]
         live.asking_side += 1
         try:
             session = await self._wake_for_side(live)
+            # Taken now, not before the wait above: a fresh start meanwhile has put an empty list in its place. The
+            # answer goes into this same list, so one that comes in around a fresh start isn't passed on after it
+            earlier = live.btw
+            history = [{"question": h["question"][:BTW_TEXT], "response": h["response"][:BTW_TEXT]}
+                       for h in earlier[-BTW_KEEP:]]
             answer = await session.side_question(asked, history, timeout=BTW_TIMEOUT)
         except ValueError as exc:
             why = str(exc)
@@ -2839,8 +2844,8 @@ class Bridge(NotifyControls, Posts):
         if not answer or not answer.strip():
             await say("Claude gave no answer to that.")
             return
-        live.btw.append({"question": asked, "response": answer})
-        del live.btw[:-BTW_KEEP]
+        earlier.append({"question": asked, "response": answer})
+        del earlier[:-BTW_KEEP]
         await say(f"💬 **Side answer** (not part of the conversation)\n\n{answer.strip()}",
                   notice=sub or self.reply_notice(live))
 

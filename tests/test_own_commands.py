@@ -61,10 +61,15 @@ def test_it_runs_with_claude_stopped_and_the_conversation_carries_on(make_bridge
 def test_a_conversation_the_program_deleted_starts_anew(make_bridge, tmp_path, monkeypatch):
     async def go():
         b, t, s, room = await opened(make_bridge, tmp_path, monkeypatch)
+        await b.on_message(room, OWNER, "/btw what was the name of the clinic?")
+        await t.wait_for(lambda: any("history:0" in x for x in t.texts(room)))
         await b.on_message(room, OWNER, "!tidy wipe")
         assert ran(t, room) and s.chats[room].session_id == ""
         await b.on_message(room, OWNER, "!retry")
         assert not any(x == "echo:hello" for x in t.texts(room)[-1:])
+        await b.on_message(room, OWNER, "/btw and now?")  # nor are the side questions passed on
+        await t.wait_for(lambda: any("side:and now?" in x for x in t.texts(room)))
+        assert "side:and now?|history:0" in t.texts(room)[-1]
         await b.shutdown()
     asyncio.run(go())
 

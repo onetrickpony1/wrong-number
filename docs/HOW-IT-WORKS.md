@@ -140,7 +140,8 @@ in other files, so following them would mean reading more files for every mirror
 ## Side questions
 
 `/btw QUESTION` (or `!btw`) in a chat is Claude Code's side question. wrong-number sends it to the running CLI as
-a `side_question` control request, with up to 5 earlier side questions and answers from the chat as `history`.
+a `side_question` control request, with up to 5 earlier side questions and answers from the chat as `history` (none
+from before a fresh start, or from before one of a resident chat's own commands ran, which may have removed them).
 Checked with Claude Code 2.1.332: the CLI answers within a second or two, without tools and without stopping a
 running turn, and the question and answer don't join the conversation. So it works while Claude is working or a
 permission question is waiting. It never answers that question and is never queued as a message.
