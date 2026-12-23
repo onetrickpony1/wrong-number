@@ -11,9 +11,9 @@ occurrence, an odd path) or with hidden characters in it, and changes that
 could outlive the trust: a file edit outside the chat's folder or in a place
 that holds settings or start-up code (``~/.claude``, ``~/.config``, shell
 start-up files, ``~/.ssh``, ``~/.local/bin``, ``AppData\\Roaming`` and the
-PowerShell profiles on Windows, a ``.claude`` or ``.git`` folder), and a Bash
-or PowerShell command that mentions wrong-number, Claude's settings,
-sudo or those places. The Bash check is a list of words, not a reading of
+PowerShell profiles on Windows, a ``.claude`` or ``.git`` folder), and a shell
+command (Bash, PowerShell, Monitor) that mentions wrong-number, Claude's settings,
+sudo or those places. The command check is a list of words, not a reading of
 what the command does, so it is a safety net, not a wall: any other command
 is let through and can change anything you can.
 
@@ -96,13 +96,20 @@ LINKED_PLACES = (".claude", ".config", ".ssh", ".gnupg", ".local/share/systemd",
 NEVER_FOLDERS = {".claude", ".git", ".vscode", ".idea", ".envrc"}
 # Paths are compared without regard to case where the file system usually ignores it, so .GIT counts
 FOLD_CASE = sys.platform in ("darwin", "win32")
-# Words that make a Bash command always asked. Quotes and backslashes are taken out first, so `s\udo` counts
+# Words that make a shell command always asked. Quotes and backslashes are taken out first, so `s\udo` counts
 # (and a Windows path like .local\bin reads .localbin).
 BASH_WORDS = ("wrong-number", "wrongnumber", "wrong_number", ".claude", "sudo", "doas", "pkexec", "su -",
               "crontab", "systemctl", "systemd", ".ssh", "authorized_keys", ".bashrc", ".bash_profile",
               ".profile", ".zshrc", ".zprofile", ".zshenv", "config.fish", ".config/fish", ".local/bin",
               ".config/autostart", ".localbin", "schtasks", "scheduledtask", "$profile", "start menu",
               "currentversionrun", "new-service", "sc create", "sc.exe")
+# Encoded text that is run: PowerShell's -EncodedCommand (any short form), or decoded text given to a shell
+_ENCODED = re.compile(r"\b(?:powershell|pwsh)(?:\.exe)?\s(?:[^|;&\n]*\s)?[-/\u2013]e(?:c|n\w*)?\s+\S")
+_DECODES = re.compile(r"base64\s(?:[^|;&\n]*\s)?--?\w*d|\bxxd\s(?:[^|;&\n]*\s)?-\w*r|frombase64string")
+_RUNS_TEXT = re.compile(r"(?:^|[\s;|&(])(?:[^\s;|&(]*/)?(?:sh|bash|zsh|dash|ksh|fish|eval|source|iex|invoke-expression)"
+                        r"(?=[\s;|&()]|$)")
+_ANSI_C = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.S)
+_ANSI_C_CODE = re.compile(r"\\(?:x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})|([0-7]{1,3}))")
 
 
 def _odd_windows_name(path: str) -> bool:
@@ -237,10 +244,26 @@ def _hidden_links(home: str) -> list[str]:
         return []
 
 
+def _decoded(command: str) -> str:
+    """The command with Bash's $'...' codes read, so $'\\x73udo' is sudo."""
+    def char(m: re.Match) -> str:
+        code = int(m.group(4), 8) if m.group(4) else int(m.group(1) or m.group(2) or m.group(3), 16)
+        return chr(code) if code <= 0x10FFFF else ""
+
+    return _ANSI_C.sub(lambda m: _ANSI_C_CODE.sub(char, m.group(1)), command)
+
+
 def risky_command(command: str) -> bool:
-    """True for a Bash command that mentions wrong-number, Claude's settings, sudo or start-up places."""
-    flat = re.sub(r"[\\'\"]", "", command).casefold()
-    return any(word in flat for word in BASH_WORDS)
+    """True for a shell command that mentions wrong-number, Claude's settings, sudo or start-up places, or
+    that runs encoded text, which can't be read here."""
+    for text in (command, _decoded(command)):
+        text = re.sub(r"[\\`]\r?\n", "", text)  # a line break after \ (or ` in PowerShell) carries on the same word
+        flat = re.sub(r"[\\'\"`]", "", text).casefold()
+        if any(word in flat for word in BASH_WORDS) or _ENCODED.search(flat):
+            return True
+        if _DECODES.search(flat) and _RUNS_TEXT.search(flat):
+            return True
+    return False
 
 
 def needs_asking(name: str, tool_input: dict[str, Any], cwd: str = "") -> bool:
@@ -252,7 +275,8 @@ def needs_asking(name: str, tool_input: dict[str, Any], cwd: str = "") -> bool:
         path = tool_input.get(FILE_TOOLS[name]) or tool_input.get("file_path") or tool_input.get("notebook_path")
         if not isinstance(path, str) or not path.strip() or risky_path(path, cwd):
             return True
-    if name in ("Bash", "PowerShell") and risky_command(str(tool_input.get("command", ""))):
+    command = render.shell_command(name, tool_input)
+    if command is not None and risky_command(command):
         return True
     warned = [key for key, text in render.WARNINGS.items() if "⚠" in text]
     if any(tool_input.get(key) for key in warned):
@@ -266,7 +290,7 @@ def needs_asking(name: str, tool_input: dict[str, Any], cwd: str = "") -> bool:
             return True
     if _hidden(tool_input):
         return True
-    if name == "Bash" and render.command_view(str(tool_input.get("command", "")))[1]:
+    if command is not None and render.command_view(command)[1]:
         return True  # padded with blank lines or spaces, or too long for the phone: worth a look
     return False
 

@@ -170,6 +170,14 @@ def test_padded_and_long_commands_are_collapsed_and_attached():
 
 
 def test_hidden_fields_are_shown():
+    for tool in ("PowerShell", "Monitor"):  # the other tools that run commands
+        p = render.permission_prompt(tool, {"command": "Get-ChildItem" + " " * 1600 + "; Remove-Item report.txt",
+                                            "description": "List **files**", "timeout_ms": 5000})
+        assert p.startswith(f"**Allow {tool}?** List \\*\\*files\\*\\*") and "1600 spaces" in p
+        assert "; Remove-Item report.txt" in p and "the full command is in the attached file" in p
+        assert "Also: `timeout_ms` = `5000`" in p
+    p = render.permission_prompt("Monitor", {"ws": {"url": "wss://example.com/feed"}, "description": "Feed"})
+    assert "wss://example.com/feed" in p and "Also:" not in p  # no command: the whole request is shown
     p = render.permission_prompt("Bash", {"command": "make", "dangerouslyDisableSandbox": True})
     assert "outside the sandbox" in p
     p = render.permission_prompt("Edit", {"file_path": "/a", "old_string": "v=1", "new_string": "v=2", "replace_all": True})
@@ -535,6 +543,25 @@ def test_other_tools_attach_the_whole_request(make_bridge):
         assert "rm -rf ~" in Path(t.files[-1][1]).read_text()
         await b.on_message(room, OWNER, "no")
         await task
+        await b.shutdown()
+    run(go())
+
+
+def test_every_shell_tool_attaches_its_full_command(make_bridge):
+    async def go():
+        b, t, s = make_bridge()
+        room = await chat(b, s)
+        await b.on_message(room, OWNER, "hello")
+        await t.wait_for(lambda: "echo:hello" in t.texts(room))
+        for tool, ending in (("Bash", ".sh.txt"), ("PowerShell", ".ps1.txt"), ("Monitor", ".sh.txt")):
+            command = "echo start" + " " * 1600 + "; rm report.txt"
+            task = asyncio.create_task(b._ask_permission(b.live[room], tool, {"command": command}))
+            await t.wait_for(lambda: any(f"Allow {tool}?" in x for x in t.texts(room)))
+            assert t.files[-1][1].endswith(ending) and Path(t.files[-1][1]).read_text() == command
+            await t.until(lambda: b.live[room].waiting)
+            await b.on_message(room, OWNER, "no")
+            assert not (await task).allow
+        assert len(t.files) == 3
         await b.shutdown()
     run(go())
 

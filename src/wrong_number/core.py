@@ -3202,8 +3202,10 @@ class Bridge(NotifyControls, Posts):
                 # Too long to read in the prompt: attach the whole change as a file first.
                 await self._attach(live, f"{stem}.diff" if name != "Write" else f"new {stem}", diff,
                                    f"Full {'change to' if name != 'Write' else 'new content of'} {stem}")
-        if name == "Bash" and render.command_view(str(tool_input.get("command", "")))[1]:
-            await self._attach(live, "command.sh.txt", str(tool_input.get("command", "")), "The full command")
+        command = render.shell_command(name, tool_input)
+        if command is not None and render.command_view(command)[1]:
+            await self._attach(live, "command.ps1.txt" if name == "PowerShell" else "command.sh.txt", command,
+                               "The full command")
         full = render.full_input_text(name, tool_input)
         if full is not None:
             await self._attach(live, "plan.md" if name == "ExitPlanMode" else f"{render.plain(name, 40)} input.json".replace("\\", ""),

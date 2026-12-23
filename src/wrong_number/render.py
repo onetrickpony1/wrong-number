@@ -275,6 +275,8 @@ def code_line(value: Any, limit: int = 200) -> str:
 # changes what runs is approved unseen.
 SHOWN_FIELDS = {
     "Bash": {"command", "description"},
+    "PowerShell": {"command", "description"},
+    "Monitor": {"command", "description"},
     "Edit": {"file_path", "old_string", "new_string"},
     "MultiEdit": {"file_path", "edits"},
     "Write": {"file_path", "content"},
@@ -299,7 +301,7 @@ def _path_line(path: str) -> str:
 
 def _other_fields(name: str, tool_input: dict[str, Any]) -> str:
     shown = SHOWN_FIELDS.get(name)
-    if shown is None:
+    if shown is None or (name in SHELLS and shell_command(name, tool_input) is None):
         return ""
     lines = []
     edits = tool_input.get("edits") if name == "MultiEdit" else None
@@ -313,7 +315,7 @@ def _other_fields(name: str, tool_input: dict[str, Any]) -> str:
 
 
 NEVER_REMEMBERED = {"ExitPlanMode", "AskUserQuestion"}  # always asked: no "don't ask again" for these
-SHELLS = {"Bash", "PowerShell"}
+SHELLS = {"Bash", "PowerShell", "Monitor"}  # the tools that run a shell command, in their "command" field
 MAX_RULE = 300  # characters; a longer rule couldn't be shown in full, so it isn't offered
 # A "PREFIX:*" rule starting with one of these runs anything (or deletes anything), so it is never offered
 LAUNCHERS = {"sh", "bash", "zsh", "fish", "dash", "ksh", "csh", "tcsh", "env", "sudo", "doas", "su", "node",
@@ -324,6 +326,14 @@ LAUNCHERS = {"sh", "bash", "zsh", "fish", "dash", "ksh", "csh", "tcsh", "env", "
 # Tools that are fine on their own but run any program with these subcommands: "uv run X" is judged by X
 RUNNERS = {("uv", "run"), ("pnpm", "dlx"), ("pnpm", "exec"), ("bun", "x"), ("npm", "exec"), ("yarn", "dlx")}
 GLOB = re.compile(r"[*?\[{]")
+
+
+def shell_command(name: str, tool_input: dict[str, Any]) -> str | None:
+    """The command a shell tool was asked to run. None for any other tool, and for a Monitor without a command
+    (it can watch a WebSocket instead)."""
+    if name not in SHELLS or (name == "Monitor" and not tool_input.get("command")):
+        return None
+    return str(tool_input.get("command", ""))
 
 
 def _launcher(word: str) -> bool:
@@ -344,7 +354,7 @@ def _plain_prefix(prefix: str) -> bool:
 
 
 def _shell_rule_ok(content: str, command: str) -> bool:
-    """A Bash/PowerShell rule the CLI suggested is offered only when it is the command asked about (or one
+    """A shell tool's rule the CLI suggested is offered only when it is the command asked about (or one
     of its parts), or "PREFIX:*" / "PREFIX *" where the command (or a part) starts with PREFIX and PREFIX is a
     plain command, not a launcher that runs anything. Labels like "mv files and folders in ..." and other wildcard
     rules are dropped, also when they are the command itself: Claude Code reads every * in a shell rule as "any
@@ -509,13 +519,14 @@ def describe_suggestions(kept: list[dict[str, Any]]) -> list[str]:
 
 def permission_prompt(name: str, tool_input: dict[str, Any], diff: str | None = None,
                       remember: list[str] | None = None) -> str:
-    if name == "Bash":
-        command, shortened = command_view(str(tool_input.get("command", "")))
-        detail = code_block(command)
+    command = shell_command(name, tool_input)
+    if command is not None:
+        view, shortened = command_view(command)
+        detail = code_block(view)
         if shortened:
             detail += "\n\nShortened for the phone: the full command is in the attached file."
         why = tool_input.get("description")
-        head = f"**Allow Bash?** {plain(why)}" if why else "**Allow Bash?**"
+        head = f"**Allow {name}?** {plain(why)}" if why else f"**Allow {name}?**"
     elif name in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
         head = f"**Allow {name}?** {_path_line(str(tool_input.get('file_path') or tool_input.get('notebook_path') or ''))}"
         body = diff if diff is not None else edit_diff(name, tool_input)
@@ -614,8 +625,8 @@ def edit_diff(name: str, tool_input: dict[str, Any]) -> str:
 
 def full_input_text(name: str, tool_input: dict[str, Any]) -> str | None:
     """For a prompt that shortens a tool's input, the whole input, for an attached file.
-    (Edits and Bash have their own attachments.)"""
-    if name in ("Bash", "Edit", "Write", "MultiEdit"):
+    (Edits and shell commands have their own attachments.)"""
+    if name in ("Edit", "Write", "MultiEdit") or shell_command(name, tool_input) is not None:
         return None
     if name == "ExitPlanMode":
         plan = str(tool_input.get("plan", ""))

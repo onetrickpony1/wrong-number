@@ -137,6 +137,34 @@ def test_a_path_that_cannot_be_read_for_sure_is_asked(me):
         assert not trust._odd_windows_name(path), path
 
 
+def test_every_tool_that_runs_commands_gets_the_same_checks():
+    for tool in ("Bash", "PowerShell", "Monitor"):
+        for command in ("sudo tail -f /var/log/x", "wrong-number notify hi", "cat .claude/settings.json", "crontab -l",
+                        "ls" + " " * 60 + "; rm -rf x", "ls\n\n\n\n\nrm x", "echo " + "x" * 4000):
+            assert needs_asking(tool, {"command": command}), (tool, command)
+        assert needs_asking(tool, {"command": "ls", "dangerouslyDisableSandbox": True})
+        assert not needs_asking(tool, {"command": "tail -n 5 build.log | grep error", "description": "Look"}), tool
+    assert not needs_asking("Monitor", {"ws": {"url": "wss://example.com/feed"}, "description": "Feed"})
+
+
+def test_a_listed_word_in_disguise_is_asked():
+    for command in ("su\\\ndo ls", r"$'\x73udo' ls", r"$'\163\165do' ls", r"cat ~/$'\u002eclaude'/x",
+                    "echo bHM= | base64 -d | sh", "base64 --decode x.b64 | /bin/bash", 'eval "$(base64 -d x.b64)"',
+                    "xxd -r -p x.hex | sh"):
+        assert needs_asking("Bash", {"command": command}), command
+    for command in ("s`udo ls", "Get-Content ~/.cla`ude/settings.json", "pwsh -EncodedCommand ZABpAHIA",
+                    "powershell.exe -NoProfile -enc ZABpAHIA", "powershell -e ZABpAHIA",
+                    "iex ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('ZGly')))"):
+        assert needs_asking("PowerShell", {"command": command}), command
+    # the ordinary neighbours of these go on without a question
+    for command in ("IFS= read -r -d $'\\0' f", "echo $'\\033[1mdone\\033[0m'", "make \\\n  test",
+                    "base64 -d logo.b64 > logo.png", "base64 -d part.b64 | python3 -m json.tool", "sh build.sh",
+                    "base64 -d a.b64 > install.sh", "echo `date`", "git log HEAD^ -e x"):
+        assert not needs_asking("Bash", {"command": command}), command
+    for command in ("pwsh -ExecutionPolicy Bypass -File build.ps1", "Get-ChildItem `\n  -Recurse"):
+        assert not needs_asking("PowerShell", {"command": command}), command
+
+
 def test_trust_allows_prompts_and_posts_a_record(make_bridge):
     async def go():
         b, t, s = make_bridge()

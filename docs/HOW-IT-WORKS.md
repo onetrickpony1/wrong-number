@@ -231,7 +231,7 @@ Prompts are built so what you see is what runs:
 - Claude's description of a command is shown as one plain line. The command itself is in a code block.
 - Runs of blank lines and long runs of spaces are collapsed and counted, and invisible or direction-changing
   characters are shown as markers like `⟨U+202E⟩`. When a command is shortened for the phone, the whole command
-  is attached.
+  is attached. This goes for every tool that runs shell commands: Bash, PowerShell and Monitor.
 - Settings that change what runs are listed, with a warning for running outside the sandbox and for replacing
   every occurrence. A path with `..` in it is shown resolved, followed by the path as given.
 - Once answered, a question is marked (→ Allowed, → Denied), and one Claude withdraws is marked as no longer
@@ -291,7 +291,7 @@ itself stops asking. Only these are offered (`render.safe_suggestions`), rebuilt
 - allow rules (`addRules` with `behavior: allow`). Claude Code suggests Bash rules for `localSettings` (your
   `.claude/settings.local.json`); wrong-number sends the same rule for the `session` instead, so it lasts only
   while this chat's claude runs and no settings file is ever written from the phone. A suggestion naming
-  `userSettings` or `projectSettings` is narrowed the same way. A Bash or PowerShell rule must be the command
+  `userSettings` or `projectSettings` is narrowed the same way. A Bash, PowerShell or Monitor rule must be the command
   asked about (or one part of it, between `&&`, `;` or `|`), or `PREFIX:*` / `PREFIX *` where the command starts
   with PREFIX and PREFIX is a plain command. The list of refused prefixes is best effort, not complete: shells
   and launchers that run anything else (`sh`, `bash`, `env`, `sudo`, `python...`, `node`, `xargs`, `eval`,
@@ -373,14 +373,16 @@ ran. These are always asked as usual, trusted or not:
   you invite the bot to), `/`, or any folder holding your home folder: "inside the chat's folder" would cover
   nearly everything there, other projects' code and wrong-number's own included. `!trust` says so when you start
   it. Give a chat its own project folder (`new NAME in ~/Apps/site`) for trust to let file changes through
-- Bash commands that mention `wrong-number`, `wrongnumber`, `.claude`, `sudo`, `doas`, `pkexec`, `crontab`,
-  `systemctl` or `systemd`, `~/.ssh`, shell start-up files, fish's settings or `~/.local/bin`, and on Windows
-  scheduled tasks, services, `$PROFILE`, the Start menu and the registry's Run key. Quotes and
-  backslashes are taken out before the check, but it is a list of words, not a reading of what the command does:
-  a command can still reach these places in a way the list doesn't spot. Trust lets through only what Claude Code
-  would have asked you about, so it is as safe as answering yes to each of those prompts, no safer.
+- shell commands (Bash, PowerShell and Monitor) that mention `wrong-number`, `wrongnumber`, `.claude`, `sudo`,
+  `doas`, `pkexec`, `crontab`, `systemctl` or `systemd`, `~/.ssh`, shell start-up files, fish's settings or
+  `~/.local/bin`, and on Windows scheduled tasks, services, `$PROFILE`, the Start menu and the registry's Run key.
+  Commands that run encoded text are asked too (PowerShell's `-EncodedCommand`, or `base64 -d` with a shell or
+  `eval`). Quotes, backslashes and PowerShell's backticks are taken out before the check, and Bash's `$'\x73'` codes
+  are read, but it is a list of words, not a reading of what the command does: a command can still reach these
+  places in a way the list doesn't spot. Trust lets through only what Claude Code would have asked you about, so it
+  is as safe as answering yes to each of those prompts, no safer.
 
-Everything else is let through, including other Bash (and PowerShell) commands, file changes inside the chat's
+Everything else is let through, including other shell commands, file changes inside the chat's
 folder, web fetches and searches (WebFetch, WebSearch) and MCP tools. A command that is let through can change
 anything you can change on the computer, the places above included, as long as it doesn't name one of the listed
 words. `!trust` and `!help` say this too.

@@ -198,6 +198,9 @@ def test_shell_rules_only_the_command_or_a_plain_prefix():
         command = {"command": f"{launcher} something"}
         assert kept_rules("Bash", command, rule("Bash", f"{launcher}:*")) == [], launcher
         assert kept_rules("Bash", command, rule("Bash", f"{launcher} *")) == [], launcher
+    # Monitor runs shell commands too, so its rules are checked the same way
+    assert kept_rules("Monitor", {"command": "python3 x.py"}, rule("Monitor", "python3:*")) == []
+    assert kept_rules("Monitor", {"command": "npm test"}, rule("Monitor", "npm test")) == ["npm test"]
     # a Bash rule on a prompt for another tool has no command to compare with
     assert kept_rules("Write", {"file_path": "/srv/x"}, rule("Bash", "ls")) == []
 
