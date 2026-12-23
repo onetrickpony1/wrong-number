@@ -1519,9 +1519,9 @@ class Bridge(NotifyControls, Posts):
                 self._spawn(self._speak_notify(room, text))
         if wake and chat and not chat.closed and not self.closing:
             if wait_wake:
-                await self._to_claude(self._live(chat), f"[notification] {text}")
+                await self._to_claude(self._live(chat), f"[notification] {text}", program=True)
             else:
-                self._spawn(self._to_claude(self._live(chat), f"[notification] {text}"))
+                self._spawn(self._to_claude(self._live(chat), f"[notification] {text}", program=True))
         return {"room": room, "post": event_id, "reactions": keys}
 
     async def _speak_notify(self, room: str, text: str) -> None:
@@ -2735,11 +2735,10 @@ class Bridge(NotifyControls, Posts):
         return removed
 
     async def _to_claude(self, live: Live, text: str | list[dict[str, Any]], voice: bool = False,
-                         arrived: float | None = None) -> None:
+                         arrived: float | None = None, program: bool = False) -> None:
+        """program: it comes from a program (notify --wake), not from you."""
         if live.chat.closed:
             return
-        # A spoken reply only when the latest message was a voice message.
-        live.voice_turn = voice
         if live.chat.name_auto and not live.first_text:
             live.first_text = text if isinstance(text, str) else " ".join(
                 b.get("text", "") for b in text if isinstance(b, dict) and b.get("type") == "text")
@@ -2754,6 +2753,10 @@ class Bridge(NotifyControls, Posts):
                     return
                 if live.session is None or not live.session.running:
                     await self._start_session(live)
+                # A spoken reply only when your latest message was a voice message. A program's message leaves that
+                # alone while Claude works on yours. Set only here, as another message may have been sent meanwhile.
+                if not (program and live.session.busy):
+                    live.voice_turn = voice
                 await live.session.send(text)
             except OSError as exc:  # includes BrokenPipeError and a missing command
                 log.exception("sending to claude failed")

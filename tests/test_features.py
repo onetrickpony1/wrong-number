@@ -218,6 +218,67 @@ def test_usage_text_formats_windows():
     assert "Weekly limit: 34% used, resets" in text
 
 
+def slow_start(b):
+    """Claude takes until the returned event is set to start; the other event says that it has begun to."""
+    begun, go_on, start = asyncio.Event(), asyncio.Event(), b._start_session
+
+    async def slow(live):
+        begun.set()
+        await go_on.wait()
+        await start(live)
+
+    b._start_session = slow
+    return begun, go_on
+
+
+def test_a_notification_leaves_the_spoken_reply_to_a_voice_message_alone(make_bridge, tmp_path):
+    async def go():
+        b, t, s = make_bridge()
+        b.transcriber, b.speaker = FakeTranscriber("please do a slowturn"), FakeSpeaker()
+        room = await chat(b, s)
+        clip = tmp_path / "v.ogg"
+        clip.write_bytes(b"OggS")
+        # one while Claude is still starting for the voice message, one while it works on it
+        begun, go_on = slow_start(b)
+        voice = asyncio.create_task(b.on_media(room, OWNER, "voice", str(clip), "v.ogg", "audio/ogg"))
+        await begun.wait()
+        first = asyncio.create_task(b.notify(room, "The build is done\nAll green", wake=True))
+        await asyncio.sleep(0.1)
+        go_on.set()
+        await asyncio.gather(voice, first)
+        await b.notify(room, "The tests are done", wake=True)
+        await t.wait_for(lambda: len(t.files) == 1)
+        assert "slow done" in b.speaker.said[0]
+        # one that starts a turn of its own isn't read out
+        await t.until(lambda: not b._live(s.chats[room]).session.busy)
+        await b.notify(room, "The backup is done", wake=True)
+        await t.wait_for(lambda: "echo:[notification] The backup is done" in t.texts(room))
+        await t.until(lambda: not b._live(s.chats[room]).session.busy)
+        await asyncio.sleep(0.2)
+        assert len(t.files) == 1
+        await b.shutdown()
+    run(go())
+
+
+def test_a_voice_message_sent_while_a_notification_starts_claude_is_answered_by_voice(make_bridge, tmp_path):
+    async def go():
+        b, t, s = make_bridge()
+        b.transcriber, b.speaker = FakeTranscriber("how is it going"), FakeSpeaker()
+        room = await chat(b, s)
+        clip = tmp_path / "v.ogg"
+        clip.write_bytes(b"OggS")
+        begun, go_on = slow_start(b)
+        woken = asyncio.create_task(b.notify(room, "please do a slowturn", wake=True))
+        await begun.wait()
+        voice = asyncio.create_task(b.on_media(room, OWNER, "voice", str(clip), "v.ogg", "audio/ogg"))
+        await asyncio.sleep(0.1)
+        go_on.set()
+        await asyncio.gather(woken, voice)
+        await t.wait_for(lambda: bool(t.files))
+        await b.shutdown()
+    run(go())
+
+
 def test_voice_sent_mid_turn_still_gets_a_spoken_reply(make_bridge, tmp_path):
     # The CLI folds a message sent during a tool call into the running turn: two
     # messages, one result. The turn must still end, with its spoken reply.
